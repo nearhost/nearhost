@@ -310,30 +310,114 @@ func (e *Engine) redactErr(err error) error {
 	return err
 }
 
-// generatedHostLocked is the name a project is served at under the
-// network domain when none of its own hosts is there: its network label
-// under the domain. It is "" while the core is not networked, when the
-// project has a host there already, when the name is the page's own
-// (nearhost.<domain>) or is not a valid host, or when taken (the hosts of every published site, lowercased) has it. It is
-// never written to the config.
-func (e *Engine) generatedHostLocked(run *projectRun, taken map[string]bool) string {
-	if e.netOpts == nil || len(run.web) == 0 {
-		return ""
+// generatedHostsLocked are the names the web routes of runs, the published
+// projects in config order, are served at under the network domain when
+// none of a project's own hosts is there: for each project, one name for
+// each of run.web, "" for a route that gets none. The primary gets its
+// project's network label under the domain; each other route gets
+// routeNetworkLabel of its first host. Each is one label beneath the
+// domain, so the network's wildcard certificate and DNS cover it.
+//
+// It is nil while the core is not networked, and a project with a host
+// under the domain already gets no names. A route's name is "" when it is
+// the page's own (nearhost.<domain>) or is not a valid host, or when taken
+// (the hosts of every published site, lowercased) or a name generated
+// before it has it. The primaries are named first, then the other routes,
+// each in config order, and no other route is given the primary name of
+// any configured project, running or not (see reservedHostsLocked): so a
+// project never loses its own name to another's route, and a route's name
+// does not move as other projects start and stop. A clash leaves only that
+// route without a name. Each name given is added to taken. None is ever
+// written to the config.
+func (e *Engine) generatedHostsLocked(runs []*projectRun, taken map[string]bool) map[*projectRun][]string {
+	if e.netOpts == nil {
+		return nil
 	}
 	domain := strings.ToLower(e.netOpts.Domain)
-	for _, w := range run.web {
+	give := func(label string) string {
+		if label == "" {
+			return ""
+		}
+		host := label + "." + domain
+		// nearhost.<domain> is the page's own host: an app served there
+		// would get the page's device cookie.
+		if host == "nearhost."+domain || hostname.Valid(host) != nil || taken[host] {
+			return ""
+		}
+		taken[host] = true
+		return host
+	}
+	out := map[*projectRun][]string{}
+	for _, run := range runs {
+		if len(run.web) == 0 || hostsUnder(run.web, domain) {
+			continue
+		}
+		names := make([]string, len(run.web))
+		names[0] = give(config.NetworkLabel(run.name))
+		out[run] = names
+	}
+	reserved := e.reservedHostsLocked(domain)
+	for _, run := range runs {
+		names, ok := out[run]
+		if !ok {
+			continue
+		}
+		for i := 1; i < len(run.web); i++ {
+			if len(run.web[i].Hosts) == 0 {
+				continue
+			}
+			label := routeNetworkLabel(run.web[i].Hosts[0])
+			if label == "" || reserved[label+"."+domain] {
+				continue
+			}
+			names[i] = give(label)
+		}
+	}
+	return out
+}
+
+// reservedHostsLocked are the names under domain that the primaries of the
+// configured projects with web routes are given, or would be once running:
+// each one's network label under the domain, unless it has a host under
+// the domain already.
+func (e *Engine) reservedHostsLocked(domain string) map[string]bool {
+	reserved := map[string]bool{}
+	if e.cfg == nil {
+		return reserved
+	}
+	for _, p := range e.cfg.Projects {
+		if web := p.Web(); len(web) > 0 && !hostsUnder(web, domain) {
+			reserved[config.NetworkLabel(p.Name)+"."+domain] = true
+		}
+	}
+	return reserved
+}
+
+// hostsUnder reports whether any host of routes is domain or a name
+// beneath it, ignoring case; domain is lowercased.
+func hostsUnder(routes []config.WebHosts, domain string) bool {
+	for _, w := range routes {
 		for _, h := range w.Hosts {
 			h = strings.ToLower(h)
 			if h == domain || strings.HasSuffix(h, "."+domain) {
-				return ""
+				return true
 			}
 		}
 	}
-	host := config.NetworkLabel(run.name) + "." + domain
-	// nearhost.<domain> is the page's own host: an app served there would
-	// get the page's device cookie.
-	if host == "nearhost."+domain || hostname.Valid(host) != nil || taken[host] {
+	return false
+}
+
+// routeNetworkLabel is the label a secondary web route is served at under
+// the network domain, made from its first host: without its .test, each
+// dot a hyphen, lowercased, so mail.storefront.test gives mail-storefront.
+// It is "" for a host that is not a .test name, such as an any-domain
+// alias, which is named as its owner chose and gets no generated name, and
+// for a pattern.
+func routeNetworkLabel(host string) string {
+	h := strings.ToLower(host)
+	base, ok := strings.CutSuffix(h, ".test")
+	if !ok || base == "" || hostname.IsPattern(h) {
 		return ""
 	}
-	return host
+	return strings.ReplaceAll(base, ".", "-")
 }

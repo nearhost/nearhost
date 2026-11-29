@@ -942,7 +942,8 @@ func (e *Engine) Sites() []proxy.Site {
 func (e *Engine) sitesLocked(skip *projectRun) []proxy.Site {
 	var sites []proxy.Site
 	// On a networked core, a project with no host under the network domain
-	// is served there too, at a generated name no published site has.
+	// is served there too, each web route at a generated name no published
+	// site has (see generatedHostsLocked).
 	taken := map[string]bool{}
 	if e.netOpts != nil {
 		for _, name := range e.order {
@@ -955,11 +956,14 @@ func (e *Engine) sitesLocked(skip *projectRun) []proxy.Site {
 			}
 		}
 	}
+	var published []*projectRun
 	for _, name := range e.order {
-		run := e.runs[name]
-		if run == skip || !run.site {
-			continue
+		if run := e.runs[name]; run != skip && run.site {
+			published = append(published, run)
 		}
+	}
+	generatedOf := e.generatedHostsLocked(published, taken)
+	for _, run := range published {
 		// A forward listens on 127.0.0.1 exactly. A local dev server may
 		// listen on either loopback family (Vite's default host gives ::1
 		// only), so the proxy dials it by name and tries both.
@@ -977,14 +981,11 @@ func (e *Engine) sitesLocked(skip *projectRun) []proxy.Site {
 		if run.docker {
 			clients = e.dockerClientsLocked()
 		}
-		generated := e.generatedHostLocked(run, taken)
-		if generated != "" {
-			taken[generated] = true
-		}
+		generated := generatedOf[run]
 		for i, w := range run.web {
 			hosts := w.Hosts
-			if i == 0 && generated != "" {
-				hosts = append(slices.Clone(w.Hosts), generated)
+			if i < len(generated) && generated[i] != "" {
+				hosts = append(slices.Clone(w.Hosts), generated[i])
 			}
 			sites = append(sites, proxy.Site{
 				Alias: run.alias, Hosts: hosts, Upstream: fmt.Sprintf("%s:%d", host, run.webLocals[i]), Clients: slices.Clone(clients),

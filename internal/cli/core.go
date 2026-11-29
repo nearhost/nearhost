@@ -520,7 +520,7 @@ func (c *coreBackend) Status() control.Status {
 		}
 		st.Projects = append(st.Projects, control.ProjectInfo{
 			Name: p.Name, State: string(ps.State), Message: ps.Message, URL: siteURL(p.Alias, c.httpsPort),
-			Problem: ps.Problem, NetworkURL: networkURL(p.Name),
+			Problem: ps.Problem, NetworkURL: networkURL(p),
 		})
 	}
 	for _, a := range c.approvals.Pending() {

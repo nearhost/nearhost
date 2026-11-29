@@ -160,6 +160,179 @@ func TestNetworkGeneratedAliasNeverClashes(t *testing.T) {
 	}
 }
 
+// webRoute is a web route on port with hosts.
+func webRoute(port int, hosts ...string) config.Route {
+	return config.Route{Port: port, Role: config.RoleWeb, Hosts: hosts}
+}
+
+// On a networked core every web route of a project with no host under the
+// network domain gets a name there: the primary its project's label, each
+// other route one made from its first host. None is written to the config.
+func TestNetworkGeneratesNameForEveryRoute(t *testing.T) {
+	p := localProjectRoutes("storefront",
+		webRoute(upstream(t, "web"), "storefront.test"),
+		webRoute(upstream(t, "mail"), "mail.storefront.test"),
+		webRoute(upstream(t, "vite"), "vite.storefront.test"),
+	)
+	h := newHarness(t, &config.Config{Projects: []config.Project{p}, Network: networkSection("ca")})
+	mustStart(t, h, "storefront")
+	want := [][]string{
+		{"storefront.test", "storefront." + testDomain},
+		{"mail.storefront.test", "mail-storefront." + testDomain},
+		{"vite.storefront.test", "vite-storefront." + testDomain},
+	}
+	if got := siteHosts(h, "storefront"); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("hosts = %v, want %v", got, want)
+	}
+	for _, p := range h.eng.Config().Projects {
+		for _, host := range p.AllHosts() {
+			if strings.HasSuffix(host, "."+testDomain) {
+				t.Errorf("a generated name was written to the config: %+v", p)
+			}
+		}
+	}
+}
+
+// A generated name that clashes, with a published host or with a name
+// generated before it, is left out for that route only.
+func TestNetworkRouteNameClashLeavesOnlyThatRoute(t *testing.T) {
+	shop := localProjectRoutes("shop",
+		webRoute(upstream(t, "web"), "shop.test"),
+		webRoute(upstream(t, "mail"), "mail.shop.test"),
+		webRoute(upstream(t, "vite"), "vite.shop.test"),
+		// Makes vite-shop again: the first takes it.
+		webRoute(upstream(t, "vite2"), "vite-shop.test"),
+	)
+	other := localProject("other", upstream(t, "other"))
+	other.Alias = "other.test"
+	other.Routes[0].Hosts = []string{"mail-shop." + testDomain}
+	h := newHarness(t, &config.Config{Projects: []config.Project{other, shop}, Network: networkSection("ca")})
+	mustStart(t, h, "other")
+	mustStart(t, h, "shop")
+	want := [][]string{
+		{"shop.test", "shop." + testDomain},
+		{"mail.shop.test"},
+		{"vite.shop.test", "vite-shop." + testDomain},
+		{"vite-shop.test"},
+	}
+	if got := siteHosts(h, "shop"); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("hosts = %v, want %v", got, want)
+	}
+}
+
+// A project's own network name is never given to another project's route,
+// whatever the config's order and whichever of the two is running, so it
+// does not move as projects start and stop.
+func TestNetworkRouteNameNeverTakesAProjectsOwn(t *testing.T) {
+	for _, storefrontFirst := range []bool{true, false} {
+		for _, running := range []string{"both", "storefront", "mail-storefront"} {
+			t.Run(fmt.Sprintf("storefront first %v, %s running", storefrontFirst, running), func(t *testing.T) {
+				store := localProjectRoutes("storefront",
+					webRoute(upstream(t, "web"), "storefront.test"),
+					webRoute(upstream(t, "mail"), "mail.storefront.test"),
+				)
+				mail := localProject("mail-storefront", upstream(t, "mailapp"))
+				projects := []config.Project{store, mail}
+				if !storefrontFirst {
+					projects = []config.Project{mail, store}
+				}
+				h := newHarness(t, &config.Config{Projects: projects, Network: networkSection("ca")})
+				if running != "mail-storefront" {
+					mustStart(t, h, "storefront")
+				}
+				if running != "storefront" {
+					mustStart(t, h, "mail-storefront")
+				}
+				if running != "mail-storefront" {
+					want := [][]string{{"storefront.test", "storefront." + testDomain}, {"mail.storefront.test"}}
+					if got := siteHosts(h, "storefront"); !slices.EqualFunc(got, want, slices.Equal) {
+						t.Errorf("storefront hosts = %v, want %v", got, want)
+					}
+				}
+				if running != "storefront" {
+					want := [][]string{{"mail-storefront.test", "mail-storefront." + testDomain}}
+					if got := siteHosts(h, "mail-storefront"); !slices.EqualFunc(got, want, slices.Equal) {
+						t.Errorf("mail-storefront hosts = %v, want %v", got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// routeNetworkLabel makes a label from a .test host and none from any other.
+func TestRouteNetworkLabel(t *testing.T) {
+	long := strings.Repeat("a", 60) + ".shop.test"
+	for _, c := range []struct{ host, want string }{
+		{"mail.shop.test", "mail-shop"},
+		{"MAIL.Shop.TEST", "mail-shop"},
+		{"*.shop.test", ""},
+		{".test", ""},
+		{"test", ""},
+		{"mail.shop.local", ""},
+		{long, strings.Repeat("a", 60) + "-shop"},
+	} {
+		if got := routeNetworkLabel(c.host); got != c.want {
+			t.Errorf("routeNetworkLabel(%q) = %q, want %q", c.host, got, c.want)
+		}
+	}
+	// A label over 63 characters is not a valid host, so the route gets no
+	// name: a route on such a host is left without one.
+	p := localProjectRoutes("shop",
+		webRoute(upstream(t, "web"), "shop.test"),
+		webRoute(upstream(t, "mail"), long),
+	)
+	h := newHarness(t, &config.Config{Projects: []config.Project{p}, Network: networkSection("ca")})
+	mustStart(t, h, "shop")
+	want := [][]string{{"shop.test", "shop." + testDomain}, {long}}
+	if got := siteHosts(h, "shop"); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("hosts = %v, want %v", got, want)
+	}
+}
+
+// A project with a host of its own under the network domain gets no
+// generated name on any route; a route whose first host is not a .test
+// name gets none either; and a core that is not networked generates none.
+func TestNetworkRouteNamesWhenNot(t *testing.T) {
+	t.Run("own host under the domain", func(t *testing.T) {
+		p := localProjectRoutes("shop",
+			webRoute(upstream(t, "web"), "shop.test"),
+			webRoute(upstream(t, "mail"), "mail."+testDomain),
+			webRoute(upstream(t, "vite"), "vite.shop.test"),
+		)
+		h := newHarness(t, &config.Config{Projects: []config.Project{p}, Network: networkSection("ca")})
+		mustStart(t, h, "shop")
+		want := [][]string{{"shop.test"}, {"mail." + testDomain}, {"vite.shop.test"}}
+		if got := siteHosts(h, "shop"); !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("hosts = %v, want %v", got, want)
+		}
+	})
+	t.Run("not a .test host", func(t *testing.T) {
+		p := localProjectRoutes("shop",
+			webRoute(upstream(t, "web"), "shop.test"),
+			webRoute(upstream(t, "mail"), "mail.shop.local", "mail.shop.test"),
+		)
+		h := newHarness(t, &config.Config{Projects: []config.Project{p}, Network: networkSection("ca")})
+		mustStart(t, h, "shop")
+		want := [][]string{{"shop.test", "shop." + testDomain}, {"mail.shop.local", "mail.shop.test"}}
+		if got := siteHosts(h, "shop"); !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("hosts = %v, want %v", got, want)
+		}
+	})
+	t.Run("not networked", func(t *testing.T) {
+		p := localProjectRoutes("shop",
+			webRoute(upstream(t, "web"), "shop.test"),
+			webRoute(upstream(t, "mail"), "mail.shop.test"),
+		)
+		h := newHarness(t, &config.Config{Projects: []config.Project{p}})
+		mustStart(t, h, "shop")
+		want := [][]string{{"shop.test"}, {"mail.shop.test"}}
+		if got := siteHosts(h, "shop"); !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("hosts = %v, want %v", got, want)
+		}
+	})
+}
+
 // Turning the network on in the config gives the proxy its network
 // options, then applies the sites, though no project changed.
 func TestApplyNetworkOnReappliesSites(t *testing.T) {
