@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -503,6 +504,50 @@ func TestProjectSiteRoutesNetworkURL(t *testing.T) {
 	}
 	if off := projectSite(p, sites, engine.NetworkState{}, 9443).Routes; off[0].NetworkURL != "" || off[1].NetworkURL != "" {
 		t.Errorf("off: %+v", off)
+	}
+}
+
+// On a networked core every web route of a project gets a network address
+// in the state, the primary at the project's own generated name and the
+// others at names made from their hosts; status gives the primary's.
+func TestCoreStateNetworkURLForEveryRoute(t *testing.T) {
+	httpsPort, httpPort := testutil.ProxyPorts(t)
+	web := testutil.ProxyPort(t)
+	p := localProject("storefront", testutil.Upstream(t, "web"), true)
+	p.Routes = append(p.Routes,
+		config.Route{Port: testutil.Upstream(t, "mail"), Role: config.RoleWeb, Hosts: []string{"mail.storefront.test"}},
+		config.Route{Port: testutil.Upstream(t, "vite"), Role: config.RoleWeb, Hosts: []string{"vite.storefront.test"}},
+	)
+	cfg := &config.Config{Projects: []config.Project{p}, Network: &config.Network{Domain: "lab.example.dev", Certificates: "ca"}}
+	eng := engine.New(cfg, engine.Options{
+		RunDir: testutil.TempDir(t, "nh-run-"), StorageRoot: testutil.TempDir(t, "nh-caddy-"),
+		HTTPSPort: httpsPort, HTTPPort: httpPort, WebPort: web,
+		EnsureHosts: func(context.Context, []string) error { return nil },
+	})
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { eng.Shutdown(context.Background()) })
+	if err := eng.StartProject(context.Background(), "storefront"); err != nil {
+		t.Fatalf("StartProject: %v", err)
+	}
+	o := &coreOps{eng: eng, httpsPort: httpsPort}
+	var got []string
+	for _, r := range o.State().Sites["storefront"].Routes {
+		got = append(got, r.NetworkURL)
+	}
+	port := fmt.Sprintf(":%d", httpsPort)
+	want := []string{
+		"https://storefront.lab.example.dev" + port,
+		"https://mail-storefront.lab.example.dev" + port,
+		"https://vite-storefront.lab.example.dev" + port,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("network URLs = %v, want %v", got, want)
+	}
+	status := networkSiteURLs(eng.NetworkState(), eng.Sites, httpsPort)
+	if got := status("storefront"); got != want[0] {
+		t.Errorf("status network URL = %q, want the primary's %q", got, want[0])
 	}
 }
 
