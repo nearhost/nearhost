@@ -127,21 +127,29 @@ func (o *coreOps) networkInfo() *control.NetworkInfo {
 }
 
 // networkSiteURLs returns the address of each project on the network, for
-// status. It reads the sites once, and not at all while the core does not
-// serve to the network, so status does no extra work then.
-func networkSiteURLs(ns engine.NetworkState, sites func() []proxy.Site, httpsPort int) func(project string) string {
+// status: its primary route's (see networkSiteURL). It reads the sites
+// once, and not at all while the core does not serve to the network, so
+// status does no extra work then.
+func networkSiteURLs(ns engine.NetworkState, sites func() []proxy.Site, httpsPort int) func(p config.Project) string {
 	if !ns.On || ns.URL == "" {
-		return func(string) string { return "" }
+		return func(config.Project) string { return "" }
 	}
 	list := sites()
-	return func(project string) string { return networkSiteURL(ns, list, project, httpsPort) }
+	return func(p config.Project) string {
+		web := p.Web()
+		if len(web) == 0 {
+			return ""
+		}
+		return networkSiteURL(ns, list, p.Name, web[0].Port, httpsPort)
+	}
 }
 
-// networkSiteURL is the address of a project on the network: the first of
-// its sites' hosts under the network domain, on the https port, where sites
-// are served (the page's own port is the web port). It is "" when the core
-// does not serve to the network or the project has no host there.
-func networkSiteURL(ns engine.NetworkState, sites []proxy.Site, project string, httpsPort int) string {
+// networkSiteURL is the address on the network of a project's web route on
+// port: the first of the hosts of the project's site on that port under the
+// network domain, on the https port, where sites are served (the page's
+// own port is the web port). It is "" when the core does not serve to the
+// network or the route has no host there.
+func networkSiteURL(ns engine.NetworkState, sites []proxy.Site, project string, port, httpsPort int) string {
 	if !ns.On || ns.URL == "" {
 		return ""
 	}
@@ -151,7 +159,7 @@ func networkSiteURL(ns engine.NetworkState, sites []proxy.Site, project string, 
 	}
 	domain := strings.TrimPrefix(page.Hostname(), "nearhost.")
 	for _, s := range sites {
-		if s.Project != project {
+		if s.Project != project || s.Port != port {
 			continue
 		}
 		for _, h := range s.Hosts {
@@ -181,12 +189,7 @@ func projectSite(p config.Project, sites []proxy.Site, ns engine.NetworkState, h
 		// The proxy's site for this route, found by its port: the sites
 		// are those started, which a config just applied may not match
 		// in order.
-		for _, s := range sites {
-			if s.Project == p.Name && s.Port == w.Port {
-				r.NetworkURL = networkSiteURL(ns, []proxy.Site{s}, p.Name, httpsPort)
-				break
-			}
-		}
+		r.NetworkURL = networkSiteURL(ns, sites, p.Name, w.Port, httpsPort)
 		out.Routes = append(out.Routes, r)
 	}
 	return out

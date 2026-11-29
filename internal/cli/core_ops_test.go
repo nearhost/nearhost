@@ -546,7 +546,7 @@ func TestCoreStateNetworkURLForEveryRoute(t *testing.T) {
 		t.Errorf("network URLs = %v, want %v", got, want)
 	}
 	status := networkSiteURLs(eng.NetworkState(), eng.Sites, httpsPort)
-	if got := status("storefront"); got != want[0] {
+	if got := status(p); got != want[0] {
 		t.Errorf("status network URL = %q, want the primary's %q", got, want[0])
 	}
 }

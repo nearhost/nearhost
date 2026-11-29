@@ -452,15 +452,37 @@ func TestPrintStatusShowsNetwork(t *testing.T) {
 // Sites are served on the https port, not the page's web port.
 func TestNetworkSiteURLUsesTheHTTPSPort(t *testing.T) {
 	ns := engine.NetworkState{On: true, URL: "https://nearhost.homelab.ecs.dev:9444", Certificates: "acme"}
-	sites := []proxy.Site{{Project: "demo", Hosts: []string{"demo.test", "demo.homelab.ecs.dev"}}}
-	if got, want := networkSiteURL(ns, sites, "demo", 9443), "https://demo.homelab.ecs.dev:9443"; got != want {
+	sites := []proxy.Site{{Project: "demo", Port: 3000, Hosts: []string{"demo.test", "demo.homelab.ecs.dev"}}}
+	if got, want := networkSiteURL(ns, sites, "demo", 3000, 9443), "https://demo.homelab.ecs.dev:9443"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	if got, want := networkSiteURL(ns, sites, "demo", 443), "https://demo.homelab.ecs.dev"; got != want {
+	if got, want := networkSiteURL(ns, sites, "demo", 3000, 443), "https://demo.homelab.ecs.dev"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	if got := networkSiteURL(ns, sites, "other", 9443); got != "" {
+	if got := networkSiteURL(ns, sites, "other", 3000, 9443); got != "" {
 		t.Errorf("a project with no site: %q", got)
+	}
+}
+
+// Status gives a project's primary route's network address, never another
+// route's, though the proxy's sites list that one first.
+func TestNetworkSiteURLIsThePrimarys(t *testing.T) {
+	ns := engine.NetworkState{On: true, URL: "https://nearhost.lab.dev:9444"}
+	sites := []proxy.Site{
+		{Project: "shop", Port: 4000, Hosts: []string{"mail.shop.test", "mail-shop.lab.dev"}},
+		{Project: "shop", Port: 3000, Hosts: []string{"shop.test", "shop.lab.dev"}},
+	}
+	p := config.Project{Name: "shop", Alias: "shop.test", Routes: []config.Route{
+		{Port: 3000, Role: config.RoleWeb}, {Port: 4000, Role: config.RoleWeb, Hosts: []string{"mail.shop.test"}},
+	}}
+	url := networkSiteURLs(ns, func() []proxy.Site { return sites }, 9443)
+	if got := url(p); got != "https://shop.lab.dev:9443" {
+		t.Errorf("status network URL = %q, want the primary's", got)
+	}
+	// With no primary site under the domain, it gives none.
+	sites[1].Hosts = []string{"shop.test"}
+	if got := networkSiteURLs(ns, func() []proxy.Site { return sites }, 9443)(p); got != "" {
+		t.Errorf("status network URL = %q, want none", got)
 	}
 }
 
@@ -470,11 +492,14 @@ func TestNetworkSiteURLsReadSitesOnlyWhenOn(t *testing.T) {
 	calls := 0
 	sites := func() []proxy.Site {
 		calls++
-		return []proxy.Site{{Project: "demo", Hosts: []string{"demo.homelab.ecs.dev"}}}
+		return []proxy.Site{{Project: "demo", Port: 3000, Hosts: []string{"demo.homelab.ecs.dev"}}}
 	}
 	url := networkSiteURLs(engine.NetworkState{}, sites, 9443)
+	project := func(name string) config.Project {
+		return config.Project{Name: name, Routes: []config.Route{{Port: 3000, Role: config.RoleWeb}}}
+	}
 	for _, p := range []string{"demo", "other", "third"} {
-		if got := url(p); got != "" {
+		if got := url(project(p)); got != "" {
 			t.Errorf("off: %s = %q", p, got)
 		}
 	}
@@ -482,11 +507,11 @@ func TestNetworkSiteURLsReadSitesOnlyWhenOn(t *testing.T) {
 		t.Errorf("off: sites read %d times, want none", calls)
 	}
 	url = networkSiteURLs(engine.NetworkState{On: true, URL: "https://nearhost.homelab.ecs.dev:9444"}, sites, 9443)
-	if got := url("demo"); got != "https://demo.homelab.ecs.dev:9443" {
+	if got := url(project("demo")); got != "https://demo.homelab.ecs.dev:9443" {
 		t.Errorf("on: demo = %q", got)
 	}
-	url("other")
-	url("third")
+	url(project("other"))
+	url(project("third"))
 	if calls != 1 {
 		t.Errorf("on: sites read %d times, want once", calls)
 	}

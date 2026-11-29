@@ -956,11 +956,14 @@ func (e *Engine) sitesLocked(skip *projectRun) []proxy.Site {
 			}
 		}
 	}
+	var published []*projectRun
 	for _, name := range e.order {
-		run := e.runs[name]
-		if run == skip || !run.site {
-			continue
+		if run := e.runs[name]; run != skip && run.site {
+			published = append(published, run)
 		}
+	}
+	generatedOf := e.generatedHostsLocked(published, taken)
+	for _, run := range published {
 		// A forward listens on 127.0.0.1 exactly. A local dev server may
 		// listen on either loopback family (Vite's default host gives ::1
 		// only), so the proxy dials it by name and tries both.
@@ -978,7 +981,7 @@ func (e *Engine) sitesLocked(skip *projectRun) []proxy.Site {
 		if run.docker {
 			clients = e.dockerClientsLocked()
 		}
-		generated := e.generatedHostsLocked(run, taken)
+		generated := generatedOf[run]
 		for i, w := range run.web {
 			hosts := w.Hosts
 			if i < len(generated) && generated[i] != "" {
