@@ -22,8 +22,11 @@ var lightTerminal = tea.BackgroundColorMsg{Color: color.RGBA{0xff, 0xff, 0xff, 0
 var darkTerminal = tea.BackgroundColorMsg{Color: color.RGBA{0, 0, 0, 0xff}}
 
 // fg is the escape sequence that sets the foreground to hex.
-func fg(hex string) string {
-	r, g, b, _ := lipgloss.Color(hex).RGBA()
+func fg(hex string) string { return fgOf(lipgloss.Color(hex)) }
+
+// fgOf is the escape sequence that sets the foreground to c.
+func fgOf(c color.Color) string {
+	r, g, b, _ := c.RGBA()
 	return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
 }
 

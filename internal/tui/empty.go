@@ -8,24 +8,25 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// markLines draw the Nearhost mark in half blocks: an arch in the beacon
-// colour over a dot, 9 cells by 4. shortMarkLines draw it in 2 rows for
-// cells about twice as tall as usual, at half the height in pixels: the
-// lintel, legs and dot keep their shape where markLines would stand twice
-// as tall as it is wide. drawMark sets both in the palette in use.
+// markLines draw the Nearhost mark in half blocks, 9 cells by 4: the
+// prompt mark of the 64 grid, a chevron in the beacon colour pointing at a
+// dot in the text colour, low on the right. shortMarkLines draw it in 2
+// rows for cells about twice as tall as usual, at half the height in
+// pixels: the chevron and dot keep their shape where markLines would stand
+// twice as tall as it is wide. drawMark sets both in the palette in use.
 var markLines, shortMarkLines []string
 
 // drawMark draws the mark in the palette in use.
 func drawMark() {
 	markLines = []string{
-		styleBeacon.Render(" ▄█████▄ "),
-		styleBeacon.Render("██     ██"),
-		styleBeacon.Render("██") + styleText.Render(" ▄▄▄ ") + styleBeacon.Render("██"),
-		styleBeacon.Render("██") + styleText.Render(" ▀▀▀ ") + styleBeacon.Render("██"),
+		styleBeacon.Render("▀█▄") + "      ",
+		"  " + styleBeacon.Render("▀█▄") + "    ",
+		"  " + styleBeacon.Render("▄█▀") + " " + styleText.Render("▄▄▄"),
+		styleBeacon.Render("▄█▀") + "   " + styleText.Render("███"),
 	}
 	shortMarkLines = []string{
-		styleBeacon.Render("▄█▀▀▀▀▀█▄"),
-		styleBeacon.Render("██") + styleText.Render(" ▀▀▀ ") + styleBeacon.Render("██"),
+		styleBeacon.Render("▀▀█▄▄") + "    ",
+		styleBeacon.Render("▄▄█▀▀") + " " + styleText.Render("▄▄▄"),
 	}
 }
 
