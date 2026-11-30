@@ -567,7 +567,7 @@ func TestPairFormNamesTheMachine(t *testing.T) {
 	h.Machine = "leto<b>"
 	for _, path := range []string{"/pair", "/pair/ABCD2345"} {
 		body := serveNet(t, h, netRequest("GET", path, nil)).Body.String()
-		for _, want := range []string{"Nearhost on <strong>leto&lt;b&gt;</strong>", `name="name" maxlength="64" value="iPad"`} {
+		for _, want := range []string{"Nearhost on <strong>leto&lt;b&gt;</strong>", `name="name" maxlength="64" value="Device"`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("GET %s lacks %q", path, want)
 			}
@@ -577,5 +577,46 @@ func TestPairFormNamesTheMachine(t *testing.T) {
 	body := serveNet(t, h, pairPost(url.Values{"code": {"WRONG234"}, "name": {"iPad"}})).Body.String()
 	if !strings.Contains(body, "Nearhost on <strong>leto&lt;b&gt;</strong>") {
 		t.Errorf("the bad code's form does not name the machine:\n%s", body)
+	}
+}
+
+// The form's name is guessed from the browser's user agent. iPadOS's
+// Safari says it is a Mac, which pair.js corrects to iPad on a touch
+// screen.
+func TestPairFormGuessesTheDeviceName(t *testing.T) {
+	freshSecret(t)
+	setFakeDevices(t)
+	for _, c := range []struct{ ua, want string }{
+		{"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", "iPhone"},
+		{"Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", "iPad"},
+		{"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", "Mac"},
+		{"Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36", "Android phone"},
+		{"Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Android tablet"},
+		{"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Windows PC"},
+		{"Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Chromebook"},
+		{"Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0", "Linux PC"},
+		{"curl/8.9.1", "Device"},
+		{"", "Device"},
+	} {
+		r := netRequest("GET", "/pair/ABCD2345", nil)
+		r.Header.Set("User-Agent", c.ua)
+		body := serveNet(t, netHome(), r).Body.String()
+		if want := `name="name" maxlength="64" value="` + c.want + `"`; !strings.Contains(body, want) {
+			t.Errorf("%q: the form lacks %s", c.ua, want)
+		}
+	}
+	js := serveNet(t, netHome(), netRequest("GET", "/pair.js", nil)).Body.String()
+	if !strings.Contains(js, "maxTouchPoints") || !strings.Contains(js, `"Mac"`) || !strings.Contains(js, `"iPad"`) {
+		t.Errorf("pair.js does not correct a touch-screen Mac to iPad:\n%s", js)
+	}
+}
+
+// A bad code's form keeps the name that was typed.
+func TestPairFormKeepsTheTypedNameAfterABadCode(t *testing.T) {
+	freshSecret(t)
+	setFakeDevices(t)
+	body := serveNet(t, netHome(), pairPost(url.Values{"code": {"WRONG234"}, "name": {"Ed's <iPad>"}})).Body.String()
+	if want := `value="Ed&#39;s &lt;iPad&gt;"`; !strings.Contains(body, want) {
+		t.Errorf("the bad code's form lacks %s:\n%s", want, body)
 	}
 }
