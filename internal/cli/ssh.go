@@ -17,6 +17,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/discovery"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
@@ -92,12 +93,12 @@ func sshStep(host string) report.Step {
 // which the interface and the agent API show as it is: the message is what
 // it wraps, which the terminal renders.
 func sshFailure(host, then string, err error) error {
-	m := report.Errorf(report.SSHUnreachable, "ssh %s failed.", host)
 	text := err.Error()
 	var refused *transport.CheckError
 	if errors.As(err, &refused) {
 		text = refused.Stderr
 	}
+	m := report.Errorf(setup.SSHFailureCode(text), "ssh %s failed.", host)
 	m.Quote(strings.Split(strings.TrimSpace(text), "\n")...)
 	m.Fix = append(m.Fix, sshStep(host))
 	m.Then("Then "+then+".").With("host", host).Wrap(err)

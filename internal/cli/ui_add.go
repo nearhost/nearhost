@@ -10,6 +10,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/discovery"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
+	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/tui"
 )
 
@@ -66,7 +67,7 @@ func (u *localOps) CheckServer(ctx context.Context, srv config.Server) error {
 }
 
 func (u *localOps) AddServer(srv config.Server) error {
-	return u.EditConfig(func(cfg *config.Config) error { return addServerTo(cfg, srv) })
+	return u.EditConfig(func(cfg *config.Config) error { return setup.AddServer(cfg, srv) })
 }
 
 func (u *localOps) OpenServer(ctx context.Context, srv config.Server) (tui.ServerFiles, error) {

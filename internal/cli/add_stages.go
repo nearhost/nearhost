@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode"
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/discovery"
@@ -19,6 +18,7 @@ import (
 	"github.com/nearhost/nearhost/internal/nearhostrc"
 	"github.com/nearhost/nearhost/internal/preset"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
@@ -364,48 +364,9 @@ func addProjectTo(cfg *config.Config, project config.Project) error {
 	return nil
 }
 
-// errBadHost is an SSH host that ssh would take for an option, or that is
-// not one word.
-var errBadHost = errors.New("an SSH host cannot start with - or contain spaces")
-
-// hostProblem says why ssh cannot be given host, or returns nil.
-func hostProblem(host string) error {
-	if host == "" || strings.HasPrefix(host, "-") || strings.IndexFunc(host, unicode.IsSpace) >= 0 {
-		return errBadHost
-	}
-	return nil
-}
-
-// serverNameProblem says why cfg cannot take a server called name, or
-// returns nil.
-func serverNameProblem(cfg *config.Config, name string) error {
-	switch {
-	case name == "":
-		return errors.New("a server needs a name")
-	case name == config.LocalServer:
-		return fmt.Errorf("the name %q is kept for this machine", config.LocalServer)
-	}
-	if _, ok := cfg.Server(name); ok {
-		return fmt.Errorf("a server called %q already exists", name)
-	}
-	return nil
-}
-
 // addServer adds srv to the config at cfgPath, under the config's lock.
 func addServer(cfgPath string, srv config.Server) error {
-	return config.Update(cfgPath, func(cfg *config.Config) error { return addServerTo(cfg, srv) })
-}
-
-// addServerTo adds srv to cfg, or says why it cannot be added.
-func addServerTo(cfg *config.Config, srv config.Server) error {
-	if err := serverNameProblem(cfg, srv.Name); err != nil {
-		return err
-	}
-	if err := hostProblem(srv.SSHHost); err != nil {
-		return err
-	}
-	cfg.Servers = append(cfg.Servers, srv)
-	return cfg.Validate()
+	return config.Update(cfgPath, func(cfg *config.Config) error { return setup.AddServer(cfg, srv) })
 }
 
 // registryAnswer is an answer to whether to trust the official registry.

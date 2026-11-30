@@ -31,6 +31,7 @@ import (
 	"github.com/nearhost/nearhost/internal/hosts"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/setup"
 )
 
 // addBackend is the seam between `add` and what lies outside the process:
@@ -1006,7 +1007,7 @@ func askToAddServer(answers *bufio.Reader, out io.Writer, name string) (string, 
 		if host == "" {
 			host = name
 		}
-		if hostProblem(host) != nil {
+		if setup.HostProblem(host) != nil {
 			fmt.Fprintln(out, "An SSH host cannot start with - or contain spaces.")
 			continue
 		}

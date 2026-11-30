@@ -41,6 +41,12 @@ type coreOps struct {
 	// firewall looks for the Windows firewall rule; nil where none is
 	// needed.
 	firewall *firewallWatch
+	// ssh is the OpenSSH client that reads a host's configuration and
+	// checks a server; the zero value is the ssh on PATH.
+	ssh sshClient
+	// sshHosts lists the host names in the SSH config of this machine;
+	// nil is transport.DefaultHosts. Tests replace it.
+	sshHosts func() ([]string, error)
 	// reload lets one Apply run at a time, the watcher's included.
 	reload sync.Mutex
 	// acceptSaving, when set, runs inside AcceptChange's save. Tests use it
