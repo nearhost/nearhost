@@ -148,20 +148,27 @@ var (
 // supersample is how many samples per side make one pixel.
 const supersample = 4
 
-// drawMark draws the mark on the 64-unit grid, scaled to size: the ground
-// over the whole square, the prompt chevron M13 17l15 15-15 15 stroked 8
+// markTransform is the scale and offset taking mark units to pixels.
+func markTransform(size int) (k, ox, oy float64) {
+	k = float64(size) * 0.56 / 44.5
+	return k, float64(size)/2 - 31.25*k, float64(size)/2 - 32*k
+}
+
+// drawMark draws the mark on the 64-unit grid, scaled so its 44.5-unit width
+// is 56% of size and centred on the mark point (31.25, 32), as the website's
+// brand squares are: the ground over the whole square, the prompt chevron M13 17l15 15-15 15 stroked 8
 // wide with round caps and joins, and the dot at (46,44), radius 7.5. Each
 // pixel averages 4x4 samples.
 func drawMark(size int) []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	scale := 64 / float64(size)
+	k, ox, oy := markTransform(size)
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			var r, g, b float64
 			for sy := 0; sy < supersample; sy++ {
 				for sx := 0; sx < supersample; sx++ {
-					px := (float64(x) + (float64(sx)+0.5)/supersample) * scale
-					py := (float64(y) + (float64(sy)+0.5)/supersample) * scale
+					px := ((float64(x) + (float64(sx)+0.5)/supersample) - ox) / k
+					py := ((float64(y) + (float64(sy)+0.5)/supersample) - oy) / k
 					c := markGround
 					switch {
 					case math.Hypot(px-46, py-44) <= 7.5:

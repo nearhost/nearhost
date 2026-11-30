@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"image/color"
 	"image/png"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -158,19 +159,41 @@ func TestIcons(t *testing.T) {
 			r, g, b, _ := img.At(int(fx*float64(size)), int(fy*float64(size))).RGBA()
 			return color.RGBA{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8), 0xFF}
 		}
+		k, ox, oy := markTransform(size)
+		u := func(x, y float64) (float64, float64) {
+			return (x*k + ox) / float64(size), (y*k + oy) / float64(size)
+		}
+		pink := color.RGBA{0xFF, 0x70, 0xC8, 0xFF}
 		for name, c := range map[string]struct {
-			x, y float64
+			x, y float64 // in mark units
 			want color.RGBA
 		}{
-			"ground":      {2.0 / 64, 2.0 / 64, color.RGBA{0x19, 0x17, 0x1C, 0xFF}},
-			"dot":         {46.0 / 64, 44.0 / 64, color.RGBA{0xF4, 0xEE, 0xF2, 0xFF}},
-			"chevron top": {20.5 / 64, 24.5 / 64, color.RGBA{0xFF, 0x70, 0xC8, 0xFF}},
-			"chevron low": {20.5 / 64, 39.5 / 64, color.RGBA{0xFF, 0x70, 0xC8, 0xFF}},
-			"chevron tip": {28.0 / 64, 32.0 / 64, color.RGBA{0xFF, 0x70, 0xC8, 0xFF}},
+			"dot":         {46, 44, color.RGBA{0xF4, 0xEE, 0xF2, 0xFF}},
+			"chevron top": {20.5, 24.5, pink},
+			"chevron low": {20.5, 39.5, pink},
+			"chevron tip": {28, 32, pink},
 		} {
-			if got := at(c.x, c.y); got != c.want {
+			fx, fy := u(c.x, c.y)
+			if got := at(fx, fy); got != c.want {
 				t.Errorf("%d %s pixel = %v, want %v", size, name, got, c.want)
 			}
+		}
+		if got, want := at(0.03, 0.03), (color.RGBA{0x19, 0x17, 0x1C, 0xFF}); got != want {
+			t.Errorf("%d ground pixel = %v, want %v", size, got, want)
+		}
+		// The mark is 56% of the size wide, centred: its left edge, the
+		// chevron's round cap, is at 0.22 of the size (the dot's right edge at 0.78).
+		left := -1
+		for x := 0; x < size && left < 0; x++ {
+			for y := 0; y < size; y++ {
+				if at(float64(x)/float64(size), float64(y)/float64(size)) == pink {
+					left = x
+					break
+				}
+			}
+		}
+		if want := 0.22 * float64(size); math.Abs(float64(left)-want) > 3 {
+			t.Errorf("%d: chevron's left edge at %d, want near %.0f", size, left, want)
 		}
 		// Nothing of the old lime arch or its ground is left.
 		for y := 0; y < size; y++ {
