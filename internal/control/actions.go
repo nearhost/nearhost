@@ -118,6 +118,59 @@ type Actions interface {
 	// now, rather than at its next look. It does nothing where no rule is
 	// needed or none is waited for.
 	RecheckFirewall() error
+
+	// The setup routes: what the forms that add, change and remove servers
+	// and projects ask of the core.
+
+	// SSHHosts lists the hosts in the SSH config of the core's machine that
+	// no server uses yet.
+	SSHHosts(ctx context.Context) ([]SSHHost, error)
+	// ServerSetup is the server called name, as its edit form shows it, or
+	// an error for which errors.Is(err, ErrNotFound) when there is none.
+	ServerSetup(name string) (ServerSetup, error)
+	// HostKey reaches sshHost and returns the host key it shows.
+	HostKey(ctx context.Context, sshHost string) (HostKey, error)
+	// TrustHostKey adds sshHost's key to known_hosts when it still has the
+	// fingerprint.
+	TrustHostKey(ctx context.Context, sshHost, fingerprint string) error
+	// CheckServer logs in to sshHost as connecting a server would.
+	CheckServer(ctx context.Context, sshHost string) error
+	// SSHKey is the key the core machine's ssh would offer sshHost.
+	SSHKey(ctx context.Context, sshHost string) (SSHKey, error)
+	// CreateSSHKey makes an SSH key on the core's machine.
+	CreateSSHKey(ctx context.Context) (SSHKey, error)
+	// InstallKey logs in to sshHost with the password, when it shows the
+	// key with fingerprint, and installs the core machine's key. The caller
+	// zeroes password once InstallKey returns; InstallKey keeps no copy,
+	// and no error it returns holds the password.
+	InstallKey(ctx context.Context, sshHost, fingerprint string, password []byte) error
+	// AddServer saves a new server and returns it as ServerSetup does.
+	AddServer(s ServerBody) (ServerSetup, error)
+	// EditServer saves the server called name as s, which may rename it.
+	EditServer(name string, s ServerBody) (ServerSetup, error)
+	// RemoveServer removes the server called name and its projects.
+	RemoveServer(name string) error
+	// Folders lists the folders in path on the server; path "" is the home
+	// folder.
+	Folders(ctx context.Context, server, path string) (Folders, error)
+	// Detect works out a project from its folder.
+	Detect(ctx context.Context, d DetectBody) (Draft, error)
+	// CheckNames says what is wrong with a project's name and alias.
+	CheckNames(n NamesBody) (NamesResult, error)
+	// AnswerRegistry does what the answer to the registry question says,
+	// and returns a note when the registry could not be trusted.
+	AnswerRegistry(ctx context.Context, answer string) (string, error)
+	// EnablePresets enables presets a registry suggested, and returns a
+	// note for each that could not be.
+	EnablePresets(ctx context.Context, names []string) ([]string, error)
+	// ProjectSetup is the project called name, as its edit form shows it.
+	ProjectSetup(name string) (ProjectSetup, error)
+	// AddProject saves a new project and returns it as ProjectSetup does.
+	AddProject(ctx context.Context, p ProjectBody) (ProjectSetup, error)
+	// EditProject saves the project called name as p, which may rename it.
+	EditProject(ctx context.Context, name string, p ProjectBody) (ProjectSetup, error)
+	// RemoveProject removes the project called name.
+	RemoveProject(name string) error
 }
 
 // UnimplementedActions is an Actions that can do none of them: each action
@@ -173,6 +226,61 @@ func (UnimplementedActions) PairStatus(string) (PairState, error) {
 func (UnimplementedActions) Devices() ([]DeviceInfo, error) { return nil, ErrUnimplemented }
 func (UnimplementedActions) RevokeDevice(string) error      { return ErrUnimplemented }
 func (UnimplementedActions) RecheckFirewall() error         { return ErrUnimplemented }
+
+func (UnimplementedActions) SSHHosts(context.Context) ([]SSHHost, error) {
+	return nil, ErrUnimplemented
+}
+func (UnimplementedActions) ServerSetup(string) (ServerSetup, error) {
+	return ServerSetup{}, ErrUnimplemented
+}
+func (UnimplementedActions) HostKey(context.Context, string) (HostKey, error) {
+	return HostKey{}, ErrUnimplemented
+}
+func (UnimplementedActions) TrustHostKey(context.Context, string, string) error {
+	return ErrUnimplemented
+}
+func (UnimplementedActions) CheckServer(context.Context, string) error { return ErrUnimplemented }
+func (UnimplementedActions) SSHKey(context.Context, string) (SSHKey, error) {
+	return SSHKey{}, ErrUnimplemented
+}
+func (UnimplementedActions) CreateSSHKey(context.Context) (SSHKey, error) {
+	return SSHKey{}, ErrUnimplemented
+}
+func (UnimplementedActions) InstallKey(context.Context, string, string, []byte) error {
+	return ErrUnimplemented
+}
+func (UnimplementedActions) AddServer(ServerBody) (ServerSetup, error) {
+	return ServerSetup{}, ErrUnimplemented
+}
+func (UnimplementedActions) EditServer(string, ServerBody) (ServerSetup, error) {
+	return ServerSetup{}, ErrUnimplemented
+}
+func (UnimplementedActions) RemoveServer(string) error { return ErrUnimplemented }
+func (UnimplementedActions) Folders(context.Context, string, string) (Folders, error) {
+	return Folders{}, ErrUnimplemented
+}
+func (UnimplementedActions) Detect(context.Context, DetectBody) (Draft, error) {
+	return Draft{}, ErrUnimplemented
+}
+func (UnimplementedActions) CheckNames(NamesBody) (NamesResult, error) {
+	return NamesResult{}, ErrUnimplemented
+}
+func (UnimplementedActions) AnswerRegistry(context.Context, string) (string, error) {
+	return "", ErrUnimplemented
+}
+func (UnimplementedActions) EnablePresets(context.Context, []string) ([]string, error) {
+	return nil, ErrUnimplemented
+}
+func (UnimplementedActions) ProjectSetup(string) (ProjectSetup, error) {
+	return ProjectSetup{}, ErrUnimplemented
+}
+func (UnimplementedActions) AddProject(context.Context, ProjectBody) (ProjectSetup, error) {
+	return ProjectSetup{}, ErrUnimplemented
+}
+func (UnimplementedActions) EditProject(context.Context, string, ProjectBody) (ProjectSetup, error) {
+	return ProjectSetup{}, ErrUnimplemented
+}
+func (UnimplementedActions) RemoveProject(string) error { return ErrUnimplemented }
 
 // maxActionBody is the longest request body an action route reads.
 const maxActionBody = 64 << 10
@@ -396,6 +504,194 @@ func (s *Server) registerActions() {
 			URL string `json:"url"`
 		}{u})
 	})
+	s.registerSetup(body, noContent)
+}
+
+// validRegistryAnswers are the answers the registry question takes.
+var validRegistryAnswers = map[string]bool{RegistryTrust: true, RegistryNotNow: true, RegistryNever: true}
+
+// registerSetup adds the setup routes to the server's mux. body and
+// noContent are registerActions' helpers.
+func (s *Server) registerSetup(body func(http.ResponseWriter, *http.Request, any) bool, noContent func(func(*http.Request) error) http.HandlerFunc) {
+	b := s.b
+	// answer replies with v and status, or with err as problem details.
+	answer := func(w http.ResponseWriter, status int, v any, err error) {
+		if err != nil {
+			failAction(w, err)
+			return
+		}
+		reply(w, status, v)
+	}
+	loggedIn := CheckResult{OK: true}
+
+	s.handle("GET /v1/setup/ssh-hosts", func(w http.ResponseWriter, r *http.Request) {
+		hosts, err := b.SSHHosts(r.Context())
+		answer(w, http.StatusOK, SSHHostList{Hosts: hosts}, err)
+	})
+	s.handle("GET /v1/setup/servers/{name}", func(w http.ResponseWriter, r *http.Request) {
+		srv, err := b.ServerSetup(r.PathValue("name"))
+		answer(w, http.StatusOK, srv, err)
+	})
+	s.handle("POST /v1/setup/servers/host-key", func(w http.ResponseWriter, r *http.Request) {
+		var in SSHHostBody
+		if !body(w, r, &in) {
+			return
+		}
+		key, err := b.HostKey(r.Context(), in.SSHHost)
+		answer(w, http.StatusOK, key, err)
+	})
+	s.handle("POST /v1/setup/servers/trust", func(w http.ResponseWriter, r *http.Request) {
+		var in TrustBody
+		if !body(w, r, &in) {
+			return
+		}
+		if err := b.TrustHostKey(r.Context(), in.SSHHost, in.Fingerprint); err != nil {
+			failAction(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	s.handle("POST /v1/setup/servers/check", func(w http.ResponseWriter, r *http.Request) {
+		var in SSHHostBody
+		if !body(w, r, &in) {
+			return
+		}
+		answer(w, http.StatusOK, loggedIn, b.CheckServer(r.Context(), in.SSHHost))
+	})
+	s.handle("POST /v1/setup/servers/install-key", func(w http.ResponseWriter, r *http.Request) {
+		in, ok := readInstallKey(w, r)
+		if !ok {
+			return
+		}
+		defer in.Password.Zero()
+		answer(w, http.StatusOK, loggedIn, b.InstallKey(r.Context(), in.SSHHost, in.Fingerprint, in.Password.Bytes()))
+	})
+	s.handle("GET /v1/setup/key", func(w http.ResponseWriter, r *http.Request) {
+		host := r.URL.Query().Get("sshHost")
+		if host == "" {
+			fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the sshHost query parameter is missing"))
+			return
+		}
+		key, err := b.SSHKey(r.Context(), host)
+		answer(w, http.StatusOK, key, err)
+	})
+	s.handle("POST /v1/setup/key", func(w http.ResponseWriter, r *http.Request) {
+		key, err := b.CreateSSHKey(r.Context())
+		answer(w, http.StatusCreated, key, err)
+	})
+	s.handle("POST /v1/servers", func(w http.ResponseWriter, r *http.Request) {
+		var in ServerBody
+		if !body(w, r, &in) {
+			return
+		}
+		srv, err := b.AddServer(in)
+		answer(w, http.StatusCreated, srv, err)
+	})
+	s.handle("PUT /v1/servers/{name}", func(w http.ResponseWriter, r *http.Request) {
+		var in ServerBody
+		if !body(w, r, &in) {
+			return
+		}
+		srv, err := b.EditServer(r.PathValue("name"), in)
+		answer(w, http.StatusOK, srv, err)
+	})
+	s.handle("DELETE /v1/servers/{name}", noContent(func(r *http.Request) error {
+		return b.RemoveServer(r.PathValue("name"))
+	}))
+	s.handle("GET /v1/setup/folders", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if !q.Has("server") {
+			fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the server query parameter is missing"))
+			return
+		}
+		f, err := b.Folders(r.Context(), q.Get("server"), q.Get("path"))
+		answer(w, http.StatusOK, f, err)
+	})
+	s.handle("POST /v1/setup/detect", func(w http.ResponseWriter, r *http.Request) {
+		var in DetectBody
+		if !body(w, r, &in) {
+			return
+		}
+		d, err := b.Detect(r.Context(), in)
+		answer(w, http.StatusOK, d, err)
+	})
+	s.handle("POST /v1/setup/names", func(w http.ResponseWriter, r *http.Request) {
+		var in NamesBody
+		if !body(w, r, &in) {
+			return
+		}
+		res, err := b.CheckNames(in)
+		answer(w, http.StatusOK, res, err)
+	})
+	s.handle("POST /v1/setup/registry", func(w http.ResponseWriter, r *http.Request) {
+		var in RegistryBody
+		if !body(w, r, &in) {
+			return
+		}
+		if !validRegistryAnswers[in.Answer] {
+			fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the answer must be trust, not-now or never, not %q", in.Answer))
+			return
+		}
+		note, err := b.AnswerRegistry(r.Context(), in.Answer)
+		answer(w, http.StatusOK, RegistryResult{Note: note}, err)
+	})
+	s.handle("POST /v1/setup/presets", func(w http.ResponseWriter, r *http.Request) {
+		var in PresetsBody
+		if !body(w, r, &in) {
+			return
+		}
+		notes, err := b.EnablePresets(r.Context(), in.Names)
+		answer(w, http.StatusOK, PresetsResult{Notes: notes}, err)
+	})
+	s.handle("GET /v1/setup/projects/{name}", func(w http.ResponseWriter, r *http.Request) {
+		p, err := b.ProjectSetup(r.PathValue("name"))
+		answer(w, http.StatusOK, p, err)
+	})
+	s.handle("POST /v1/projects", func(w http.ResponseWriter, r *http.Request) {
+		var in ProjectBody
+		if !body(w, r, &in) {
+			return
+		}
+		p, err := b.AddProject(r.Context(), in)
+		answer(w, http.StatusCreated, p, err)
+	})
+	s.handle("PUT /v1/projects/{name}", func(w http.ResponseWriter, r *http.Request) {
+		var in ProjectBody
+		if !body(w, r, &in) {
+			return
+		}
+		p, err := b.EditProject(r.Context(), r.PathValue("name"), in)
+		answer(w, http.StatusOK, p, err)
+	})
+	s.handle("DELETE /v1/projects/{name}", noContent(func(r *http.Request) error {
+		return b.RemoveProject(r.PathValue("name"))
+	}))
+}
+
+// readInstallKey decodes an install-key request's body, and answers 400 and
+// reports false when it cannot. The body is read into one buffer, zeroed
+// before it returns, and decoded in place: the password is copied once, into
+// the Secret, which the caller zeroes. A body it cannot decode is refused in
+// words that quote none of it.
+func readInstallKey(w http.ResponseWriter, r *http.Request) (InstallKeyBody, bool) {
+	var in InstallKeyBody
+	buf := make([]byte, maxActionBody+1)
+	defer clear(buf)
+	n, err := io.ReadFull(r.Body, buf)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the body could not be read"))
+		return in, false
+	}
+	if n > maxActionBody {
+		fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the body is longer than this route takes"))
+		return in, false
+	}
+	if err := json.Unmarshal(buf[:n], &in); err != nil {
+		in.Password.Zero()
+		fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
+		return InstallKeyBody{}, false
+	}
+	return in, true
 }
 
 // failAction answers with err as problem details. The core's own marks keep
@@ -550,6 +846,11 @@ func (c *Client) actMethod(ctx context.Context, method, path string, in, out any
 			return err
 		}
 	}
+	return c.actData(ctx, method, path, data, out, blocks)
+}
+
+// actData is actMethod with the body already JSON, or nil for none.
+func (c *Client) actData(ctx context.Context, method, path string, data []byte, out any, blocks bool) error {
 	code, resp, err := c.send(ctx, method, path, data, !blocks)
 	if err != nil {
 		return err
@@ -738,4 +1039,146 @@ func (c *Client) RecheckFirewall(ctx context.Context) error {
 // RevokeDevice unpairs a device.
 func (c *Client) RevokeDevice(ctx context.Context, name string) error {
 	return c.actMethod(ctx, http.MethodDelete, "/v1/devices/"+esc(name), nil, nil, false)
+}
+
+// SSHHosts lists the hosts in the SSH config of the core's machine that no
+// server uses yet.
+func (c *Client) SSHHosts(ctx context.Context) ([]SSHHost, error) {
+	var out SSHHostList
+	err := c.actMethod(ctx, http.MethodGet, "/v1/setup/ssh-hosts", nil, &out, true)
+	return out.Hosts, err
+}
+
+// ServerSetup returns the server called name as its edit form shows it.
+func (c *Client) ServerSetup(ctx context.Context, name string) (ServerSetup, error) {
+	var out ServerSetup
+	err := c.actMethod(ctx, http.MethodGet, "/v1/setup/servers/"+esc(name), nil, &out, false)
+	return out, err
+}
+
+// HostKey returns the host key sshHost shows.
+func (c *Client) HostKey(ctx context.Context, sshHost string) (HostKey, error) {
+	var out HostKey
+	err := c.act(ctx, "/v1/setup/servers/host-key", SSHHostBody{SSHHost: sshHost}, &out, true)
+	return out, err
+}
+
+// TrustHostKey trusts sshHost's key, when it still has the fingerprint.
+func (c *Client) TrustHostKey(ctx context.Context, sshHost, fingerprint string) error {
+	return c.act(ctx, "/v1/setup/servers/trust", TrustBody{SSHHost: sshHost, Fingerprint: fingerprint}, nil, true)
+}
+
+// CheckServer has the core log in to sshHost as connecting a server would.
+func (c *Client) CheckServer(ctx context.Context, sshHost string) error {
+	return c.act(ctx, "/v1/setup/servers/check", SSHHostBody{SSHHost: sshHost}, nil, true)
+}
+
+// SSHKey returns the key the core machine's ssh would offer sshHost.
+func (c *Client) SSHKey(ctx context.Context, sshHost string) (SSHKey, error) {
+	var out SSHKey
+	err := c.actMethod(ctx, http.MethodGet, "/v1/setup/key?"+url.Values{"sshHost": {sshHost}}.Encode(), nil, &out, false)
+	return out, err
+}
+
+// CreateSSHKey has the core make an SSH key on its machine.
+func (c *Client) CreateSSHKey(ctx context.Context) (SSHKey, error) {
+	var out SSHKey
+	err := c.act(ctx, "/v1/setup/key", nil, &out, false)
+	return out, err
+}
+
+// InstallKey has the core log in to sshHost with the password and install
+// its key there. The request's body is zeroed once sent; the caller zeroes
+// password.
+func (c *Client) InstallKey(ctx context.Context, sshHost, fingerprint string, password []byte) error {
+	data, err := json.Marshal(InstallKeyBody{SSHHost: sshHost, Fingerprint: fingerprint, Password: NewSecret(password)})
+	if err != nil {
+		return err
+	}
+	defer clear(data)
+	return c.actData(ctx, http.MethodPost, "/v1/setup/servers/install-key", data, nil, true)
+}
+
+// AddServer saves a new server.
+func (c *Client) AddServer(ctx context.Context, s ServerBody) (ServerSetup, error) {
+	var out ServerSetup
+	err := c.act(ctx, "/v1/servers", s, &out, true)
+	return out, err
+}
+
+// EditServer saves the server called name as s.
+func (c *Client) EditServer(ctx context.Context, name string, s ServerBody) (ServerSetup, error) {
+	var out ServerSetup
+	err := c.actMethod(ctx, http.MethodPut, "/v1/servers/"+esc(name), s, &out, true)
+	return out, err
+}
+
+// RemoveServer removes the server called name and its projects.
+func (c *Client) RemoveServer(ctx context.Context, name string) error {
+	return c.actMethod(ctx, http.MethodDelete, "/v1/servers/"+esc(name), nil, nil, true)
+}
+
+// Folders lists the folders in path on the server; path "" is the home
+// folder.
+func (c *Client) Folders(ctx context.Context, server, path string) (Folders, error) {
+	var out Folders
+	q := url.Values{"server": {server}, "path": {path}}.Encode()
+	err := c.actMethod(ctx, http.MethodGet, "/v1/setup/folders?"+q, nil, &out, true)
+	return out, err
+}
+
+// Detect has the core work out a project from its folder.
+func (c *Client) Detect(ctx context.Context, d DetectBody) (Draft, error) {
+	var out Draft
+	err := c.act(ctx, "/v1/setup/detect", d, &out, true)
+	return out, err
+}
+
+// CheckNames says what is wrong with a project's name and alias.
+func (c *Client) CheckNames(ctx context.Context, n NamesBody) (NamesResult, error) {
+	var out NamesResult
+	err := c.act(ctx, "/v1/setup/names", n, &out, false)
+	return out, err
+}
+
+// AnswerRegistry answers the registry question with trust, not-now or
+// never, and returns the core's note when the registry could not be trusted.
+func (c *Client) AnswerRegistry(ctx context.Context, answer string) (string, error) {
+	var out RegistryResult
+	err := c.act(ctx, "/v1/setup/registry", RegistryBody{Answer: answer}, &out, true)
+	return out.Note, err
+}
+
+// EnablePresets enables presets a registry suggested, and returns a note for
+// each that could not be.
+func (c *Client) EnablePresets(ctx context.Context, names []string) ([]string, error) {
+	var out PresetsResult
+	err := c.act(ctx, "/v1/setup/presets", PresetsBody{Names: names}, &out, true)
+	return out.Notes, err
+}
+
+// ProjectSetup returns the project called name as its edit form shows it.
+func (c *Client) ProjectSetup(ctx context.Context, name string) (ProjectSetup, error) {
+	var out ProjectSetup
+	err := c.actMethod(ctx, http.MethodGet, "/v1/setup/projects/"+esc(name), nil, &out, false)
+	return out, err
+}
+
+// AddProject saves a new project.
+func (c *Client) AddProject(ctx context.Context, p ProjectBody) (ProjectSetup, error) {
+	var out ProjectSetup
+	err := c.act(ctx, "/v1/projects", p, &out, true)
+	return out, err
+}
+
+// EditProject saves the project called name as p.
+func (c *Client) EditProject(ctx context.Context, name string, p ProjectBody) (ProjectSetup, error) {
+	var out ProjectSetup
+	err := c.actMethod(ctx, http.MethodPut, "/v1/projects/"+esc(name), p, &out, true)
+	return out, err
+}
+
+// RemoveProject removes the project called name.
+func (c *Client) RemoveProject(ctx context.Context, name string) error {
+	return c.actMethod(ctx, http.MethodDelete, "/v1/projects/"+esc(name), nil, nil, true)
 }

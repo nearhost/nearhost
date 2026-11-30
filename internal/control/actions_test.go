@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
@@ -96,6 +97,93 @@ func (f *actionFake) PageKeyURL() (string, error) {
 	return "https://nearhost.localhost/?k=abc", f.record("PageKeyURL")
 }
 
+// fakePassword is the password the fake's InstallKey takes. Its record says
+// whether the password came through whole, never the password.
+const fakePassword = "hunter2 \"quoted\" \u00e9\n"
+
+// fakeRoutes are the routes the fake's drafts and projects have.
+var fakeRoutes = []SetupRoute{
+	{Port: 3000, Role: config.RoleWeb, Label: "app", Hosts: []string{"api.shop.test"}},
+	{Port: 5432, Role: config.RoleLoopback, Hosts: nil},
+}
+
+func (f *actionFake) SSHHosts(context.Context) ([]SSHHost, error) {
+	return []SSHHost{{Alias: "build", Host: "build.lan", User: "dev", Port: 2222}}, f.record("SSHHosts")
+}
+func (f *actionFake) ServerSetup(name string) (ServerSetup, error) {
+	return ServerSetup{Name: name, SSHHost: "dev@build.lan:2222", Host: "build.lan", User: "dev", Port: 2222, Projects: []string{"shop"}},
+		f.record("ServerSetup %q", name)
+}
+func (f *actionFake) HostKey(_ context.Context, h string) (HostKey, error) {
+	return HostKey{Host: "build.lan", Port: 22, Fingerprint: "SHA256:abc", KeyType: "ssh-ed25519", Known: "no", Direct: true},
+		f.record("HostKey %q", h)
+}
+func (f *actionFake) TrustHostKey(_ context.Context, h, fp string) error {
+	return f.record("TrustHostKey %q %q", h, fp)
+}
+func (f *actionFake) CheckServer(_ context.Context, h string) error {
+	return f.record("CheckServer %q", h)
+}
+func (f *actionFake) SSHKey(_ context.Context, h string) (SSHKey, error) {
+	return SSHKey{Path: "/home/dev/.ssh/id_ed25519", PublicKey: "ssh-ed25519 AAAA dev@leto", Fingerprint: "SHA256:key", Exists: true},
+		f.record("SSHKey %q", h)
+}
+func (f *actionFake) CreateSSHKey(context.Context) (SSHKey, error) {
+	return SSHKey{Path: "/home/dev/.ssh/id_ed25519", PublicKey: "ssh-ed25519 AAAA dev@leto", Fingerprint: "SHA256:new", Exists: true},
+		f.record("CreateSSHKey")
+}
+func (f *actionFake) InstallKey(_ context.Context, h, fp string, password []byte) error {
+	return f.record("InstallKey %q %q whole=%v", h, fp, string(password) == fakePassword)
+}
+func (f *actionFake) AddServer(s ServerBody) (ServerSetup, error) {
+	return ServerSetup{Name: s.Name, SSHHost: s.SSHHost, Host: "build.lan", Port: 22}, f.record("AddServer %q %q", s.Name, s.SSHHost)
+}
+func (f *actionFake) EditServer(name string, s ServerBody) (ServerSetup, error) {
+	return ServerSetup{Name: s.Name, SSHHost: s.SSHHost, Host: "build.lan", Port: 22}, f.record("EditServer %q %q %q", name, s.Name, s.SSHHost)
+}
+func (f *actionFake) RemoveServer(name string) error { return f.record("RemoveServer %q", name) }
+func (f *actionFake) Folders(_ context.Context, server, path string) (Folders, error) {
+	return Folders{Path: "/home/dev/code", Parent: "/home/dev", Folders: []string{"api", "shop"}, Truncated: true},
+		f.record("Folders %q %q", server, path)
+}
+func (f *actionFake) Detect(_ context.Context, d DetectBody) (Draft, error) {
+	return Draft{
+		Name: "shop", Alias: "shop.test", Path: d.Path, Routes: fakeRoutes,
+		Preset:           &PresetMatch{Name: "official/laravel", From: "nearhost/presets"},
+		SuggestedPresets: []SuggestedPreset{{Name: "official/vite", Registry: "nearhost/presets", Description: "Vite"}},
+		Nearhostrc:       NearhostrcState{Found: true, Problem: report.Errorf(report.NearhostrcInvalid, "The .nearhostrc is not valid YAML.")},
+		NeedsApproval: []ApprovalItem{
+			{Key: "host:shop.com", Kind: ApprovalHost, Host: "shop.com", Port: 3000, Text: "Serve shop.com, a real domain.", PublicAddress: "203.0.113.7"},
+			{Key: "docker_clients", Kind: ApprovalDockerClients, Text: "Serve the project to containers."},
+		},
+		Advice:           []Advisory{{Code: "advice.vite-host", Message: "Let Vite answer the alias.", Snippet: "server.allowedHosts"}},
+		RegistryQuestion: true,
+	}, f.record("Detect %q %q %q", d.Server, d.Path, d.Project)
+}
+func (f *actionFake) CheckNames(n NamesBody) (NamesResult, error) {
+	return NamesResult{Name: report.Errorf(report.SetupNameTaken, "A project is already called %s.", n.Name)},
+		f.record("CheckNames %q %q %q", n.Name, n.Alias, n.Project)
+}
+func (f *actionFake) AnswerRegistry(_ context.Context, a string) (string, error) {
+	return "The registry could not be reached.", f.record("AnswerRegistry %q", a)
+}
+func (f *actionFake) EnablePresets(_ context.Context, names []string) ([]string, error) {
+	return []string{"official/vite could not be fetched."}, f.record("EnablePresets %q", names)
+}
+func (f *actionFake) ProjectSetup(name string) (ProjectSetup, error) {
+	return ProjectSetup{Name: name, Server: "build", Path: "/home/dev/shop", Alias: "shop.test", Enabled: true, Routes: fakeRoutes},
+		f.record("ProjectSetup %q", name)
+}
+func (f *actionFake) AddProject(_ context.Context, p ProjectBody) (ProjectSetup, error) {
+	return ProjectSetup{Name: p.Name, Server: p.Server, Path: p.Path, Alias: p.Alias, Enabled: p.Enabled, Routes: p.Routes},
+		f.record("AddProject %q %q %q %q %v %d %q %q", p.Name, p.Server, p.Path, p.Alias, p.Enabled, len(p.Routes), p.Approve, p.Proposal)
+}
+func (f *actionFake) EditProject(_ context.Context, name string, p ProjectBody) (ProjectSetup, error) {
+	return ProjectSetup{Name: p.Name, Server: p.Server, Path: p.Path, Alias: p.Alias, Enabled: p.Enabled, Routes: p.Routes},
+		f.record("EditProject %q %q %d %q", name, p.Name, len(p.Routes), p.Approve)
+}
+func (f *actionFake) RemoveProject(name string) error { return f.record("RemoveProject %q", name) }
+
 func newActionFake() *actionFake { return &actionFake{fakeBackend: newFake()} }
 
 func TestActionsReachTheBackend(t *testing.T) {
@@ -138,6 +226,119 @@ func TestActionsReachTheBackend(t *testing.T) {
 			}
 			return err
 		}},
+		{"SSHHosts", `SSHHosts`, true, func(c *Client) error {
+			hosts, err := c.SSHHosts(ctx)
+			if err == nil && (len(hosts) != 1 || hosts[0].Alias != "build" || hosts[0].Port != 2222) {
+				return fmt.Errorf("SSHHosts = %+v", hosts)
+			}
+			return err
+		}},
+		{"ServerSetup", `ServerSetup "a b"`, true, func(c *Client) error {
+			s, err := c.ServerSetup(ctx, "a b")
+			if err == nil && (s.Name != "a b" || len(s.Projects) != 1) {
+				return fmt.Errorf("ServerSetup = %+v", s)
+			}
+			return err
+		}},
+		{"HostKey", `HostKey "build"`, true, func(c *Client) error {
+			k, err := c.HostKey(ctx, "build")
+			if err == nil && (k.Fingerprint != "SHA256:abc" || k.Known != "no" || !k.Direct) {
+				return fmt.Errorf("HostKey = %+v", k)
+			}
+			return err
+		}},
+		{"TrustHostKey", `TrustHostKey "build" "SHA256:abc"`, true, func(c *Client) error { return c.TrustHostKey(ctx, "build", "SHA256:abc") }},
+		{"CheckServer", `CheckServer "build"`, true, func(c *Client) error { return c.CheckServer(ctx, "build") }},
+		{"SSHKey", `SSHKey "dev@build.lan:2222"`, true, func(c *Client) error {
+			k, err := c.SSHKey(ctx, "dev@build.lan:2222")
+			if err == nil && (!k.Exists || k.Fingerprint != "SHA256:key") {
+				return fmt.Errorf("SSHKey = %+v", k)
+			}
+			return err
+		}},
+		{"CreateSSHKey", `CreateSSHKey`, true, func(c *Client) error {
+			k, err := c.CreateSSHKey(ctx)
+			if err == nil && k.Fingerprint != "SHA256:new" {
+				return fmt.Errorf("CreateSSHKey = %+v", k)
+			}
+			return err
+		}},
+		{"InstallKey", `InstallKey "build" "SHA256:abc" whole=true`, true, func(c *Client) error {
+			return c.InstallKey(ctx, "build", "SHA256:abc", []byte(fakePassword))
+		}},
+		{"AddServer", `AddServer "build" "dev@build.lan"`, true, func(c *Client) error {
+			s, err := c.AddServer(ctx, ServerBody{Name: "build", SSHHost: "dev@build.lan"})
+			if err == nil && s.Name != "build" {
+				return fmt.Errorf("AddServer = %+v", s)
+			}
+			return err
+		}},
+		{"EditServer", `EditServer "a b" "build" "dev@build.lan"`, true, func(c *Client) error {
+			s, err := c.EditServer(ctx, "a b", ServerBody{Name: "build", SSHHost: "dev@build.lan"})
+			if err == nil && s.Name != "build" {
+				return fmt.Errorf("EditServer = %+v", s)
+			}
+			return err
+		}},
+		{"RemoveServer", `RemoveServer "a b"`, true, func(c *Client) error { return c.RemoveServer(ctx, "a b") }},
+		{"Folders", `Folders "build" "code & more"`, true, func(c *Client) error {
+			f, err := c.Folders(ctx, "build", "code & more")
+			if err == nil && (len(f.Folders) != 2 || !f.Truncated) {
+				return fmt.Errorf("Folders = %+v", f)
+			}
+			return err
+		}},
+		{"Detect", `Detect "build" "/home/dev/shop" "shop"`, true, func(c *Client) error {
+			d, err := c.Detect(ctx, DetectBody{Server: "build", Path: "/home/dev/shop", Project: "shop"})
+			if err == nil && (d.Preset == nil || len(d.NeedsApproval) != 2 || d.Nearhostrc.Problem == nil || !d.RegistryQuestion) {
+				return fmt.Errorf("Detect = %+v", d)
+			}
+			return err
+		}},
+		{"CheckNames", `CheckNames "shop" "shop.test" ""`, true, func(c *Client) error {
+			n, err := c.CheckNames(ctx, NamesBody{Name: "shop", Alias: "shop.test"})
+			if err == nil && (n.Name == nil || n.Name.Code != report.SetupNameTaken || n.Alias != nil) {
+				return fmt.Errorf("CheckNames = %+v", n)
+			}
+			return err
+		}},
+		{"AnswerRegistry", `AnswerRegistry "not-now"`, true, func(c *Client) error {
+			note, err := c.AnswerRegistry(ctx, "not-now")
+			if err == nil && note == "" {
+				return errors.New("AnswerRegistry gave no note")
+			}
+			return err
+		}},
+		{"EnablePresets", `EnablePresets ["official/vite"]`, true, func(c *Client) error {
+			notes, err := c.EnablePresets(ctx, []string{"official/vite"})
+			if err == nil && len(notes) != 1 {
+				return fmt.Errorf("EnablePresets = %q", notes)
+			}
+			return err
+		}},
+		{"ProjectSetup", `ProjectSetup "shop"`, true, func(c *Client) error {
+			p, err := c.ProjectSetup(ctx, "shop")
+			if err == nil && (p.Server != "build" || len(p.Routes) != 2) {
+				return fmt.Errorf("ProjectSetup = %+v", p)
+			}
+			return err
+		}},
+		{"AddProject", `AddProject "shop" "build" "/home/dev/shop" "shop.test" true 2 ["host:shop.com"] "p1"`, true, func(c *Client) error {
+			p, err := c.AddProject(ctx, ProjectBody{Name: "shop", Server: "build", Path: "/home/dev/shop", Alias: "shop.test",
+				Enabled: true, Routes: fakeRoutes, Approve: []string{"host:shop.com"}, Proposal: "p1"})
+			if err == nil && (p.Name != "shop" || len(p.Routes) != 2) {
+				return fmt.Errorf("AddProject = %+v", p)
+			}
+			return err
+		}},
+		{"EditProject", `EditProject "shop" "store" 0 []`, true, func(c *Client) error {
+			p, err := c.EditProject(ctx, "shop", ProjectBody{Name: "store", Server: "build", Path: "/home/dev/shop", Alias: "store.test"})
+			if err == nil && p.Name != "store" {
+				return fmt.Errorf("EditProject = %+v", p)
+			}
+			return err
+		}},
+		{"RemoveProject", `RemoveProject "shop"`, true, func(c *Client) error { return c.RemoveProject(ctx, "shop") }},
 		{"Captured", `Captured "x1"`, false, func(c *Client) error {
 			ex, ok := c.Captured(ctx, "x1")
 			if !ok || ex.ID != "x1" || ex.Status != 201 || string(ex.ReqBody) != "hi" {
@@ -330,6 +531,10 @@ func TestUnimplementedActions(t *testing.T) {
 		"AnswerPassthrough": c.AnswerPassthrough(ctx, "r1", "yes"),
 		"Reload":            c.Reload(ctx),
 		"RevokeGrant":       c.RevokeGrant(ctx, "a", "b", "c"),
+		"AddProject":        second(c.AddProject(ctx, ProjectBody{Name: "shop", Server: "local", Path: "/x", Alias: "shop.test"})),
+		"ProjectSetup":      second(c.ProjectSetup(ctx, "shop")),
+		"RemoveServer":      c.RemoveServer(ctx, "build"),
+		"InstallKey":        c.InstallKey(ctx, "build", "SHA256:abc", []byte("pw")),
 	} {
 		if !errors.Is(err, ErrUnimplemented) || err.Error() != text {
 			t.Errorf("%s: error = %v, want ErrUnimplemented", name, err)
@@ -338,6 +543,20 @@ func TestUnimplementedActions(t *testing.T) {
 	code, body, err := c.raw(ctx, http.MethodPost, "/v1/config/reload")
 	if err != nil || code != http.StatusNotImplemented || !strings.Contains(string(body), text) {
 		t.Fatalf("reload = %d %q, %v, want 501", code, body, err)
+	}
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/v1/servers", `{"name":"build","sshHost":"build.lan"}`},
+		{http.MethodGet, "/v1/setup/ssh-hosts", ""},
+		{http.MethodDelete, "/v1/projects/shop", ""},
+	} {
+		var data []byte
+		if tc.body != "" {
+			data = []byte(tc.body)
+		}
+		code, body, err := c.send(ctx, tc.method, tc.path, data, true)
+		if err != nil || code != http.StatusNotImplemented || !strings.Contains(string(body), text) {
+			t.Errorf("%s %s = %d %q, %v, want 501", tc.method, tc.path, code, body, err)
+		}
 	}
 	if _, ok := c.Captured(ctx, "x"); ok {
 		t.Error("Captured found something")
@@ -526,5 +745,37 @@ func TestWritesToAnUnknownProjectAre404(t *testing.T) {
 		if err != nil || code != http.StatusNotFound || !strings.Contains(string(body), "core.unknown-project") {
 			t.Errorf("%s = %d %s, %v, want 404 core.unknown-project", route, code, body, err)
 		}
+	}
+}
+
+// second returns the error of a call that returns a value and an error.
+func second[T any](_ T, err error) error { return err }
+
+// The setup routes' problems answer with their code's status and carry
+// their facts in data, as the schema types them.
+func TestSetupProblemsCarryTheirData(t *testing.T) {
+	ctx := context.Background()
+	b := newActionFake()
+	c := dial(t, serve(t, b))
+
+	b.err = report.Errorf(report.SSHPasswordRefused, "build refused the password.").With("attemptsLeft", 2)
+	code, body, err := c.send(ctx, http.MethodPost, "/v1/setup/servers/install-key", []byte(`{"sshHost":"build","fingerprint":"SHA256:abc","password":"pw"}`), true)
+	if err != nil || code != http.StatusUnauthorized {
+		t.Fatalf("install-key refused = %d %s, %v, want 401", code, body, err)
+	}
+	err = c.InstallKey(ctx, "build", "SHA256:abc", []byte("pw"))
+	if m, ok := report.As(err); !ok || m.Code != report.SSHPasswordRefused || m.Data["attemptsLeft"] != float64(2) {
+		t.Fatalf("InstallKey = %v, want ssh.password-refused with attemptsLeft 2", err)
+	}
+
+	items := []ApprovalItem{{Key: "host:shop.com", Kind: ApprovalHost, Host: "shop.com", Port: 3000, Text: "Serve shop.com, a real domain."}}
+	b.err = report.Errorf(report.SetupNeedsApproval, "The .nearhostrc asks for what was not approved.").With("items", items)
+	_, err = c.AddProject(ctx, ProjectBody{Name: "shop", Server: "local", Path: "/x", Alias: "shop.test"})
+	if m, ok := report.As(err); !ok || m.Code != report.SetupNeedsApproval || m.Data["items"] == nil {
+		t.Fatalf("AddProject = %v, want setup.needs-approval with items", err)
+	}
+	code, _, _ = c.send(ctx, http.MethodPost, "/v1/projects", []byte(`{"name":"shop","server":"local","path":"/x","alias":"shop.test","enabled":true,"routes":[],"approve":[]}`), true)
+	if code != http.StatusConflict {
+		t.Fatalf("POST /v1/projects needing approval = %d, want 409", code)
 	}
 }

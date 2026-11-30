@@ -151,6 +151,27 @@ func TestNetworkHandlerServesAllowedRoutes(t *testing.T) {
 	}
 }
 
+// The setup routes are on the network: the app's forms use them.
+func TestNetworkHandlerServesSetupRoutes(t *testing.T) {
+	b := newActionFake()
+	_, ts := serveNetwork(t, b)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/setup/ssh-hosts"},
+		{http.MethodGet, "/api/v1/setup/servers/build"},
+		{http.MethodGet, "/api/v1/setup/projects/shop"},
+		{http.MethodDelete, "/api/v1/servers/build"},
+		{http.MethodDelete, "/api/v1/projects/shop"},
+	} {
+		if code, body := netDo(t, ts, tc.method, tc.path); code/100 != 2 {
+			t.Errorf("%s %s = %d %s, want 2xx", tc.method, tc.path, code, body)
+		}
+	}
+	want := []string{`SSHHosts`, `ServerSetup "build"`, `ProjectSetup "shop"`, `RemoveServer "build"`, `RemoveProject "shop"`}
+	if got := b.recorded(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the backend recorded %q, want %q", got, want)
+	}
+}
+
 // notFoundBody is the body the network handler answers an unknown path
 // with, with the path the client sent in place of the one asked for.
 func notFoundBody(t *testing.T, ts *httptest.Server, path string) string {
