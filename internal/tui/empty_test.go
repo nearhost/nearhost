@@ -29,14 +29,14 @@ func TestFirstRunScreen(t *testing.T) {
 	}
 	at := -1
 	for i, l := range lines {
-		if strings.Contains(l, "▄█████▄") {
-			at = i
+		if strings.Contains(l, "▄█▀   ███") {
+			at = i - 3
 		}
 	}
 	if at < 0 {
 		t.Fatalf("no mark:\n%s", screen(m))
 	}
-	for i, want := range []string{" ▄█████▄ ", "██     ██", "██ ▄▄▄ ██", "██ ▀▀▀ ██", "", "nearhost"} {
+	for i, want := range []string{"▀█▄      ", "  ▀█▄    ", "  ▄█▀ ▄▄▄", "▄█▀   ███", "", "nearhost"} {
 		if !lineHas(lines[at+i], want) {
 			t.Errorf("line %d is %q, want %q", at+i, lines[at+i], want)
 		}
@@ -78,20 +78,20 @@ func TestFirstRunScreenTallCells(t *testing.T) {
 	lines := strings.Split(screen(m), "\n")
 	at := -1
 	for i, l := range lines {
-		if strings.Contains(l, "▄█▀▀▀▀▀█▄") {
+		if strings.Contains(l, "▀▀█▄▄") {
 			at = i
 		}
 	}
 	if at < 0 {
 		t.Fatalf("no short mark:\n%s", screen(m))
 	}
-	for i, want := range []string{"██ ▀▀▀ ██", "", "nearhost"} {
+	for i, want := range []string{"▄▄█▀▀ ▄▄▄", "", "nearhost"} {
 		if !lineHas(lines[at+1+i], want) {
 			t.Errorf("line %d is %q, want %q", at+1+i, lines[at+1+i], want)
 		}
 	}
 	m.Update(uv.CellSizeEvent{Width: 13, Height: 28})
-	if s := screen(m); !strings.Contains(s, "▄█████▄") {
+	if s := screen(m); !strings.Contains(s, "▄█▀   ███") {
 		t.Errorf("usual cells did not bring the full mark back:\n%s", s)
 	}
 }
@@ -341,5 +341,53 @@ func TestFirstRunGivesWayWhileAgentsHaveSomethingOpen(t *testing.T) {
 	f.passes = nil
 	if !m.empty() {
 		t.Fatal("the first-run screen does not return when the passthrough closes")
+	}
+}
+// The empty screen's mark is the prompt mark: a chevron in the accent
+// pointing at a dot in the text colour, low on the right, as on the 64
+// grid. Both shapes are 9 cells wide, in the half blocks the arch used.
+func TestMarkIsThePromptMark(t *testing.T) {
+	restoreDark(t)
+	drawMark()
+	for _, c := range []struct {
+		name  string
+		lines []string
+		want  []string
+		// chevron and dot are each line's runs in the accent and the
+		// text colour.
+		chevron, dot []string
+	}{
+		{"markLines", markLines,
+			[]string{"▀█▄      ", "  ▀█▄    ", "  ▄█▀ ▄▄▄", "▄█▀   ███"},
+			[]string{"▀█▄", "▀█▄", "▄█▀", "▄█▀"},
+			[]string{"", "", "▄▄▄", "███"}},
+		{"shortMarkLines", shortMarkLines,
+			[]string{"▀▀█▄▄    ", "▄▄█▀▀ ▄▄▄"},
+			[]string{"▀▀█▄▄", "▄▄█▀▀"},
+			[]string{"", "▄▄▄"}},
+	} {
+		if len(c.lines) != len(c.want) {
+			t.Fatalf("%s has %d lines, want %d", c.name, len(c.lines), len(c.want))
+		}
+		for i, l := range c.lines {
+			plain := ansi.Strip(l)
+			if plain != c.want[i] {
+				t.Errorf("%s[%d] is %q, want %q", c.name, i, plain, c.want[i])
+			}
+			if w := ansi.StringWidth(l); w != 9 {
+				t.Errorf("%s[%d] is %d cells wide, want 9", c.name, i, w)
+			}
+			for _, arch := range []string{"▄█████▄", "▄█▀▀▀▀▀█▄", "██     ██"} {
+				if strings.Contains(plain, arch) {
+					t.Errorf("%s[%d] still draws the arch: %q", c.name, i, plain)
+				}
+			}
+			if !strings.Contains(l, fg("#FF70C8")+"m"+c.chevron[i]) {
+				t.Errorf("%s[%d]'s chevron %q is not in the accent: %q", c.name, i, c.chevron[i], l)
+			}
+			if c.dot[i] != "" && !strings.Contains(l, fg("#F4EEF2")+"m"+c.dot[i]) {
+				t.Errorf("%s[%d]'s dot %q is not in the text colour: %q", c.name, i, c.dot[i], l)
+			}
+		}
 	}
 }
