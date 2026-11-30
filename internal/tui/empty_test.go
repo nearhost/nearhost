@@ -343,12 +343,13 @@ func TestFirstRunGivesWayWhileAgentsHaveSomethingOpen(t *testing.T) {
 		t.Fatal("the first-run screen does not return when the passthrough closes")
 	}
 }
+
 // The empty screen's mark is the prompt mark: a chevron in the accent
 // pointing at a dot in the text colour, low on the right, as on the 64
 // grid. Both shapes are 9 cells wide, in the half blocks the arch used.
 func TestMarkIsThePromptMark(t *testing.T) {
 	restoreDark(t)
-	drawMark()
+	usePalette(darkPalette)
 	for _, c := range []struct {
 		name  string
 		lines []string
@@ -382,10 +383,10 @@ func TestMarkIsThePromptMark(t *testing.T) {
 					t.Errorf("%s[%d] still draws the arch: %q", c.name, i, plain)
 				}
 			}
-			if !strings.Contains(l, fg("#FF70C8")+"m"+c.chevron[i]) {
+			if !strings.Contains(l, fgOf(darkPalette.beacon)+"m"+c.chevron[i]) {
 				t.Errorf("%s[%d]'s chevron %q is not in the accent: %q", c.name, i, c.chevron[i], l)
 			}
-			if c.dot[i] != "" && !strings.Contains(l, fg("#F4EEF2")+"m"+c.dot[i]) {
+			if c.dot[i] != "" && !strings.Contains(l, fgOf(darkPalette.text)+"m"+c.dot[i]) {
 				t.Errorf("%s[%d]'s dot %q is not in the text colour: %q", c.name, i, c.dot[i], l)
 			}
 		}
