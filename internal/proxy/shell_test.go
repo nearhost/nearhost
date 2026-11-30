@@ -204,7 +204,7 @@ func TestHeadTags(t *testing.T) {
 	for name, body := range map[string]string{"home": home, "pair": pair} {
 		for _, want := range []string{
 			`rel="manifest"`, `rel="apple-touch-icon"`, "viewport-fit=cover",
-			`name="theme-color" content="#0F1210"`, `name="apple-mobile-web-app-title" content="Nearhost"`,
+			`name="theme-color" content="#111013"`, `name="apple-mobile-web-app-title" content="Nearhost"`,
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s page lacks %q", name, want)
