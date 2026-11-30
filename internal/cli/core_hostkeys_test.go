@@ -25,7 +25,10 @@ import (
 // whose path it returns.
 func hostKeyCore(t *testing.T, port int, extra string) (*coreOps, string) {
 	t.Helper()
-	kh := filepath.Join(t.TempDir(), "dotssh", "known_hosts")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	kh := filepath.Join(home, ".ssh", "known_hosts")
 	o, _ := serversCore(t, "hostname 127.0.0.1\nport "+strconv.Itoa(port)+"\nuser dev\n"+
 		"userknownhostsfile "+kh+"\nglobalknownhostsfile "+filepath.Join(t.TempDir(), "none")+"\n"+extra)
 	return o, kh
@@ -79,9 +82,13 @@ func TestCoreHostKeyChanged(t *testing.T) {
 	srv := testutil.StartHostKeyServer(t, false)
 	o, kh := hostKeyCore(t, srv.Port, "")
 	old := testutil.StartHostKeyServer(t, false).Keys[0].PublicKey()
-	os.MkdirAll(filepath.Dir(kh), 0o700)
 	before := []byte(knownhosts.Line([]string{"[127.0.0.1]:" + strconv.Itoa(srv.Port)}, old) + "\n")
-	os.WriteFile(kh, before, 0o600)
+	if err := os.MkdirAll(filepath.Dir(kh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kh, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	got, err := o.HostKey(context.Background(), "box")
 	if err != nil || got.Known != "changed" {

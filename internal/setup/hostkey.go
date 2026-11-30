@@ -75,9 +75,9 @@ func ParseSSHConfig(out, sshHost string) SSHHostConfig {
 		case "hostkeyalias":
 			c.HostKeyAlias = value
 		case "userknownhostsfile":
-			c.UserKnownHostsFiles = expandPaths(strings.Fields(value))
+			c.UserKnownHostsFiles = expandPaths(splitPaths(value))
 		case "globalknownhostsfile":
-			c.GlobalKnownHostsFiles = expandPaths(strings.Fields(value))
+			c.GlobalKnownHostsFiles = expandPaths(splitPaths(value))
 		case "hashknownhosts":
 			c.HashKnownHosts = strings.EqualFold(value, "yes")
 		case "proxyjump":
@@ -113,6 +113,25 @@ func unlessNone(v string) string {
 		return ""
 	}
 	return v
+}
+
+// splitPaths splits a list of files as `ssh -G` prints it: separated by
+// spaces, with nothing quoted. ssh prints each file as an absolute path, or
+// one under ~, so a word that is neither is the rest of a path that holds a
+// space, and is joined back onto the word before it.
+func splitPaths(value string) []string {
+	var out []string
+	for _, w := range strings.Split(value, " ") {
+		if w == "" {
+			continue
+		}
+		if len(out) > 0 && !filepath.IsAbs(w) && !strings.HasPrefix(w, "~") {
+			out[len(out)-1] += " " + w
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 // expandPaths puts this user's home directory in place of a leading ~,
@@ -153,6 +172,18 @@ func (c SSHHostConfig) lookupAddress() string {
 		return net.JoinHostPort(c.HostKeyAlias, "22")
 	}
 	return net.JoinHostPort(c.HostName, strconv.Itoa(c.Port))
+}
+
+// unexpanded is the problem of a known_hosts path that still holds a %
+// token ssh would expand, or nil. Nearhost does not expand them, so it
+// neither reads nor writes such a file.
+func (c SSHHostConfig) unexpanded(path string) error {
+	if !strings.Contains(path, "%") {
+		return nil
+	}
+	return report.Errorf(report.SSHConfigConflict, "The known_hosts file for %s is %s, which holds a %% token Nearhost does not expand.", c.SSHHost, path).
+		Step("Check the host's key by running ssh once in a terminal:", "ssh "+c.SSHHost).
+		With("host", c.SSHHost).With("path", path)
 }
 
 // needsDirect is the problem of a host that ssh reaches through another.
@@ -273,6 +304,9 @@ func hostKeyAlgorithms(known []string) []string {
 func lookup(cfg SSHHostConfig, key ssh.PublicKey) ([]knownhosts.KnownKey, bool, error) {
 	var files []string
 	for _, f := range append(slices.Clone(cfg.UserKnownHostsFiles), cfg.GlobalKnownHostsFiles...) {
+		if err := cfg.unexpanded(f); err != nil {
+			return nil, false, err
+		}
 		if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() {
 			files = append(files, f)
 		}
@@ -282,7 +316,10 @@ func lookup(cfg SSHHostConfig, key ssh.PublicKey) ([]knownhosts.KnownKey, bool, 
 	}
 	check, err := knownhosts.New(files...)
 	if err != nil {
-		return nil, false, err
+		return nil, false, report.Errorf(report.SSHConfigConflict, "The known_hosts files for %s cannot be read.", cfg.SSHHost).
+			Quote(err.Error()).
+			Because("Nearhost reads %s, as ssh does.", strings.Join(files, ", ")).
+			With("host", cfg.SSHHost).Wrap(err)
 	}
 	// The remote address is only read when the entry has none; it is the
 	// same one here.
@@ -350,15 +387,38 @@ func Trust(cfg SSHHostConfig, key ssh.PublicKey) error {
 		name = knownhosts.HashHostname(name)
 	}
 	line := name + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))) + "\n"
-	return appendLine(cfg.UserKnownHostsFiles[0], line)
+	return appendLine(cfg, cfg.UserKnownHostsFiles[0], line)
+}
+
+// defaultSSHDir is ~/.ssh, the one directory Trust may create.
+func defaultSSHDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".ssh")
 }
 
 // appendLine adds line to the end of path, after a newline when the file
-// does not end in one. The file and its directory are made private when
-// they are created.
-func appendLine(path, line string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+// does not end in one. The file is made private when it is created. Its
+// directory is only created when it is ~/.ssh: any other must exist, since
+// a path that is not there may be one ssh -G split at a space or one with a
+// token, and the file would land somewhere ssh never reads.
+func appendLine(cfg SSHHostConfig, path, line string) error {
+	if err := cfg.unexpanded(path); err != nil {
 		return err
+	}
+	dir := filepath.Dir(path)
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		if home := defaultSSHDir(); home == "" || filepath.Clean(dir) != filepath.Clean(home) {
+			return report.Errorf(report.SSHConfigConflict, "The known_hosts file for %s is %s, whose directory does not exist.", cfg.SSHHost, path).
+				Because("Nearhost only creates ~/.ssh, and the path may have been read wrongly if it holds a space.").
+				Step("Check the host's key by running ssh once in a terminal:", "ssh "+cfg.SSHHost).
+				With("host", cfg.SSHHost).With("path", path)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
 	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {

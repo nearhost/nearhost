@@ -24,11 +24,32 @@ import (
 // known_hosts in a directory of the test's own.
 func hostCfg(t *testing.T, port int, extra string) SSHHostConfig {
 	t.Helper()
-	kh := filepath.Join(t.TempDir(), "ssh", "known_hosts")
+	kh := filepath.Join(tempHome(t), ".ssh", "known_hosts")
 	out := "hostname 127.0.0.1\nport " + strconv.Itoa(port) + "\nuser dev\nhashknownhosts no\n" +
 		"userknownhostsfile " + kh + " " + kh + "2\n" +
 		"globalknownhostsfile " + filepath.Join(t.TempDir(), "none") + "\n" + extra
 	return ParseSSHConfig(out, "box")
+}
+
+// tempHome points HOME at a directory of the test's own, so ~/.ssh is
+// never the real one.
+func tempHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	return home
+}
+
+// writeKnownHosts writes known_hosts at path, in a directory it creates.
+func writeKnownHosts(t *testing.T, path string, b []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func fetch(t *testing.T, cfg SSHHostConfig) ssh.PublicKey {
@@ -139,11 +160,8 @@ func TestHostKeyChangedIsNeverReplaced(t *testing.T) {
 	cfg := hostCfg(t, srv.Port, "")
 	other := testutil.StartHostKeyServer(t, false).Keys[0].PublicKey()
 	kh := cfg.UserKnownHostsFiles[0]
-	os.MkdirAll(filepath.Dir(kh), 0o700)
 	before := []byte("# mine\n" + knownhosts.Line([]string{cfg.KnownHostsEntry()}, other)) // no final newline
-	if err := os.WriteFile(kh, before, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeKnownHosts(t, kh, before)
 	key := fetch(t, cfg)
 	if got := known(t, cfg, key); got != KnownChanged {
 		t.Errorf("known = %q", got)
@@ -172,10 +190,9 @@ func TestHostKeyTrustKeepsOtherLines(t *testing.T) {
 	srv := testutil.StartHostKeyServer(t, false)
 	cfg := hostCfg(t, srv.Port, "")
 	kh := cfg.UserKnownHostsFiles[0]
-	os.MkdirAll(filepath.Dir(kh), 0o700)
 	other := testutil.StartHostKeyServer(t, false).Keys[0].PublicKey()
 	before := knownhosts.Line([]string{"elsewhere.lan"}, other) // no final newline
-	os.WriteFile(kh, []byte(before), 0o600)
+	writeKnownHosts(t, kh, []byte(before))
 	key := fetch(t, cfg)
 	if err := Trust(cfg, key); err != nil {
 		t.Fatal(err)
@@ -191,8 +208,7 @@ func TestHostKeyPrefersTheKnownKeyType(t *testing.T) {
 	cfg := hostCfg(t, srv.Port, "")
 	ecKey := srv.Keys[1].PublicKey()
 	kh := cfg.UserKnownHostsFiles[0]
-	os.MkdirAll(filepath.Dir(kh), 0o700)
-	os.WriteFile(kh, []byte(knownhosts.Line([]string{cfg.KnownHostsEntry()}, ecKey)+"\n"), 0o600)
+	writeKnownHosts(t, kh, []byte(knownhosts.Line([]string{cfg.KnownHostsEntry()}, ecKey)+"\n"))
 	key := fetch(t, cfg)
 	if key.Type() != ecKey.Type() {
 		t.Fatalf("fetched a %s key while known_hosts holds a %s one", key.Type(), ecKey.Type())
@@ -278,7 +294,10 @@ func TestHostKeyFetchEndsWithTheRequest(t *testing.T) {
 }
 
 func TestHostKeyClosedPortIsUnreachable(t *testing.T) {
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
 	if _, err := FetchHostKey(context.Background(), hostCfg(t, port, "")); codeOf(err) != report.SSHUnreachable {
@@ -287,3 +306,75 @@ func TestHostKeyClosedPortIsUnreachable(t *testing.T) {
 }
 
 func isWindows() bool { return runtime.GOOS == "windows" }
+
+func TestHostKeySpacedPathIsNeverWrittenElsewhere(t *testing.T) {
+	srv := testutil.StartHostKeyServer(t, false)
+	home := tempHome(t)
+	dir := filepath.Join(home, "John Smith", ".ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spaced := filepath.Join(dir, "known hosts")
+	other := filepath.Join(home, "other")
+	// ssh -G separates the files with spaces and quotes nothing. Each file
+	// it prints is absolute, so the words that are not are joined back on.
+	cfg := ParseSSHConfig("hostname 127.0.0.1\nport "+strconv.Itoa(srv.Port)+
+		"\nuserknownhostsfile "+spaced+" "+other+"\nglobalknownhostsfile "+spaced+"\n", "box")
+	if strings.Join(cfg.UserKnownHostsFiles, "|") != spaced+"|"+other || strings.Join(cfg.GlobalKnownHostsFiles, "|") != spaced {
+		t.Fatalf("files = %q, %q", cfg.UserKnownHostsFiles, cfg.GlobalKnownHostsFiles)
+	}
+	if err := Trust(cfg, fetch(t, cfg)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(spaced); err != nil {
+		t.Errorf("the spaced file was not written: %v", err)
+	}
+	for _, p := range []string{filepath.Join(home, "John"), other} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s written: %v", p, err)
+		}
+	}
+}
+
+func TestHostKeyMissingDirectoryIsOnlyMadeForDotSSH(t *testing.T) {
+	srv := testutil.StartHostKeyServer(t, false)
+	tempHome(t)
+	elsewhere := filepath.Join(t.TempDir(), "absent", "known_hosts")
+	cfg := ParseSSHConfig("hostname 127.0.0.1\nport "+strconv.Itoa(srv.Port)+"\nuserknownhostsfile "+elsewhere+"\n", "box")
+	err := Trust(cfg, fetch(t, cfg))
+	if codeOf(err) != report.SSHConfigConflict || !strings.Contains(err.Error(), elsewhere) {
+		t.Errorf("Trust = %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(elsewhere)); !os.IsNotExist(err) {
+		t.Errorf("directory made: %v", err)
+	}
+}
+
+func TestHostKeyRefusesAnUnexpandedToken(t *testing.T) {
+	srv := testutil.StartHostKeyServer(t, false)
+	home := tempHome(t)
+	tokened := filepath.Join(home, ".ssh", "known_hosts.%h")
+	cfg := ParseSSHConfig("hostname 127.0.0.1\nport "+strconv.Itoa(srv.Port)+"\nuserknownhostsfile "+tokened+"\n", "box")
+	key := fetch(t, cfg)
+	if _, err := KnownState(cfg, key); codeOf(err) != report.SSHConfigConflict {
+		t.Errorf("KnownState = %v", err)
+	}
+	if err := Trust(cfg, key); codeOf(err) != report.SSHConfigConflict || !strings.Contains(err.Error(), tokened) {
+		t.Errorf("Trust = %v", err)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Errorf("home holds %v", entries)
+	}
+}
+
+func TestHostKeyUnreadableKnownHostsIsAProblem(t *testing.T) {
+	srv := testutil.StartHostKeyServer(t, false)
+	cfg := hostCfg(t, srv.Port, "")
+	kh := cfg.UserKnownHostsFiles[0]
+	// knownhosts refuses a file with no line it can read.
+	writeKnownHosts(t, kh, []byte("this is not a known_hosts line\n"))
+	_, err := KnownState(cfg, fetch(t, cfg))
+	if codeOf(err) != report.SSHConfigConflict || !strings.Contains(err.Error(), kh) {
+		t.Errorf("KnownState = %v", err)
+	}
+}
