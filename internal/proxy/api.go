@@ -120,6 +120,9 @@ func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
 		report.WriteProblemStatus(w, apiSignInMessage(), http.StatusUnauthorized, nil)
 		return
 	}
+	if !h.limitAPI(w, r) {
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && (!sameOrigin(r) || !h.apiTokenMatches(r) || !isJSON(r)) {
 		report.WriteProblemStatus(w, report.Errorf(report.ProxyAPIWriteRefused, "The change was refused").
 			Because("A change through Nearhost's API must come from Nearhost's page itself, with its token, as JSON."), http.StatusForbidden, nil)
