@@ -10,18 +10,6 @@ import (
 // control.ErrUnimplemented, so its route answers 501. Later work replaces
 // these one by one.
 
-func (o *coreOps) SSHKey(context.Context, string) (control.SSHKey, error) {
-	return control.SSHKey{}, control.ErrUnimplemented
-}
-
-func (o *coreOps) CreateSSHKey(context.Context) (control.SSHKey, error) {
-	return control.SSHKey{}, control.ErrUnimplemented
-}
-
-func (o *coreOps) InstallKey(context.Context, string, string, []byte) error {
-	return control.ErrUnimplemented
-}
-
 func (o *coreOps) Folders(context.Context, string, string) (control.Folders, error) {
 	return control.Folders{}, control.ErrUnimplemented
 }
