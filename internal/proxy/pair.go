@@ -53,6 +53,35 @@ type pairForm struct {
 	// Machine is the name of the machine Nearhost runs on, "" when it is
 	// not known.
 	Machine string
+	// Name is the device name the form starts with: guessed from the user
+	// agent, or what was typed when the form comes back after a bad code.
+	Name string
+}
+
+// guessDeviceName is a name for the device whose browser sent userAgent:
+// "iPhone", "iPad", "Android phone" and so on, and "Device" when the user
+// agent says nothing useful. iPadOS's Safari calls itself a Mac, so a Mac
+// here may be an iPad; pair.js corrects that on a touch screen.
+func guessDeviceName(userAgent string) string {
+	switch ua := userAgent; {
+	case strings.Contains(ua, "iPhone"):
+		return "iPhone"
+	case strings.Contains(ua, "iPad"):
+		return "iPad"
+	case strings.Contains(ua, "Android") && strings.Contains(ua, "Mobile"):
+		return "Android phone"
+	case strings.Contains(ua, "Android"):
+		return "Android tablet"
+	case strings.Contains(ua, "CrOS"):
+		return "Chromebook"
+	case strings.Contains(ua, "Macintosh"):
+		return "Mac"
+	case strings.Contains(ua, "Windows"):
+		return "Windows PC"
+	case strings.Contains(ua, "Linux"):
+		return "Linux PC"
+	}
+	return "Device"
 }
 
 // servePairing answers pairing's paths at the page's host while the core is
@@ -92,7 +121,7 @@ func (h *Home) servePairing(w http.ResponseWriter, r *http.Request) bool {
 		if path != "/pair" {
 			code = strings.TrimPrefix(r.URL.Path, "/pair/")
 		}
-		servePairForm(w, r, pairForm{Code: code, Machine: h.Machine}, http.StatusOK)
+		servePairForm(w, r, pairForm{Code: code, Machine: h.Machine, Name: guessDeviceName(r.UserAgent())}, http.StatusOK)
 	case path == "/pair.js":
 		hdr := w.Header()
 		hdr.Set("Content-Type", "text/javascript; charset=utf-8")
@@ -171,10 +200,11 @@ func (h *Home) servePairPost(w http.ResponseWriter, r *http.Request, d DeviceAut
 		forbid(w, r)
 		return
 	}
-	token, err := d.Pair(r.PostForm.Get("code"), deviceName(r.PostForm.Get("name")), client)
+	name := deviceName(r.PostForm.Get("name"))
+	token, err := d.Pair(r.PostForm.Get("code"), name, client)
 	switch {
 	case errors.Is(err, devices.ErrCodeInvalid):
-		servePairForm(w, r, pairForm{Error: pairCodeInvalid(), Machine: h.Machine}, http.StatusBadRequest)
+		servePairForm(w, r, pairForm{Error: pairCodeInvalid(), Machine: h.Machine, Name: name}, http.StatusBadRequest)
 		return
 	case err != nil:
 		emit("", "A device could not be paired: "+err.Error())
