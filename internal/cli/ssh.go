@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/discovery"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
@@ -86,20 +88,54 @@ func sshStep(host string) report.Step {
 	return report.Step{Text: "Fix access by running ssh once in a terminal:", Command: "ssh " + host}
 }
 
-// sshFailure is the ssh.unreachable error of ssh refusing to reach host
+// knownHostsEntry is the name known_hosts holds a host's key under, which
+// is what `ssh-keygen -R` takes: the key alias or host name, bare for port
+// 22 and [name]:port otherwise. name and port come from `ssh -G`; with no
+// name, the SSH host as written is taken apart instead.
+func knownHostsEntry(alias, name string, port int, sshHost string) string {
+	if alias != "" {
+		name = alias
+	}
+	if name == "" {
+		_, name, port = setup.SplitSSHHost(sshHost)
+	}
+	if port == 0 || port == 22 {
+		return name
+	}
+	return fmt.Sprintf("[%s]:%d", name, port)
+}
+
+// knownHostsEntryOf asks `ssh -G` for the name known_hosts holds sshHost
+// under, and falls back to the host as written when ssh cannot say.
+func (c sshClient) knownHostsEntryOf(ctx context.Context, sshHost string) string {
+	out, err := c.config(ctx, sshHost)
+	if err != nil {
+		return knownHostsEntry("", "", 0, sshHost)
+	}
+	port, _ := strconv.Atoi(transport.ConfigValue(out, "port"))
+	return knownHostsEntry(transport.ConfigValue(out, "hostkeyalias"), transport.ConfigValue(out, "hostname"), port, sshHost)
+}
+
+// sshFailureFor is the ssh.unreachable error of ssh refusing to reach host
 // with err, whose words, ssh's own, are quoted as they came. then is what
 // to do once access is fixed. Its text stays what it was before messages,
 // which the interface and the agent API show as it is: the message is what
 // it wraps, which the terminal renders.
-func sshFailure(host, then string, err error) error {
-	m := report.Errorf(report.SSHUnreachable, "ssh %s failed.", host)
+// entry is the known_hosts entry to remove when the host's key has changed.
+func sshFailureFor(host, entry, then string, err error) error {
 	text := err.Error()
 	var refused *transport.CheckError
 	if errors.As(err, &refused) {
 		text = refused.Stderr
 	}
+	m := report.Errorf(setup.SSHFailureCode(text), "ssh %s failed.", host)
 	m.Quote(strings.Split(strings.TrimSpace(text), "\n")...)
-	m.Fix = append(m.Fix, sshStep(host))
+	if m.Code == report.SSHHostKeyChanged {
+		m.Because("The server's key is not the one this machine saw before.")
+		m.Step("If the change is expected, remove the old key, then check again:", "ssh-keygen -R "+entry)
+	} else {
+		m.Fix = append(m.Fix, sshStep(host))
+	}
 	m.Then("Then "+then+".").With("host", host).Wrap(err)
 	return sshRefused{m: m, text: fmt.Sprintf("%v; %s", err, sshHint(host, then))}
 }
@@ -297,7 +333,13 @@ func (c sshClient) openServer(ctx context.Context, srv config.Server, then strin
 	if err := connectOnce(ctx, sess); err != nil {
 		var refused *transport.CheckError
 		if errors.As(err, &refused) {
-			return fail(sshFailure(srv.SSHHost, then, err))
+			var entry string
+			if setup.SSHFailureCode(refused.Stderr) == report.SSHHostKeyChanged {
+				entry = c.knownHostsEntryOf(ctx, srv.SSHHost)
+			} else {
+				entry = knownHostsEntry("", "", 0, srv.SSHHost)
+			}
+			return fail(sshFailureFor(srv.SSHHost, entry, then, err))
 		}
 		return fail(fmt.Errorf("connect to %s: %w", srv.SSHHost, err))
 	}

@@ -1646,7 +1646,7 @@ export interface components {
         /** @description A server as its edit form shows it. */
         ServerSetup: {
             name: string;
-            /** @description What ssh is given to reach it, such as `dev@build.lan:2222` or an alias in the SSH config. */
+            /** @description An ssh destination: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22. */
             sshHost: string;
             /** @description The host name or address ssh reaches, as `ssh -G` resolves `sshHost`. */
             host: string;
@@ -1803,19 +1803,23 @@ export interface components {
         /** @description A server to save. */
         ServerBody: {
             name: string;
+            /** @description An ssh destination: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22. */
             sshHost: string;
         };
         /** @description The SSH host to reach. */
         SSHHostBody: {
+            /** @description An ssh destination: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22. */
             sshHost: string;
         };
         /** @description The SSH host whose key to trust, and the key's fingerprint as `POST /v1/setup/ssh/host-key` gave it. */
         TrustBody: {
+            /** @description An ssh destination: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22. */
             sshHost: string;
             fingerprint: string;
         };
         /** @description The SSH host to install the key on, the fingerprint of its trusted key, and the account's password. */
         InstallKeyBody: {
+            /** @description An ssh destination: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22. */
             sshHost: string;
             fingerprint: string;
             /** Format: password */
@@ -2781,7 +2785,7 @@ export interface operations {
     getSSHKey: {
         parameters: {
             query: {
-                /** @description The SSH host, as a server's `sshHost` names it. */
+                /** @description The SSH host, as a server's `sshHost` names it: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22. */
                 sshHost: string;
             };
             header?: never;

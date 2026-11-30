@@ -699,7 +699,7 @@ paths:
         - name: sshHost
           in: query
           required: true
-          description: The SSH host, as a server's `sshHost` names it.
+          description: "The SSH host, as a server's `sshHost` names it: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22."
           schema: {type: string, minLength: 1}
       responses:
         "200":
@@ -2256,7 +2256,7 @@ components:
         name: {type: string}
         sshHost:
           type: string
-          description: What ssh is given to reach it, such as `dev@build.lan:2222` or an alias in the SSH config.
+          description: 'An ssh destination: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22.'
         host:
           type: string
           description: The host name or address ssh reaches, as `ssh -G` resolves `sshHost`.
@@ -2509,7 +2509,9 @@ components:
       required: [name, sshHost]
       properties:
         name: {type: string}
-        sshHost: {type: string}
+        sshHost:
+          type: string
+          description: 'An ssh destination: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22.'
 
     SSHHostBody:
       description: The SSH host to reach.
@@ -2517,7 +2519,9 @@ components:
       additionalProperties: false
       required: [sshHost]
       properties:
-        sshHost: {type: string}
+        sshHost:
+          type: string
+          description: 'An ssh destination: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22.'
 
     TrustBody:
       description: The SSH host whose key to trust, and the key's fingerprint as `POST /v1/setup/ssh/host-key` gave it.
@@ -2525,7 +2529,9 @@ components:
       additionalProperties: false
       required: [sshHost, fingerprint]
       properties:
-        sshHost: {type: string}
+        sshHost:
+          type: string
+          description: 'An ssh destination: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22.'
         fingerprint: {type: string}
 
     InstallKeyBody:
@@ -2534,7 +2540,9 @@ components:
       additionalProperties: false
       required: [sshHost, fingerprint, password]
       properties:
-        sshHost: {type: string}
+        sshHost:
+          type: string
+          description: 'An ssh destination: an alias in the SSH config, `host`, `user@host`, or `ssh://user@host:port` for a port other than 22.'
         fingerprint: {type: string}
         password:
           type: string

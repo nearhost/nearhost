@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/setup"
 )
 
 // The steps of the add-server form.
@@ -164,7 +165,7 @@ func (f *serverForm) update(msg tea.Msg) tea.Cmd {
 			was := f.edit.Name
 			return f.w.do(func(context.Context) tea.Msg {
 				return serverSavedMsg{seq, srv, b.EditConfig(func(cfg *config.Config) error {
-					return renameServer(cfg, was, srv)
+					return setup.RenameServer(cfg, was, srv)
 				})}
 			})
 		}
@@ -367,21 +368,4 @@ func (f *serverForm) keys() []footerItem {
 		return []footerItem{{"r", "check again"}, {"esc", "back"}}
 	}
 	return []footerItem{{"esc", "back"}}
-}
-
-// renameServer gives the server called was srv's name and host, and carries
-// a new name to its projects.
-func renameServer(cfg *config.Config, was string, srv config.Server) error {
-	for i := range cfg.Servers {
-		if cfg.Servers[i].Name == was {
-			cfg.Servers[i] = srv
-			for j := range cfg.Projects {
-				if cfg.Projects[j].Server == was {
-					cfg.Projects[j].Server = srv.Name
-				}
-			}
-			return nil
-		}
-	}
-	return errNoLongerConfigured(was)
 }

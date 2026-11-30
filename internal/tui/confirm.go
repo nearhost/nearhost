@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/setup"
 )
 
 // confirmForm asks before a change to the config file, such as removing a
@@ -120,28 +121,7 @@ func (m *Model) removeServer(name string) {
 	}
 	m.form = &confirmForm{
 		b: m.b, w: m.work, ask: ask,
-		edit: func(cfg *config.Config) error {
-			found := false
-			var servers []config.Server
-			for _, s := range cfg.Servers {
-				if s.Name == name {
-					found = true
-					continue
-				}
-				servers = append(servers, s)
-			}
-			if !found {
-				return errNoLongerConfigured(name)
-			}
-			var projects []config.Project
-			for _, p := range cfg.Projects {
-				if p.Server != name {
-					projects = append(projects, p)
-				}
-			}
-			cfg.Servers, cfg.Projects = servers, projects
-			return nil
-		},
+		edit: func(cfg *config.Config) error { return setup.RemoveServer(cfg, name) },
 		note: "Removed " + name + ".", after: homeKey,
 	}
 }
