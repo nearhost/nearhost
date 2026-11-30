@@ -78,7 +78,7 @@ func TestParseSSHConfigForHostKeys(t *testing.T) {
 		"userknownhostsfile ~/.ssh/known_hosts /etc/kh2\nglobalknownhostsfile /etc/ssh/ssh_known_hosts\n"+
 		"identityfile ~/.ssh/id_ed25519\nidentityfile ~/.ssh/id_rsa\nproxycommand none\n", "build")
 	want := SSHHostConfig{
-		HostName: "build.lan", Port: 2222, User: "dev", HostKeyAlias: "buildbox", HashKnownHosts: true,
+		SSHHost: "build", HostName: "build.lan", Port: 2222, User: "dev", HostKeyAlias: "buildbox", HashKnownHosts: true,
 		UserKnownHostsFiles:   []string{filepath.Join(home, ".ssh", "known_hosts"), "/etc/kh2"},
 		GlobalKnownHostsFiles: []string{"/etc/ssh/ssh_known_hosts"},
 		IdentityFiles:         []string{filepath.Join(home, ".ssh", "id_ed25519"), filepath.Join(home, ".ssh", "id_rsa")},
@@ -332,6 +332,22 @@ func TestHostKeySpacedPathIsNeverWrittenElsewhere(t *testing.T) {
 	for _, p := range []string{filepath.Join(home, "John"), other} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("%s written: %v", p, err)
+		}
+	}
+}
+
+func TestParseSSHConfigSplitsPathsAsAnySSHPrintsThem(t *testing.T) {
+	// The forms do not depend on the system the core runs on.
+	for value, want := range map[string][]string{
+		"/home/ecs/.ssh/known_hosts /etc/kh2":                                      {"/home/ecs/.ssh/known_hosts", "/etc/kh2"},
+		"/home/John Smith/.ssh/known hosts /etc/kh2":                               {"/home/John Smith/.ssh/known hosts", "/etc/kh2"},
+		`C:\Users\ecs/.ssh/known_hosts C:\Users\ecs/.ssh/known_hosts2`:             {`C:\Users\ecs/.ssh/known_hosts`, `C:\Users\ecs/.ssh/known_hosts2`},
+		`C:\Users\John Smith/.ssh/known_hosts \\server\share\kh d:/kh`:             {`C:\Users\John Smith/.ssh/known_hosts`, `\\server\share\kh`, "d:/kh"},
+		"__PROGRAMDATA__/ssh/ssh_known_hosts __PROGRAMDATA__/ssh/ssh_known_hosts2": {"__PROGRAMDATA__/ssh/ssh_known_hosts", "__PROGRAMDATA__/ssh/ssh_known_hosts2"},
+	} {
+		got := ParseSSHConfig("globalknownhostsfile "+value+"\n", "box").GlobalKnownHostsFiles
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: files = %q, want %q", value, got, want)
 		}
 	}
 }

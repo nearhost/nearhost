@@ -116,22 +116,38 @@ func unlessNone(v string) string {
 }
 
 // splitPaths splits a list of files as `ssh -G` prints it: separated by
-// spaces, with nothing quoted. ssh prints each file as an absolute path, or
-// one under ~, so a word that is neither is the rest of a path that holds a
-// space, and is joined back onto the word before it.
+// spaces, with nothing quoted. ssh prints each file so that it starts a path
+// (see startsPath), so a word that does not is the rest of a path that holds
+// a space, and is joined back onto the word before it.
 func splitPaths(value string) []string {
 	var out []string
 	for _, w := range strings.Split(value, " ") {
 		if w == "" {
 			continue
 		}
-		if len(out) > 0 && !filepath.IsAbs(w) && !strings.HasPrefix(w, "~") {
+		if len(out) > 0 && !startsPath(w) {
 			out[len(out)-1] += " " + w
 			continue
 		}
 		out = append(out, w)
 	}
 	return out
+}
+
+// startsPath is whether w is how a file ssh -G prints begins, whichever
+// system printed it: rooted (/ or \\), with a drive (C:), under ~, or under
+// __PROGRAMDATA__, which Win32-OpenSSH prints for its global files. It does
+// not depend on the system it runs on, as filepath.IsAbs does: on Windows,
+// /etc/ssh/ssh_known_hosts is not absolute but still starts a path.
+func startsPath(w string) bool {
+	switch {
+	case strings.HasPrefix(w, "/"), strings.HasPrefix(w, `\`), strings.HasPrefix(w, "~"),
+		strings.HasPrefix(w, "__PROGRAMDATA__"):
+		return true
+	case len(w) >= 2 && w[1] == ':' && ('a' <= w[0] && w[0] <= 'z' || 'A' <= w[0] && w[0] <= 'Z'):
+		return true
+	}
+	return false
 }
 
 // expandPaths puts this user's home directory in place of a leading ~,
