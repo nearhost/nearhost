@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nearhost/nearhost/internal/config"
@@ -47,6 +48,11 @@ type coreOps struct {
 	// sshHosts lists the host names in the SSH config of this machine;
 	// nil is transport.DefaultHosts. Tests replace it.
 	sshHosts func() ([]string, error)
+	// passwords counts the passwords servers refused, by account.
+	passwords passwordTries
+	// now is the clock the password count reads; nil is time.Now. Tests
+	// replace it.
+	now func() time.Time
 	// reload lets one Apply run at a time, the watcher's included.
 	reload sync.Mutex
 	// acceptSaving, when set, runs inside AcceptChange's save. Tests use it
