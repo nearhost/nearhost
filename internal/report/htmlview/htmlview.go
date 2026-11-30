@@ -105,16 +105,16 @@ func Template() *template.Template {
 
 // Styles is the CSS of the partial, for a page to include.
 const Styles = `
-.message { margin-top: 24px; padding: 12px 16px; border: 1px solid var(--line, #2A312B); border-left: 3px solid #F2A65A; border-radius: 8px; color: var(--text, #ECEFE8); }
+.message { margin-top: 24px; padding: 12px 16px; border: 1px solid var(--line, #2F2A33); border-left: 3px solid #F2A65A; border-radius: 8px; color: var(--text, #F4EEF2); }
 .message--warning { border-left-color: #E8D26A; }
-.message--info { border-left-color: var(--accent, #D6F26B); }
+.message--info { border-left-color: var(--accent, #FF70C8); }
 .message p { margin: 8px 0 0; max-width: none; }
 .message > :first-child, .message > p.message__title { margin-top: 0; }
-.message__title { font-weight: 600; color: var(--text, #ECEFE8); }
-.message__cause { color: var(--muted, #A4ADA5); }
+.message__title { font-weight: 600; color: var(--text, #F4EEF2); }
+.message__cause { color: var(--muted, #B9A8B4); }
 .message__command { margin-top: 4px; }
-.message__command code, .message__verbatim { font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent, #D6F26B); }
-.message__verbatim { margin: 8px 0 0; padding: 8px 12px; overflow-x: auto; white-space: pre; background: var(--surface, #161A17); border-radius: 6px; color: var(--text, #ECEFE8); }
+.message__command code, .message__verbatim { font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent, #FF70C8); }
+.message__verbatim { margin: 8px 0 0; padding: 8px 12px; overflow-x: auto; white-space: pre; background: var(--surface, #19171C); border-radius: 6px; color: var(--text, #F4EEF2); }
 `
 
 const pageHTML = `<!doctype html>
@@ -124,15 +124,15 @@ const pageHTML = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>{{.Page}}</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230F1210'/%3E%3Cpath d='M18 52V34a14 14 0 0 1 28 0v18' fill='none' stroke='%23D6F26B' stroke-width='10' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='46' r='5.5' fill='%23ECEFE8'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23111013'/%3E%3Cpath d='M13 17l15 15-15 15' fill='none' stroke='%23FF70C8' stroke-width='8' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='46' cy='44' r='7.5' fill='%23F4EEF2'/%3E%3C/svg%3E">
 <style>
 :root {
-  --ground: #0F1210;
-  --surface: #161A17;
-  --line: #2A312B;
-  --text: #ECEFE8;
-  --muted: #A4ADA5;
-  --accent: #D6F26B;
+  --ground: #111013;
+  --surface: #19171C;
+  --line: #2F2A33;
+  --text: #F4EEF2;
+  --muted: #B9A8B4;
+  --accent: #FF70C8;
   --display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
   --body: "DM Sans", ui-sans-serif, system-ui, sans-serif;
 }
@@ -185,9 +185,9 @@ p + p { margin-top: 8px; }
 <main>
   <div class="brand">
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true">
-      <rect width="64" height="64" rx="14" fill="#0F1210"/>
-      <path d="M18 52V34a14 14 0 0 1 28 0v18" fill="none" stroke="#D6F26B" stroke-width="10" stroke-linecap="round"/>
-      <circle cx="32" cy="46" r="5.5" fill="#ECEFE8"/>
+      <rect width="64" height="64" rx="14" fill="#111013"/>
+      <path d="M13 17l15 15-15 15" fill="none" stroke="#FF70C8" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="46" cy="44" r="7.5" fill="#F4EEF2"/>
     </svg>
     <span class="wordmark">nearhost</span>
   </div>
