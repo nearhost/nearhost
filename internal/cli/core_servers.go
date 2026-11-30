@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -119,7 +120,10 @@ func (o *coreOps) CheckServer(ctx context.Context, sshHost string) error {
 	}
 	files, err := o.ssh.openServer(ctx, config.Server{Name: sshHost, SSHHost: sshHost}, checkAgain)
 	if err != nil {
-		return err
+		if _, ok := report.As(err); ok || errors.Is(err, context.Canceled) {
+			return err
+		}
+		return report.Errorf(report.SSHUnreachable, "ssh %s failed.", sshHost).Quote(err.Error()).Wrap(err)
 	}
 	return files.close()
 }

@@ -100,7 +100,12 @@ func sshFailure(host, then string, err error) error {
 	}
 	m := report.Errorf(setup.SSHFailureCode(text), "ssh %s failed.", host)
 	m.Quote(strings.Split(strings.TrimSpace(text), "\n")...)
-	m.Fix = append(m.Fix, sshStep(host))
+	if m.Code == report.SSHHostKeyChanged {
+		m.Because("The server's key is not the one this machine saw before.")
+		m.Step("If the change is expected, remove the old key, then check again:", "ssh-keygen -R "+host)
+	} else {
+		m.Fix = append(m.Fix, sshStep(host))
+	}
 	m.Then("Then "+then+".").With("host", host).Wrap(err)
 	return sshRefused{m: m, text: fmt.Sprintf("%v; %s", err, sshHint(host, then))}
 }

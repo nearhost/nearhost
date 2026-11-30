@@ -2,10 +2,11 @@ package cli
 
 import (
 	"context"
-	"os"
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
@@ -167,9 +168,6 @@ func TestCheckServerPassesWhenSSHLogsIn(t *testing.T) {
 func sshOnlySFTP(t *testing.T, c sshClient) sshClient {
 	t.Helper()
 	home := t.TempDir()
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	c.env = append(slices.Clone(c.env), "FAKE_SSH_SFTP_SERVER="+testutil.SFTPServer(t), "FAKE_SSH_SFTP_HOME="+home)
 	return c
 }
@@ -183,4 +181,31 @@ func codeIs(err error) report.Code {
 
 func controlServer(name, host string) control.ServerBody {
 	return control.ServerBody{Name: name, SSHHost: host}
+}
+
+func TestCheckServerThatNeverAnswersIsUnreachable(t *testing.T) {
+	o, _ := serversCore(t, "")
+	o.ssh.env = append(o.ssh.env, "FAKE_SSH_HANG=1")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := o.CheckServer(ctx, "mini.lan")
+	if got := codeIs(err); got != report.SSHUnreachable {
+		t.Errorf("CheckServer = %v (%q), want %q", err, got, report.SSHUnreachable)
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	cancel()
+	if err := o.CheckServer(ctx, "mini.lan"); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled request = %v, want a cancellation", err)
+	}
+}
+
+func TestChangedHostKeyFixIsToRemoveTheOldEntry(t *testing.T) {
+	err := sshFailure("box", "check again", errors.New("REMOTE HOST IDENTIFICATION HAS CHANGED"))
+	m := messageIn(t, err)
+	if m.Code != report.SSHHostKeyChanged {
+		t.Fatalf("code %q", m.Code)
+	}
+	if len(m.Fix) < 1 || m.Fix[0].Command != "ssh-keygen -R box" {
+		t.Errorf("fix = %+v", m.Fix)
+	}
 }
