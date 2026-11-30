@@ -245,6 +245,7 @@ const (
 	SetupNeedsApproval         Code = "setup.needs-approval"
 	SetupInvalid               Code = "setup.invalid"
 	SetupFolderOutsideHome     Code = "setup.folder-outside-home"
+	SetupFolderUnreadable      Code = "setup.folder-unreadable"
 	SetupRateLimited           Code = "setup.rate-limited"
 )
 
@@ -521,6 +522,7 @@ var catalogRows = []catalogRow{
 	{SetupNeedsApproval, Error, 409, "A project's .nearhostrc asks for something the user has not approved, so the project was not saved."},
 	{SetupInvalid, Error, 422, "A server or project to save has a value the config does not take."},
 	{SetupFolderOutsideHome, Error, 403, "A folder outside the home folder was asked for on the machine Nearhost runs on."},
+	{SetupFolderUnreadable, Error, 422, "A folder to list or to work out a project from cannot be read, for instance because its permissions do not let Nearhost in."},
 	{SetupRateLimited, Error, 429, "A device made too many requests to Nearhost's API in a short time, so it must wait."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},

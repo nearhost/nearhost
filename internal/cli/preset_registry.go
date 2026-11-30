@@ -55,7 +55,7 @@ func newRegistryAddCmd(b presetBackend) *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			reg, err := b.trust(cmd.Context(), out, cfg, cfgPath, args[0], as)
+			reg, err := b.trust(cmd.Context(), out, cfg, cfgPath, updateAt(cfgPath), args[0], as)
 			if err != nil {
 				return err
 			}
@@ -92,7 +92,7 @@ func (e *unreadableRegistryError) Unwrap() error { return e.m }
 // in repo and, if it is valid, saves the registry in the config under alias,
 // or under the owner in lower case when alias is empty, and says what was
 // trusted. On an error nothing is saved.
-func (b presetBackend) trust(ctx context.Context, out io.Writer, cfg *config.Config, cfgPath, repo, alias string) (config.Registry, error) {
+func (b presetBackend) trust(ctx context.Context, out io.Writer, cfg *config.Config, cfgPath string, edit configEdit, repo, alias string) (config.Registry, error) {
 	reg, err := newRegistry(cfg, repo, alias)
 	if err != nil {
 		return config.Registry{}, err
@@ -103,7 +103,7 @@ func (b presetBackend) trust(ctx context.Context, out io.Writer, cfg *config.Con
 	}
 	// The fetch took a while, so the registry is checked again against the
 	// file as it is now.
-	err = config.Update(cfgPath, func(cfg *config.Config) error {
+	err = edit(func(cfg *config.Config) error {
 		if _, err := newRegistry(cfg, reg.Repo, reg.Alias); err != nil {
 			return err
 		}

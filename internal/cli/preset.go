@@ -153,7 +153,7 @@ func newPresetEnableCmd(b presetBackend) *cobra.Command {
 				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Preset %s is already enabled.\n", name)
 				return err
 			}
-			if err := savePresets(cfgPath, cfg, name); err != nil {
+			if err := savePresets(updateAt(cfgPath), cfg, name); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Enabled preset %s (%s).\n", name, printable(p.Title))

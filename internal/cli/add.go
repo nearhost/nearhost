@@ -331,10 +331,10 @@ func runAdd(cmd *cobra.Command, b addBackend, flags addFlags, args []string) err
 	}
 	// A main name from the .nearhostrc must be free, as a typed one must.
 	if project.Alias != defaultAlias {
-		var aliasTaken *aliasTakenError
-		switch err := aliasProblem(cfg, project.Alias); {
+		var aliasTaken *setup.AliasTakenError
+		switch err := setup.AliasProblem(cfg, project.Alias); {
 		case errors.As(err, &aliasTaken):
-			return errors.Join(report.Errorf(report.AddAliasTaken, "%s asks for alias %s, which is already used by project %q.", nearhostrc.FileName, project.Alias, aliasTaken.other.Name).
+			return errors.Join(report.Errorf(report.AddAliasTaken, "%s asks for alias %s, which is already used by project %q.", nearhostrc.FileName, project.Alias, aliasTaken.Other.Name).
 				Step("Pass another domain to serve it at:", addAgain(cmd, "--alias", "<domain>")).Wrap(err), done())
 		case err != nil:
 			return errors.Join(err, done())
@@ -835,7 +835,7 @@ func discoverWithPresets(cmd *cobra.Command, b addBackend, flags addFlags, cfg *
 			return nil, nil, err
 		}
 		if changed {
-			if err := savePresets(cfgPath, cfg, name); err != nil {
+			if err := savePresets(updateAt(cfgPath), cfg, name); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -883,7 +883,7 @@ func discoverWithPresets(cmd *cobra.Command, b addBackend, flags addFlags, cfg *
 				passed[o.Name] = true
 				continue
 			}
-			if note := enableOffered(ctx, b.presets, cfg, cfgPath, o.Name); note != "" {
+			if note := enableOffered(ctx, b.presets, cfg, cfgPath, updateAt(cfgPath), o.Name); note != "" {
 				passed[o.Name] = true
 				notes = append(notes, note)
 				continue
@@ -913,11 +913,11 @@ func askToTrust(ctx context.Context, out io.Writer, answers *bufio.Reader, b pre
 		}
 		switch strings.ToLower(strings.TrimSpace(line)) {
 		case "", "y", "yes":
-			return answerRegistry(ctx, out, b, cfg, cfgPath, registryYes)
+			return answerRegistry(ctx, out, b, cfg, cfgPath, updateAt(cfgPath), registryYes)
 		case "n", "no":
-			return answerRegistry(ctx, out, b, cfg, cfgPath, registryNo)
+			return answerRegistry(ctx, out, b, cfg, cfgPath, updateAt(cfgPath), registryNo)
 		case "d", "don't", "dont":
-			return answerRegistry(ctx, out, b, cfg, cfgPath, registryNever)
+			return answerRegistry(ctx, out, b, cfg, cfgPath, updateAt(cfgPath), registryNever)
 		}
 	}
 }
@@ -1054,11 +1054,11 @@ func newProject(cfg *config.Config, cfgPath string, srv config.Server, flags add
 			name = defaultName(srv, projectPath)
 		}
 	}
-	var taken *nameTakenError
-	switch err := nameProblem(cfg, name); {
+	var taken *setup.ProjectNameTakenError
+	switch err := setup.ProjectNameProblem(cfg, name); {
 	case errors.As(err, &taken):
 		return config.Project{}, report.Errorf(report.AddNameTaken, "A project called %q already exists.", name).
-			Because("It is %s on %s, in %s.", taken.other.Path, taken.other.Server, cfgPath).
+			Because("It is %s on %s, in %s.", taken.Other.Path, taken.Other.Server, cfgPath).
 			Step("Add this one under another name:", again("--name", "<name>")).
 			With("project", name).Wrap(err)
 	case err != nil && flags.name != "":
@@ -1078,10 +1078,10 @@ func newProject(cfg *config.Config, cfgPath string, srv config.Server, flags add
 	if alias == "" {
 		alias = config.AliasFor(name)
 	}
-	var aliasTaken *aliasTakenError
-	switch err := aliasProblem(cfg, alias); {
+	var aliasTaken *setup.AliasTakenError
+	switch err := setup.AliasProblem(cfg, alias); {
 	case errors.As(err, &aliasTaken):
-		return config.Project{}, report.Errorf(report.AddAliasTaken, "Alias %s is already used by project %q.", alias, aliasTaken.other.Name).
+		return config.Project{}, report.Errorf(report.AddAliasTaken, "Alias %s is already used by project %q.", alias, aliasTaken.Other.Name).
 			Step("Pass another domain to serve it at:", again("--alias", "<domain>")).
 			With("alias", alias).Wrap(err)
 	case err != nil:

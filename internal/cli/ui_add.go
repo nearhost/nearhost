@@ -44,6 +44,8 @@ func (u *localOps) check(cfg *config.Config) error {
 const (
 	checkAgain   = "press r to check again"
 	connectAgain = "press r to connect again"
+	// tryAgain is what the core's API says, which has no keys to press.
+	tryAgain = "try again"
 )
 
 // SSHHosts lists the hosts of the user's ssh config and the files it includes.
@@ -80,7 +82,7 @@ func (u *localOps) OpenServer(ctx context.Context, srv config.Server) (tui.Serve
 
 func (u *localOps) RegistryQuestion() bool {
 	cfg, err := u.current()
-	return err == nil && len(cfg.Registries) == 0 && !cfg.RegistryPromptOff()
+	return err == nil && setup.RegistryQuestion(cfg)
 }
 
 func (u *localOps) AnswerRegistry(ctx context.Context, answer tui.RegistryAnswer) (string, error) {
@@ -95,7 +97,7 @@ func (u *localOps) AnswerRegistry(ctx context.Context, answer tui.RegistryAnswer
 	case tui.RegistryNever:
 		a = registryNever
 	}
-	return answerRegistry(ctx, io.Discard, u.b.presets, cfg, u.path, a)
+	return answerRegistry(ctx, io.Discard, u.b.presets, cfg, u.path, updateAt(u.path), a)
 }
 
 func (u *localOps) EnablePresets(ctx context.Context, names []string) []string {
@@ -105,7 +107,7 @@ func (u *localOps) EnablePresets(ctx context.Context, names []string) []string {
 	}
 	var notes []string
 	for _, name := range names {
-		if note := enableOffered(ctx, u.b.presets, cfg, u.path, name); note != "" {
+		if note := enableOffered(ctx, u.b.presets, cfg, u.path, updateAt(u.path), name); note != "" {
 			notes = append(notes, note)
 		}
 	}
@@ -117,12 +119,12 @@ func (u *localOps) CheckNames(name, alias string) (error, error) {
 	if err != nil {
 		return err, nil
 	}
-	return formNameProblem(cfg, name), aliasProblem(cfg, alias)
+	return setup.FormNameProblem(cfg, name), setup.AliasProblem(cfg, alias)
 }
 
 func (u *localOps) SaveProject(p config.Project) error {
 	err := u.EditConfig(func(cfg *config.Config) error {
-		if err := errors.Join(formNameProblem(cfg, p.Name), aliasProblem(cfg, p.Alias)); err != nil {
+		if err := errors.Join(setup.FormNameProblem(cfg, p.Name), setup.AliasProblem(cfg, p.Alias)); err != nil {
 			return err
 		}
 		return addProjectTo(cfg, p)
@@ -138,17 +140,6 @@ func (u *localOps) SaveProject(p config.Project) error {
 // state share, so an answer is cached for all of them.
 func (u *localOps) PublicAddress(ctx context.Context, host string) (string, bool) {
 	return firstPublic(ctx, u.b.lookup, host)
-}
-
-// formNameProblem is nameProblem in the words of the add form.
-func formNameProblem(cfg *config.Config, name string) error {
-	var taken *nameTakenError
-	switch err := nameProblem(cfg, name); {
-	case errors.As(err, &taken):
-		return fmt.Errorf("a project called %q already exists, on %s", name, taken.other.Server)
-	default:
-		return err
-	}
 }
 
 // uiFiles is a server's files for the add form. Its calls take a context
@@ -194,8 +185,7 @@ func (f *uiFiles) resolve(ctx context.Context, path string) (string, error) {
 }
 
 // Discover runs discovery with the enabled presets and returns what the add
-// form shows: the routes, with the project's .nearhostrc applied, the
-// presets the trusted registries suggest, advisories and notes.
+// form shows, as discoverDraft works it out.
 func (f *uiFiles) Discover(ctx context.Context, path string) (tui.Draft, error) {
 	cfg, err := f.u.current()
 	if err != nil {
@@ -205,35 +195,61 @@ func (f *uiFiles) Discover(ctx context.Context, path string) (tui.Draft, error) 
 	if err != nil {
 		return tui.Draft{}, err
 	}
-	sources := f.u.b.presets.indexes(ctx, cfg, f.u.path)
-	reader := f.files.reader(dir)
-	res, warnings, err := discoverOnce(cfg, f.u.path, reader, sources, nil)
+	d, err := discoverDraft(ctx, cfg, f.u.path, f.u.b.presets, f.srv, f.files, dir, "")
+	return d.Draft, err
+}
+
+// projectDraft is what discovery found for a project in a folder: the add
+// form's draft, and what the core's API says besides.
+type projectDraft struct {
+	tui.Draft
+	// rcFound is whether the folder has a .nearhostrc, and rcErr why it
+	// cannot be used; nil when it can, or there is none.
+	rcFound bool
+	rcErr   error
+	// applied are the enabled presets that ran, in order, each
+	// <registry>/<name>, or <name> for a local preset.
+	applied []string
+}
+
+// discoverDraft runs discovery with the enabled presets in dir, a resolved
+// directory of srv's files, and returns what a new project there starts
+// with: the routes, with the project's .nearhostrc applied, the presets the
+// trusted registries suggest, advisories and notes. The add form and the
+// core's API both call it, so they cannot drift. editing is the project
+// being edited, or "": its own ports and hosts are no clash in the advice.
+func discoverDraft(ctx context.Context, cfg *config.Config, cfgPath string, presets presetBackend, srv config.Server, files serverFiles, dir, editing string) (projectDraft, error) {
+	sources := presets.indexes(ctx, cfg, cfgPath)
+	reader := files.reader(dir)
+	res, warnings, err := discoverOnce(cfg, cfgPath, reader, sources, nil)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return tui.Draft{}, ctxErr
+		return projectDraft{}, ctxErr
 	}
 	if err != nil {
-		return tui.Draft{}, err
+		return projectDraft{}, err
 	}
-	name := defaultName(f.srv, dir)
+	name := defaultName(srv, dir)
 	d := tui.Draft{
-		Server: f.srv, Path: dir,
+		Server: srv, Path: dir,
 		Name: name, Alias: config.AliasFor(name),
 		Routes: discoveredRoutes(res),
 	}
+	out := projectDraft{applied: res.Applied}
 	// The project's .nearhostrc says what it serves. One that cannot be
 	// read, or merged with what was found, is said on the routes step, and
 	// the project can be added without it. It is merged for the server the
 	// form is on, since docker_clients is allowed only on this machine. The
 	// file's alias, when it has one, is the main name the form proposes.
 	rc, found, err := nearhostrc.Read(reader)
+	out.rcFound = found
 	switch {
 	case err != nil:
-		d.RcError = err.Error()
+		d.RcError, out.rcErr = err.Error(), err
 	case found:
 		base := rcBase(d.Routes, rc)
-		merged, err := nearhostrc.Merge(config.Project{Name: name, Server: f.srv.Name, Alias: d.Alias, Routes: base}, rc, base)
+		merged, err := nearhostrc.Merge(config.Project{Name: name, Server: srv.Name, Alias: d.Alias, Routes: base}, rc, base)
 		if err != nil {
-			d.RcError = err.Error()
+			d.RcError, out.rcErr = err.Error(), err
 			break
 		}
 		d.Routes, d.Nearhostrc, d.Alias = merged.Routes, merged.Nearhostrc, merged.Alias
@@ -245,7 +261,13 @@ func (f *uiFiles) Discover(ctx context.Context, path string) (tui.Draft, error) 
 		reg, _ := cfg.Trusted(alias)
 		d.Presets = append(d.Presets, tui.SuggestedPreset{Name: o.Name, Title: offerTitle(o), Repo: reg.Repo})
 	}
-	advisories, advisoryWarnings := discovery.Advise(res, d.Alias, config.Project{Alias: d.Alias, Routes: d.Routes}.AllHosts(), cfg.Projects)
+	var others []config.Project
+	for _, p := range cfg.Projects {
+		if editing == "" || p.Name != editing {
+			others = append(others, p)
+		}
+	}
+	advisories, advisoryWarnings := discovery.Advise(res, d.Alias, config.Project{Alias: d.Alias, Routes: d.Routes}.AllHosts(), others)
 	for _, a := range advisories {
 		d.Advisories = append(d.Advisories, tui.Advisory{Code: a.Code, Message: printableLines(a.Message), Snippet: printableLines(a.Snippet)})
 	}
@@ -254,7 +276,8 @@ func (f *uiFiles) Discover(ctx context.Context, path string) (tui.Draft, error) 
 	if len(d.Routes) == 0 && res.ComposeUnread() {
 		d.Notes = append(d.Notes, "Its Compose file is read only when a preset asks for it with compose: ports.")
 	}
-	return d, nil
+	out.Draft = d
+	return out, nil
 }
 
 // Advise works out the advice for the project in path as it will be saved:

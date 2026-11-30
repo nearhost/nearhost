@@ -164,55 +164,10 @@ func openFiles(ctx context.Context, ssh sshClient, srv config.Server, then strin
 	return ssh.openServer(ctx, srv, then)
 }
 
-// nameTakenError is a project name another project has.
-type nameTakenError struct{ other config.Project }
-
-func (e *nameTakenError) Error() string {
-	return fmt.Sprintf("a project called %q already exists", e.other.Name)
-}
-
-// aliasTakenError is an alias another project has.
-type aliasTakenError struct {
-	alias string
-	other config.Project
-}
-
-func (e *aliasTakenError) Error() string {
-	return fmt.Sprintf("alias %s is already used by project %q", e.alias, e.other.Name)
-}
-
-// errBadName is a name no project can have.
-var errBadName = errors.New("a project name cannot be empty, ., ~ or contain a slash")
-
-// nameProblem says why cfg cannot take a project called name, or returns nil.
-func nameProblem(cfg *config.Config, name string) error {
-	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == "~" {
-		return errBadName
-	}
-	if other, ok := cfg.Project(name); ok {
-		return &nameTakenError{other: *other}
-	}
-	return nil
-}
-
-// aliasProblem says why cfg cannot take a project at alias, or returns nil.
-// alias is as it will be saved, without blanks around it.
-func aliasProblem(cfg *config.Config, alias string) error {
-	if err := config.ValidProjectAlias(alias); err != nil {
-		return err
-	}
-	for _, other := range cfg.Projects {
-		if strings.EqualFold(other.Alias, alias) {
-			return &aliasTakenError{alias: alias, other: other}
-		}
-	}
-	return nil
-}
-
 // defaultName is the name a project in dir gets unless one is given. A
 // directory's name can hold escape sequences, and the project's name is
 // printed and saved, so it is made printable; one with nothing printable in
-// it gives "", which nameProblem refuses.
+// it gives "", which setup.ProjectNameProblem refuses.
 func defaultName(srv config.Server, dir string) string {
 	if srv.Name == config.LocalServer {
 		return printable(filepath.Base(dir))
@@ -378,14 +333,25 @@ const (
 	registryNever // don't ask again
 )
 
+// configEdit saves a change to the config: fn runs on the file as it is
+// now, under the config's lock, and nothing is saved when it fails.
+type configEdit func(fn func(cfg *config.Config) error) error
+
+// updateAt is the configEdit of the config file at path that the commands
+// and the interface's forms save with: config.Update.
+func updateAt(path string) configEdit {
+	return func(fn func(cfg *config.Config) error) error { return config.Update(path, fn) }
+}
+
 // answerRegistry does what an answer to the registry question says: trust
-// the official registry, saying so on out; nothing; or never ask again. It
-// returns a note when the registry could not be trusted, and an error only
-// when "don't ask again" could not be saved.
-func answerRegistry(ctx context.Context, out io.Writer, b presetBackend, cfg *config.Config, cfgPath string, answer registryAnswer) (string, error) {
+// the official registry, saying so on out; nothing; or never ask again. The
+// config at cfgPath is saved with edit. It returns a note when the registry
+// could not be trusted, and an error only when "don't ask again" could not
+// be saved.
+func answerRegistry(ctx context.Context, out io.Writer, b presetBackend, cfg *config.Config, cfgPath string, edit configEdit, answer registryAnswer) (string, error) {
 	switch answer {
 	case registryYes:
-		if _, err := b.trust(ctx, out, cfg, cfgPath, officialRepo, ""); err != nil {
+		if _, err := b.trust(ctx, out, cfg, cfgPath, edit, officialRepo, ""); err != nil {
 			var unread *unreadableRegistryError
 			if errors.As(err, &unread) {
 				return unread.problem + ", so it was not trusted.", nil
@@ -395,7 +361,7 @@ func answerRegistry(ctx context.Context, out io.Writer, b presetBackend, cfg *co
 	case registryNever:
 		off := false
 		cfg.RegistryPrompt = &off
-		return "", config.Update(cfgPath, func(cfg *config.Config) error {
+		return "", edit(func(cfg *config.Config) error {
 			cfg.RegistryPrompt = &off
 			return nil
 		})
@@ -403,13 +369,13 @@ func answerRegistry(ctx context.Context, out io.Writer, b presetBackend, cfg *co
 	return "", nil
 }
 
-// enableOffered enables a preset a registry suggested and saves the config.
-// On an error it returns the note to show; a preset that cannot be enabled
-// must not stop the add.
-func enableOffered(ctx context.Context, b presetBackend, cfg *config.Config, cfgPath, name string) string {
+// enableOffered enables a preset a registry suggested and saves the config
+// with edit. On an error it returns the note to show; a preset that cannot
+// be enabled must not stop the add.
+func enableOffered(ctx context.Context, b presetBackend, cfg *config.Config, cfgPath string, edit configEdit, name string) string {
 	_, _, err := b.enable(ctx, cfg, cfgPath, name, false)
 	if err == nil {
-		err = savePresets(cfgPath, cfg, name)
+		err = savePresets(edit, cfg, name)
 	}
 	if err != nil {
 		return fmt.Sprintf("the %s preset was not enabled: %v", name, err)

@@ -649,7 +649,9 @@ export interface paths {
          * @description Directories only, by name, sorted, hidden ones left out, at most 200.
          *     On the core's own machine (`local`), a path outside the home folder is
          *     refused with 403 `setup.folder-outside-home`, after links are
-         *     followed.
+         *     followed. A folder that is not there is 404 `control.not-found`, and
+         *     one that cannot be read 422 `setup.folder-unreadable`. A server that
+         *     stops answering is 503 `ssh.unreachable`.
          */
         get: operations["listFolders"];
         put?: never;
@@ -675,6 +677,9 @@ export interface paths {
          *     a matching preset, the routes, a name and alias, the `.nearhostrc` and
          *     what in it needs approval, and advice. With `project`, the names and
          *     approvals are compared with that project's, which is being edited.
+         *     On the core's own machine the folder must be in the home folder, as
+         *     for `GET /v1/setup/folders`; a folder that cannot be read is 422
+         *     `setup.folder-unreadable`.
          */
         post: operations["detectProject"];
         delete?: never;
@@ -696,7 +701,8 @@ export interface paths {
          * Check a project's name and alias.
          * @description Says what is wrong with each, as saving would; a member is absent when
          *     it is fine. With `project`, that project's own name and alias are not
-         *     counted as taken.
+         *     counted as taken; a `project` that is not there is 404
+         *     `control.not-found`.
          */
         post: operations["checkNames"];
         delete?: never;
@@ -1718,6 +1724,13 @@ export interface components {
             /** @description What the folder's `.nearhostrc` asks for that needs the user's approval; saving needs each one's `key` in `approve`. */
             needsApproval: components["schemas"]["ApprovalItem"][] | null;
             advice: components["schemas"]["Advisory"][] | null;
+            /**
+             * @description Notes about working the draft out, to show beside it: a trusted
+             *     registry that cannot be read, an enabled preset that was skipped,
+             *     or a Compose file left unread. The core sends an empty array, never
+             *     null, when there are none.
+             */
+            notes: string[] | null;
             /** @description Whether to ask about trusting the official preset registry, with `POST /v1/setup/registry`. */
             registryQuestion: boolean;
         };
@@ -1974,6 +1987,15 @@ export interface components {
         };
         /** @description The folder is outside the home folder on the core's machine, after links are followed, with the code `setup.folder-outside-home`. */
         OutsideHome: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The folder cannot be read, for instance because its permissions do not let Nearhost in, with the code `setup.folder-unreadable`. */
+        FolderUnreadable: {
             headers: {
                 [name: string]: unknown;
             };
@@ -2859,6 +2881,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             403: components["responses"]["OutsideHome"];
             404: components["responses"]["NotFound"];
+            422: components["responses"]["FolderUnreadable"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
             503: components["responses"]["Unreachable"];
@@ -2890,6 +2913,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             403: components["responses"]["OutsideHome"];
             404: components["responses"]["NotFound"];
+            422: components["responses"]["FolderUnreadable"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
             503: components["responses"]["Unreachable"];
@@ -2919,6 +2943,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
             default: components["responses"]["ActionFailed"];
