@@ -271,6 +271,7 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel = detached(r.Context(), OpenTimeout)
 	url, err := s.opts.Shower.Show(ctx, o, res.Root, res.Doc, req.Requester)
 	cancel()
+	netURL := networkURL(url, page.network)
 	s.mu.Lock()
 	rec.opening = false
 	if err != nil {
@@ -286,7 +287,7 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.openDocLocked(rec, url, "")
+	s.openDocLocked(rec, url, netURL, "")
 	out := s.viewDocLocked(rec, false)
 	if s.reviewer != nil {
 		s.reviewer.Shown(o, req.Requester, res.Doc)
@@ -365,6 +366,9 @@ func (s *Server) viewDocLocked(r *docRecord, full bool) map[string]any {
 	}
 	if r.state == StateOpen {
 		out["url"] = r.url
+		if r.netURL != "" {
+			out["network_url"] = r.netURL
+		}
 		if r.token != "" && !full {
 			out["token"], r.token = r.token, ""
 		}

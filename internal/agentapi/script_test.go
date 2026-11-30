@@ -2868,6 +2868,13 @@ func TestScriptOpenWaitHeldBack(t *testing.T) {
 // can ask for and page as the address of Nearhost's page, which "" leaves out.
 func pageScript(t *testing.T, home, origin string, review bool, page string) string {
 	t.Helper()
+	return netPageScript(t, home, origin, review, page, "")
+}
+
+// netPageScript is pageScript on a networked core, whose page is at network
+// on the network as well.
+func netPageScript(t *testing.T, home, origin string, review bool, page, network string) string {
+	t.Helper()
 	dir, src := scriptProject(t, home, origin)
 	rl := &fakeReloader{}
 	rl.answer(waiting, nil)
@@ -2875,7 +2882,7 @@ func pageScript(t *testing.T, home, origin string, review bool, page string) str
 		ID: "lid", Source: src, Reload: rl,
 		Passer: &fakePasser{live: map[string]Passthrough{}, taken: map[int]bool{}}, Grants: &fakeGrants{tokens: map[[2]string]string{}},
 		Shower: &fakeShower{served: map[[2]string]string{}}, DocGrants: newFakeDocGrants(),
-		PageURL: func() string { return page },
+		PageURL: func() string { return page }, NetworkPageURL: func() string { return network },
 	})
 	return dir
 }
@@ -2902,6 +2909,29 @@ func TestScriptPrintsApproveURL(t *testing.T) {
 		p := docFile(t, filepath.Join(realDir(t, home), "notes"), "p.md")
 		r = shell.run(t, home, claudeEnv, "open", p)
 		id = proposalID.FindStringSubmatch(r.stdout)
+		if r.code != 0 || id == nil || r.stderr != answer("/approve/"+id[1]) {
+			t.Fatalf("open: %+v", r)
+		}
+		r = shell.run(t, home, nil, "reload", dir)
+		if r.code != 0 || r.stderr != answer("/change/myapp") {
+			t.Fatalf("reload: %+v", r)
+		}
+	})
+}
+
+// On a networked core the scripts give the page's network address first,
+// for a paired device, and the local one for the machine itself.
+func TestScriptPrintsNetworkApproveURL(t *testing.T) {
+	const page, network = "https://nearhost.localhost:6327", "https://nearhost.lab.example.dev:6327"
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		dir := netPageScript(t, home, shell.origin(), true, page, network)
+		answer := func(path string) string {
+			return "Answer in Nearhost on dev@k3f9q2, or open " + network + path + " on a paired device, or " + page + path + " on dev@k3f9q2\n"
+		}
+		p := docFile(t, filepath.Join(realDir(t, home), "notes"), "p.md")
+		r := shell.run(t, home, claudeEnv, "open", p)
+		id := proposalID.FindStringSubmatch(r.stdout)
 		if r.code != 0 || id == nil || r.stderr != answer("/approve/"+id[1]) {
 			t.Fatalf("open: %+v", r)
 		}

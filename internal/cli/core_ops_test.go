@@ -551,6 +551,36 @@ func TestCoreStateNetworkURLForEveryRoute(t *testing.T) {
 	}
 }
 
+// Agents are given the page's network address on a networked core, as
+// projects are, and none on a core that isn't.
+func TestAgentSourceNetworkPageURL(t *testing.T) {
+	for _, network := range []*config.Network{{Domain: "lab.example.dev", Certificates: "ca"}, nil} {
+		httpsPort, httpPort := testutil.ProxyPorts(t)
+		web := testutil.ProxyPort(t)
+		eng := engine.New(&config.Config{Network: network}, engine.Options{
+			RunDir: testutil.TempDir(t, "nh-run-"), StorageRoot: testutil.TempDir(t, "nh-caddy-"),
+			HTTPSPort: httpsPort, HTTPPort: httpPort, WebPort: web,
+			EnsureHosts: func(context.Context, []string) error { return nil },
+		})
+		if err := eng.Start(context.Background()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		src := &agentSource{}
+		if got := src.networkPageURL(); got != "" {
+			t.Errorf("before the engine is attached: %q", got)
+		}
+		src.eng.Store(eng)
+		want := ""
+		if network != nil {
+			want = fmt.Sprintf("https://nearhost.lab.example.dev:%d", web)
+		}
+		if got := src.networkPageURL(); got != want {
+			t.Errorf("network %v: %q, want %q", network, got, want)
+		}
+		eng.Shutdown(context.Background())
+	}
+}
+
 // A config applied is told to clients in an envelope of its own, after the
 // event for the log; other events get none.
 func TestForwardEventsTellsOfAppliedConfig(t *testing.T) {

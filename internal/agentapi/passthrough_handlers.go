@@ -239,7 +239,7 @@ func (s *Server) coveredByProject(origin string, port int) bool {
 // session, as agents ask again before every URL they show, or with 409 for
 // anyone else. page is Nearhost's page, for the link to a pending one. It
 // reports whether it answered.
-func (s *Server) heldLocked(w http.ResponseWriter, origin string, req passBody, page string) bool {
+func (s *Server) heldLocked(w http.ResponseWriter, origin string, req passBody, page pages) bool {
 	for _, r := range s.passes {
 		if r.Origin != origin || r.Remote != req.Port || (r.state != StatePending && r.state != StateOpen) {
 			continue
@@ -265,7 +265,7 @@ func (s *Server) heldLocked(w http.ResponseWriter, origin string, req passBody, 
 // pendingReply is the 202 for the passthrough or document request id,
 // which waits until expires, with the link to answer it on Nearhost's page
 // at page when there is one.
-func pendingReply(id string, expires time.Time, page string) map[string]any {
+func pendingReply(id string, expires time.Time, page pages) map[string]any {
 	return withLink(map[string]any{"id": id, "expires_at": expires.UTC().Format(time.RFC3339)}, page, "/approve/"+id)
 }
 

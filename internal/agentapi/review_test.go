@@ -276,6 +276,13 @@ type pageEnv struct {
 
 func newPageServer(t *testing.T, page string) *pageEnv {
 	t.Helper()
+	return newNetPageServer(t, page, "")
+}
+
+// newNetPageServer is newPageServer on a networked core, whose page is at
+// network on the network as well.
+func newNetPageServer(t *testing.T, page, network string) *pageEnv {
+	t.Helper()
 	rl := &fakeReloader{}
 	rl.answer(waiting, nil)
 	projects := append(append([]Project(nil), apollo...), Project{Name: "my app", Path: "/srv/my app", State: "running"})
@@ -283,7 +290,7 @@ func newPageServer(t *testing.T, page string) *pageEnv {
 		ID: "laptop-id", Laptop: "dev@laptop", Source: fakeSource{"apollo": projects}, Reload: rl,
 		Passer: &fakePasser{live: map[string]Passthrough{}, taken: map[int]bool{}}, Grants: &fakeGrants{tokens: map[[2]string]string{}},
 		Shower: &fakeShower{served: map[[2]string]string{}}, DocGrants: newFakeDocGrants(),
-		PageURL: func() string { return page },
+		PageURL: func() string { return page }, NetworkPageURL: func() string { return network },
 	})
 	s.SetReviewer(&fakeReviewer{})
 	sock := filepath.Join(shortDir(t), "apollo.sock")
@@ -338,6 +345,59 @@ func TestApproveURL(t *testing.T) {
 		_, advice := out["advice"]
 		if st != 202 || url || advice {
 			t.Fatalf("%s with no page: %d %v", c[0], st, out)
+		}
+	}
+}
+
+// On a networked core every link to the page comes at its network address
+// too, for a paired device such as an iPad, which can't open
+// nearhost.localhost.
+func TestNetworkLinks(t *testing.T) {
+	const page, network = "https://nearhost.localhost:6327", "https://nearhost.lab.example.dev:6327"
+	e := newNetPageServer(t, page, network)
+	for _, c := range [][3]string{
+		{"/v1/passthroughs", `{"port": 3000, "requester": "claude-code"}`, "/approve/"},
+		{"/v1/documents", docBody("plan.md", "claude-code", ""), "/approve/"},
+		{"/v1/proposals", `{"path": "/srv/new"}`, "/approve/"},
+		{"/v1/projects/reload", `{"path": "/srv/my app"}`, "/change/my%20app"},
+	} {
+		st, out := call(t, e.remote, "POST", c[0], c[1])
+		path := c[2]
+		if path == "/approve/" {
+			path += out["id"].(string)
+		}
+		if st != 202 || out["approve_url"] != page+path || out["network_approve_url"] != network+path {
+			t.Errorf("%s: %d %v", c[0], st, out)
+		}
+	}
+}
+
+// An open document comes with its network
+// address on a networked core, and without one otherwise.
+func TestDocumentNetworkURL(t *testing.T) {
+	const page, network = "https://nearhost.localhost:6327", "https://nearhost.lab.example.dev:6327"
+	for _, net := range []string{network, ""} {
+		e := newNetPageServer(t, page, net)
+		st, out := call(t, e.remote, "POST", "/v1/documents", docBody("plan.md", "claude-code", ""))
+		if st != 202 {
+			t.Fatalf("document: %d %v", st, out)
+		}
+		id := out["id"].(string)
+		if err := e.s.AnswerDocument(context.Background(), id, AnswerYes); err != nil {
+			t.Fatalf("answer: %v", err)
+		}
+		st, out = call(t, e.remote, "GET", "/v1/documents/"+id+"?wait=0", "")
+		want := map[string]any{"state": "open", "url": "https://localhost:6327/d/tree/plan.md"}
+		if net != "" {
+			want["network_url"] = network + "/d/tree/plan.md"
+		}
+		for k, v := range want {
+			if out[k] != v {
+				t.Errorf("network %q: %s = %v, want %v (%d %v)", net, k, out[k], v, st, out)
+			}
+		}
+		if _, ok := out["network_url"]; net == "" && ok {
+			t.Errorf("not networked, yet %v", out)
 		}
 	}
 }
