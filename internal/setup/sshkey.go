@@ -42,8 +42,12 @@ func DefaultKeyPath(home string) string {
 
 // OfferedKey is the key this machine's ssh would offer the host first: the
 // agent's first key when SSH_AUTH_SOCK answers and holds one, or else the
-// first of the host's identity files whose .pub file is there. When there
-// is neither it is the key CreateKey would make, which does not exist.
+// first of the host's identity files whose .pub file is there and whose
+// private key has no passphrase. When there is neither it is the key
+// CreateKey would make, which does not exist. When every such identity file
+// has a passphrase it is the problem setup.key-has-passphrase: with no
+// agent, Nearhost in the background cannot use them, so installing one
+// would leave a key on the server it cannot log in with.
 func OfferedKey(ctx context.Context, cfg SSHHostConfig) (SSHKey, error) {
 	if key, ok := agentKey(ctx); ok {
 		out := keyOf(key)
@@ -55,16 +59,51 @@ func OfferedKey(ctx context.Context, cfg SSHHostConfig) (SSHKey, error) {
 		}
 		return out, nil
 	}
+	locked := ""
 	for _, f := range cfg.IdentityFiles {
-		if pub, ok := readPublicKey(f); ok {
-			return pub, nil
+		pub, ok := readPublicKey(f)
+		if !ok {
+			continue
 		}
+		if hasPassphrase(f) {
+			if locked == "" {
+				locked = f
+			}
+			continue
+		}
+		return pub, nil
+	}
+	if locked != "" {
+		return SSHKey{}, keyHasPassphrase(cfg, locked)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return SSHKey{}, err
 	}
 	return SSHKey{Path: DefaultKeyPath(home)}, nil
+}
+
+// hasPassphrase reports whether the private key at path asks for a
+// passphrase. A key that cannot be read or parsed otherwise is not judged
+// here: ssh may still take it.
+func hasPassphrase(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	_, err = ssh.ParsePrivateKey(b)
+	var missing *ssh.PassphraseMissingError
+	return errors.As(err, &missing)
+}
+
+// keyHasPassphrase is the problem of the key at path, the first the host
+// would be offered, having a passphrase while no ssh agent holds a key.
+func keyHasPassphrase(cfg SSHHostConfig, path string) error {
+	return report.Errorf(report.SetupKeyHasPassphrase, "The SSH key %s has a passphrase, so Nearhost cannot log in to %s with it.", path, cfg.SSHHost).
+		Because("Nearhost runs in the background, where nobody can type the passphrase, so it can use a key with one only when an ssh agent holds it.").
+		Step("Add the key to the ssh agent Nearhost uses, then try again:", "ssh-add "+path).
+		Then("Or make a key without a passphrase for Nearhost to install.").
+		With("path", path).With("host", cfg.SSHHost)
 }
 
 // agentKey is the first key the agent at SSH_AUTH_SOCK holds, if it

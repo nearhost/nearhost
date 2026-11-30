@@ -1162,6 +1162,12 @@
       "summary": "An SSH key was to be made where a key file already is."
     },
     {
+      "code": "setup.key-has-passphrase",
+      "level": "error",
+      "status": 409,
+      "summary": "Every SSH key Nearhost could install on a server has a passphrase, and no ssh agent holds one, so Nearhost in the background could not log in with it."
+    },
+    {
       "code": "setup.local-server",
       "level": "error",
       "status": 409,

@@ -87,7 +87,9 @@ func (o *coreOps) InstallKey(ctx context.Context, sshHost, fingerprint string, p
 		return err
 	}
 	if err := o.CheckServer(ctx, sshHost); err != nil {
-		if m, ok := report.As(err); ok {
+		// Only a refused key is the server's reading of authorized_keys;
+		// any other failure answers as the check does.
+		if m, ok := report.As(err); ok && m.Code == report.SSHAuthFailed {
 			m.Because("The key was added to ~/.ssh/authorized_keys on the server, but ssh still could not log in with it. The server may read keys from somewhere else (AuthorizedKeysFile in its sshd_config), so another password will not help.")
 		}
 		return err
@@ -145,7 +147,7 @@ func (p *passwordTries) take(ctx context.Context, key, account string, now time.
 		if now.Before(a.lockedUntil) {
 			until := a.lockedUntil
 			a.release()
-			return nil, tooManyPasswords(account, until)
+			return nil, tooManyPasswords(account, until, now)
 		}
 		a.lockedUntil, a.refused = time.Time{}, 0
 	}
@@ -165,7 +167,7 @@ func (a *accountTries) done(err error, now time.Time) error {
 		a.refused++
 		if a.refused >= passwordAttempts {
 			a.lockedUntil = now.Add(passwordLockout)
-			return tooManyPasswords(a.account, a.lockedUntil)
+			return tooManyPasswords(a.account, a.lockedUntil, now)
 		}
 		m.With("attemptsLeft", passwordAttempts-a.refused)
 	}
@@ -176,9 +178,12 @@ func (a *accountTries) done(err error, now time.Time) error {
 // entry is small, and a waiter may hold it.
 func (a *accountTries) release() { <-a.turn }
 
-func tooManyPasswords(account string, until time.Time) error {
-	return report.Errorf(report.SSHPasswordAttempts, "Too many passwords were refused for %s, so another cannot be tried until %s.", account, until.Format("15:04")).
+// tooManyPasswords is the problem of account being locked until until, as
+// of now. The API answers it with Retry-After, so a client can say when in
+// its own time zone; the title's time is the core's.
+func tooManyPasswords(account string, until, now time.Time) error {
+	return control.RetryAfter(report.Errorf(report.SSHPasswordAttempts, "Too many passwords were refused for %s, so another cannot be tried until %s.", account, until.Format("15:04")).
 		Because("After %d refused passwords an account takes none for %v, whichever device asks.", passwordAttempts, passwordLockout).
 		Then("Wait, then try again, or add this machine's key to the server yourself with ssh-copy-id.").
-		With("account", account)
+		With("account", account), until.Sub(now))
 }

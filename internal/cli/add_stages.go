@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -149,9 +150,73 @@ func (f *sftpFiles) listDirs(dir string) ([]string, error) {
 	return names, nil
 }
 
+// listFolders is the folders in dir as the app's folder listing gives
+// them: see visibleDirs.
+func (f *sftpFiles) listFolders(dir string) ([]string, bool, error) {
+	entries, err := f.client.Client.ReadDir(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	list := make([]dirEntry, len(entries))
+	for i, e := range entries {
+		list[i] = dirEntry{name: e.Name(), dir: e.IsDir(), link: e.Mode()&fs.ModeSymlink != 0}
+	}
+	folders, truncated := visibleDirs(list, func(name string) bool {
+		info, err := f.client.Client.Stat(path.Join(dir, name))
+		return err == nil && info.IsDir()
+	})
+	return folders, truncated, nil
+}
+
 func (f *sftpFiles) reader(dir string) discovery.FileReader { return f.client.Reader(dir) }
 
 func (f *sftpFiles) close() error { return errors.Join(f.client.Close(), f.end()) }
+
+// folderLister is serverFiles that list the app's folders themselves,
+// where finding out what a link leads to is a round trip each.
+type folderLister interface {
+	// listFolders lists the folders in dir as setup.VisibleFolders gives
+	// them, and whether more were left out.
+	listFolders(dir string) (folders []string, truncated bool, err error)
+}
+
+// dirEntry is one entry of a folder: its name, whether it is a directory,
+// and whether it is a link, which may lead to one.
+type dirEntry struct {
+	name      string
+	dir, link bool
+}
+
+// visibleDirs is the folders among entries as setup.VisibleFolders gives
+// them: hidden ones left out, sorted, at most setup.FolderLimit, and
+// whether more were left out. linkIsDir says whether a link leads to a
+// folder; it is asked only of links that are not hidden, in order of name,
+// until the listing is full, and past that only until one folder more is
+// found, which is all truncated needs.
+func visibleDirs(entries []dirEntry, linkIsDir func(name string) bool) (folders []string, truncated bool) {
+	visible := make([]dirEntry, 0, len(entries))
+	for _, e := range entries {
+		if !strings.HasPrefix(e.name, ".") && (e.dir || e.link) {
+			visible = append(visible, e)
+		}
+	}
+	slices.SortFunc(visible, func(a, b dirEntry) int { return strings.Compare(a.name, b.name) })
+	folders = []string{}
+	for i, e := range visible {
+		if len(folders) == setup.FolderLimit {
+			// Full: a plain folder left out says so without a look up.
+			rest := visible[i:]
+			if slices.ContainsFunc(rest, func(e dirEntry) bool { return e.dir }) {
+				return folders, true
+			}
+			return folders, slices.ContainsFunc(rest, func(e dirEntry) bool { return linkIsDir(e.name) })
+		}
+		if e.dir || linkIsDir(e.name) {
+			folders = append(folders, e.name)
+		}
+	}
+	return folders, false
+}
 
 // openFiles opens the files of srv: this machine's for the local server, a
 // connection of its own for any other.

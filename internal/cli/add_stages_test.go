@@ -2,14 +2,17 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
 
@@ -75,6 +78,20 @@ func TestServerFilesOverSFTP(t *testing.T) {
 	}
 	if got, err := files.listDirs(path.Join(real, "code")); err != nil || !reflect.DeepEqual(got, []string{"blog", "shop"}) {
 		t.Errorf("listDirs = %v, %v", got, err)
+	}
+	// The app's listing: hidden folders left out, links to folders in.
+	// Last, as it skips the rest where Windows refuses to make a link.
+	if err := os.MkdirAll(filepath.Join(home, "code", ".cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "code", "notes.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Symlink(t, filepath.Join(home, "code", "blog"), filepath.Join(home, "code", "linked"))
+	testutil.Symlink(t, filepath.Join(home, "code", "notes.txt"), filepath.Join(home, "code", "note-link"))
+	got, truncated, err := files.(folderLister).listFolders(path.Join(real, "code"))
+	if want := []string{"blog", "linked", "shop"}; err != nil || truncated || !reflect.DeepEqual(got, want) {
+		t.Errorf("listFolders = %v, %v, %v; want %v", got, truncated, err, want)
 	}
 }
 
@@ -163,5 +180,56 @@ func TestServerFilesCleanPaths(t *testing.T) {
 		if got, err := files.resolve(p); err != nil || got != want {
 			t.Errorf("resolve(%q) = %q, %v; want %q", p, got, err, want)
 		}
+	}
+}
+
+// TestVisibleDirsStatsOnlyWhatItLists: a link is looked up only when it is
+// not hidden and the listing is not full yet, and truncated still says
+// whether a folder was left out.
+func TestVisibleDirsStatsOnlyWhatItLists(t *testing.T) {
+	var entries []dirEntry
+	for i := range setup.FolderLimit + 50 {
+		entries = append(entries, dirEntry{name: fmt.Sprintf("d%04d", i), dir: true})
+	}
+	for i := range 100 {
+		entries = append(entries, dirEntry{name: fmt.Sprintf(".hidden%03d", i), link: true})
+		entries = append(entries, dirEntry{name: fmt.Sprintf("z%03d", i), link: true})
+	}
+	var stats []string
+	linkIsDir := func(name string) bool { stats = append(stats, name); return true }
+	got, truncated := visibleDirs(entries, linkIsDir)
+	if len(got) != setup.FolderLimit || !truncated || got[0] != "d0000" || got[len(got)-1] != fmt.Sprintf("d%04d", setup.FolderLimit-1) {
+		t.Errorf("visibleDirs = %d folders from %v, truncated %v", len(got), got[:1], truncated)
+	}
+	if len(stats) != 0 {
+		t.Errorf("looked up %d links (%v...) for a listing already full of folders", len(stats), stats[0])
+	}
+
+	// Links that sort among the first: looked up in order until the
+	// listing is full. Past it, a link is looked up only to say whether
+	// one was left out, and only until one is a folder.
+	stats = nil
+	entries = []dirEntry{{name: ".git", link: true}, {name: "a", dir: true}}
+	for i := range setup.FolderLimit + 5 {
+		entries = append(entries, dirEntry{name: fmt.Sprintf("l%04d", i), link: true})
+	}
+	got, truncated = visibleDirs(entries, func(name string) bool { stats = append(stats, name); return name != "l0199" })
+	if len(got) != setup.FolderLimit || !truncated {
+		t.Errorf("with links: %d folders, truncated %v", len(got), truncated)
+	}
+	if want := setup.FolderLimit + 1; len(stats) != want || slices.Contains(stats, ".git") {
+		t.Errorf("looked up %d links, want %d; .git looked up: %v", len(stats), want, slices.Contains(stats, ".git"))
+	}
+
+	// Nothing left out: not truncated, though links past the cap were
+	// looked up to know it.
+	stats = nil
+	entries = entries[:setup.FolderLimit+1]
+	if got, truncated = visibleDirs(entries, func(string) bool { return true }); len(got) != setup.FolderLimit || truncated {
+		t.Errorf("exactly the limit: %d folders, truncated %v", len(got), truncated)
+	}
+	entries = append(entries, dirEntry{name: "zz", link: true})
+	if got, truncated = visibleDirs(entries, func(n string) bool { return n != "zz" }); len(got) != setup.FolderLimit || truncated {
+		t.Errorf("a link to a file past the limit: %d folders, truncated %v", len(got), truncated)
 	}
 }
