@@ -120,7 +120,7 @@ func TestManifest(t *testing.T) {
 	}
 	for k, want := range map[string]string{
 		"short_name": "Nearhost", "display": "standalone", "start_url": "/", "scope": "/",
-		"background_color": "#0F1210", "theme_color": "#0F1210",
+		"background_color": "#111013", "theme_color": "#111013",
 	} {
 		if m[k] != want {
 			t.Errorf("%s = %v, want %s", k, m[k], want)
@@ -162,12 +162,22 @@ func TestIcons(t *testing.T) {
 			x, y float64
 			want color.RGBA
 		}{
-			"ground": {2.0 / 64, 2.0 / 64, color.RGBA{0x0F, 0x12, 0x10, 0xFF}},
-			"dot":    {32.0 / 64, 46.0 / 64, color.RGBA{0xEC, 0xEF, 0xE8, 0xFF}},
-			"arch":   {18.0 / 64, 44.0 / 64, color.RGBA{0xD6, 0xF2, 0x6B, 0xFF}},
+			"ground":      {2.0 / 64, 2.0 / 64, color.RGBA{0x19, 0x17, 0x1C, 0xFF}},
+			"dot":         {46.0 / 64, 44.0 / 64, color.RGBA{0xF4, 0xEE, 0xF2, 0xFF}},
+			"chevron top": {20.5 / 64, 24.5 / 64, color.RGBA{0xFF, 0x70, 0xC8, 0xFF}},
+			"chevron low": {20.5 / 64, 39.5 / 64, color.RGBA{0xFF, 0x70, 0xC8, 0xFF}},
+			"chevron tip": {28.0 / 64, 32.0 / 64, color.RGBA{0xFF, 0x70, 0xC8, 0xFF}},
 		} {
 			if got := at(c.x, c.y); got != c.want {
 				t.Errorf("%d %s pixel = %v, want %v", size, name, got, c.want)
+			}
+		}
+		// Nothing of the old lime arch or its ground is left.
+		for y := 0; y < size; y++ {
+			for x := 0; x < size; x++ {
+				if got := at(float64(x)/float64(size), float64(y)/float64(size)); got == (color.RGBA{0xD6, 0xF2, 0x6B, 0xFF}) || got == (color.RGBA{0x0F, 0x12, 0x10, 0xFF}) {
+					t.Fatalf("%d: old colour %v at %d,%d", size, got, x, y)
+				}
 			}
 		}
 	}
