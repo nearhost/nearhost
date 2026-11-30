@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,34 +12,6 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
-
-func TestNameAndAliasProblems(t *testing.T) {
-	// Hostnames ignore case, so an alias typed in capitals by hand still
-	// takes the lower-case one.
-	cfg := &config.Config{Projects: []config.Project{{Name: "blog", Alias: "BLOG.test"}}}
-	for _, name := range []string{"", ".", "~", "a/b", `a\b`} {
-		if err := nameProblem(cfg, name); !errors.Is(err, errBadName) {
-			t.Errorf("nameProblem(%q) = %v", name, err)
-		}
-	}
-	var taken *nameTakenError
-	if err := nameProblem(cfg, "blog"); !errors.As(err, &taken) || taken.other.Name != "blog" {
-		t.Errorf("nameProblem(blog) = %v", err)
-	}
-	if err := nameProblem(cfg, "shop"); err != nil {
-		t.Errorf("nameProblem(shop) = %v", err)
-	}
-	var aliasTaken *aliasTakenError
-	if err := aliasProblem(cfg, "blog.test"); !errors.As(err, &aliasTaken) || aliasTaken.other.Name != "blog" {
-		t.Errorf("aliasProblem(blog.test) = %v", err)
-	}
-	if err := aliasProblem(cfg, "bad alias"); err == nil {
-		t.Error("an alias with a space was accepted")
-	}
-	if err := aliasProblem(cfg, "shop.test"); err != nil {
-		t.Errorf("aliasProblem(shop.test) = %v", err)
-	}
-}
 
 func TestLocalFiles(t *testing.T) {
 	home := t.TempDir()

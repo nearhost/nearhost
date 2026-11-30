@@ -164,55 +164,10 @@ func openFiles(ctx context.Context, ssh sshClient, srv config.Server, then strin
 	return ssh.openServer(ctx, srv, then)
 }
 
-// nameTakenError is a project name another project has.
-type nameTakenError struct{ other config.Project }
-
-func (e *nameTakenError) Error() string {
-	return fmt.Sprintf("a project called %q already exists", e.other.Name)
-}
-
-// aliasTakenError is an alias another project has.
-type aliasTakenError struct {
-	alias string
-	other config.Project
-}
-
-func (e *aliasTakenError) Error() string {
-	return fmt.Sprintf("alias %s is already used by project %q", e.alias, e.other.Name)
-}
-
-// errBadName is a name no project can have.
-var errBadName = errors.New("a project name cannot be empty, ., ~ or contain a slash")
-
-// nameProblem says why cfg cannot take a project called name, or returns nil.
-func nameProblem(cfg *config.Config, name string) error {
-	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == "~" {
-		return errBadName
-	}
-	if other, ok := cfg.Project(name); ok {
-		return &nameTakenError{other: *other}
-	}
-	return nil
-}
-
-// aliasProblem says why cfg cannot take a project at alias, or returns nil.
-// alias is as it will be saved, without blanks around it.
-func aliasProblem(cfg *config.Config, alias string) error {
-	if err := config.ValidProjectAlias(alias); err != nil {
-		return err
-	}
-	for _, other := range cfg.Projects {
-		if strings.EqualFold(other.Alias, alias) {
-			return &aliasTakenError{alias: alias, other: other}
-		}
-	}
-	return nil
-}
-
 // defaultName is the name a project in dir gets unless one is given. A
 // directory's name can hold escape sequences, and the project's name is
 // printed and saved, so it is made printable; one with nothing printable in
-// it gives "", which nameProblem refuses.
+// it gives "", which setup.ProjectNameProblem refuses.
 func defaultName(srv config.Server, dir string) string {
 	if srv.Name == config.LocalServer {
 		return printable(filepath.Base(dir))

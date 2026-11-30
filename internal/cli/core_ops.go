@@ -16,9 +16,11 @@ import (
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/grants"
+	"github.com/nearhost/nearhost/internal/hosts"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/tui"
 )
 
@@ -50,6 +52,18 @@ type coreOps struct {
 	sshHosts func() ([]string, error)
 	// passwords counts the passwords servers refused, by account.
 	passwords passwordTries
+	// presets reaches the trusted preset registries, for the project form.
+	presets presetBackend
+	// lookup finds the addresses DNS gives a host, so a real domain to
+	// approve shows where it points; nil looks nothing up.
+	lookup hosts.Lookup
+	// openFiles opens a server's files for the project form; nil opens
+	// them over SSH. Tests replace it.
+	openFiles func(ctx context.Context, srv config.Server) (serverFiles, error)
+	// files keeps each server's files open between the form's requests;
+	// made on first use when nil.
+	files     *setup.Files[serverFiles]
+	filesOnce sync.Once
 	// now is the clock the password count reads; nil is time.Now. Tests
 	// replace it.
 	now func() time.Time

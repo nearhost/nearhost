@@ -649,7 +649,8 @@ export interface paths {
          * @description Directories only, by name, sorted, hidden ones left out, at most 200.
          *     On the core's own machine (`local`), a path outside the home folder is
          *     refused with 403 `setup.folder-outside-home`, after links are
-         *     followed.
+         *     followed. A folder that is not there is 404 `control.not-found`, and
+         *     one that cannot be read 422 `setup.folder-unreadable`.
          */
         get: operations["listFolders"];
         put?: never;

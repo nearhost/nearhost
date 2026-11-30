@@ -1198,6 +1198,12 @@
       "summary": "A folder outside the home folder was asked for on the machine Nearhost runs on."
     },
     {
+      "code": "setup.folder-unreadable",
+      "level": "error",
+      "status": 422,
+      "summary": "A folder to list or to work out a project from cannot be read, for instance because its permissions do not let Nearhost in."
+    },
+    {
       "code": "setup.rate-limited",
       "level": "error",
       "status": 429,
