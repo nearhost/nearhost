@@ -343,6 +343,10 @@ type ProjectSetup struct {
 	Alias   string       `json:"alias"`
 	Enabled bool         `json:"enabled"`
 	Routes  []SetupRoute `json:"routes"`
+	// Warnings, on the answer to a save, say what went wrong besides,
+	// though the project was saved: setup.proposal-ended when the agent's
+	// proposal it was to accept was no longer waiting.
+	Warnings []*report.Message `json:"warnings,omitempty"`
 }
 
 // RegistryResult is what answering the registry question did.

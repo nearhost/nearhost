@@ -1180,6 +1180,12 @@
       "summary": "A project was to be saved serving a host another enabled project serves."
     },
     {
+      "code": "setup.port-clash",
+      "level": "error",
+      "status": 409,
+      "summary": "A project was to be saved forwarding a loopback port another enabled project forwards."
+    },
+    {
       "code": "setup.needs-approval",
       "level": "error",
       "status": 409,
@@ -1208,6 +1214,11 @@
       "level": "error",
       "status": 429,
       "summary": "A device made too many requests to Nearhost's API in a short time, so it must wait."
+    },
+    {
+      "code": "setup.proposal-ended",
+      "level": "warning",
+      "summary": "A project was saved for an agent's proposal that was no longer waiting, so the agent was not told."
     },
     {
       "code": "doctor.not-checked",

@@ -340,7 +340,9 @@ func TestProposeReachesTheReviewerAndWaitsForTheAnswer(t *testing.T) {
 	// The long poll returns as soon as the answer is there.
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		s.Accept(id, "myapp")
+		if !s.Accept(id, "myapp") {
+			t.Error("Accept did not answer a pending proposal")
+		}
 	}()
 	start := time.Now()
 	_, out = call(t, remote, "GET", "/v1/proposals/"+id+"?wait=30", "")
@@ -392,7 +394,12 @@ func TestProposalsExpireAfterTenMinutes(t *testing.T) {
 	if _, out := call(t, remote, "GET", "/v1/proposals/"+id, ""); out["state"] != "expired" {
 		t.Fatalf("%v", out)
 	}
-	s.Accept(id, "app") // saved after it expired: the agent was told already
+	if s.Accept(id, "app") { // saved after it expired: the agent was told already
+		t.Error("Accept answered an expired proposal")
+	}
+	if s.Accept("nope", "app") {
+		t.Error("Accept answered a proposal never made")
+	}
 	if _, out := call(t, remote, "GET", "/v1/proposals/"+id, ""); out["state"] != "expired" {
 		t.Fatalf("accepting changed it: %v", out)
 	}

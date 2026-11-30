@@ -525,3 +525,28 @@ func makeEmpty(p any) {
 		}
 	}
 }
+
+// A project to save never carries a .nearhostrc snapshot: the core reads
+// the file itself, and the schema refuses a body that sends one.
+func TestProjectBodyRefusesASnapshot(t *testing.T) {
+	saved := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		io.WriteString(w, `{"name":"app","server":"local","path":"/home/dev/app","alias":"app.test","enabled":true,"routes":[]}`+"\n")
+	}
+	post := func(body string) []string {
+		v := newValidator(http.HandlerFunc(saved))
+		r := httptest.NewRequest(http.MethodPost, "http://nearhost/v1/projects", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		v.ServeHTTP(httptest.NewRecorder(), r)
+		return v.report()
+	}
+	base := `"name":"app","server":"local","path":"/home/dev/app","alias":"app.test","enabled":true,"routes":[],"approve":[]`
+	if got := post(`{` + base + `}`); len(got) != 0 {
+		t.Fatalf("a body without a snapshot: %q", got)
+	}
+	got := post(`{` + base + `,"nearhostrc":{"sha256":"abc","routes":[]}}`)
+	if len(got) == 0 || !strings.Contains(strings.Join(got, " "), "nearhostrc") {
+		t.Fatalf("a body with a snapshot: %q", got)
+	}
+}

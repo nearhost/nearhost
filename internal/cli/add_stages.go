@@ -299,24 +299,7 @@ func withoutTakenHosts(cfg *config.Config, p config.Project, inferred map[string
 // saveProject adds project to the config at cfgPath, under the config's
 // lock. Nothing is saved when the project cannot be added.
 func saveProject(cfgPath string, project config.Project) error {
-	return config.Update(cfgPath, func(cfg *config.Config) error { return addProjectTo(cfg, project) })
-}
-
-// addProjectTo adds project to cfg, or says why it cannot be added.
-func addProjectTo(cfg *config.Config, project config.Project) error {
-	if err := loopbackClash(cfg, project); err != nil {
-		return err
-	}
-	// A disabled project serves nothing, so it cannot take a host from
-	// another one; enabling it checks again.
-	if hc, clash := cfg.HostConflict(project); clash && project.Enabled {
-		return hc
-	}
-	cfg.Projects = append(cfg.Projects, project)
-	if err := cfg.Validate(); err != nil {
-		return fmt.Errorf("%w; nothing was saved", err)
-	}
-	return nil
+	return config.Update(cfgPath, func(cfg *config.Config) error { return setup.AddProject(cfg, project) })
 }
 
 // addServer adds srv to the config at cfgPath, under the config's lock.

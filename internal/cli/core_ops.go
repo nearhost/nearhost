@@ -247,9 +247,14 @@ func (o *coreOps) ReconnectServer(_ context.Context, name string) error {
 
 // AcceptProposal accepts the proposal id and takes it off the queue. The
 // agent API refuses no answer to a proposal, so it always ends.
-func (o *coreOps) AcceptProposal(id, name string) {
-	o.agents.accept(id, name)
+func (o *coreOps) AcceptProposal(id, name string) { o.acceptProposal(id, name) }
+
+// acceptProposal is AcceptProposal, reporting whether the proposal was
+// still waiting to be answered.
+func (o *coreOps) acceptProposal(id, name string) bool {
+	ok := o.agents.accept(id, name)
 	o.approvals.take(id)
+	return ok
 }
 
 // DeclineProposal declines the proposal id and takes it off the queue.

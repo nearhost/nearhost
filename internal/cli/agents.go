@@ -400,10 +400,10 @@ func (a *agents) accepting(project, sha string) (done func(saved bool)) {
 	return a.api.Accepting(project, sha)
 }
 
-func (a *agents) accept(id, name string) {
-	if a != nil {
-		a.api.Accept(id, name)
-	}
+// accept answers the proposal id: saved as the project called name. It
+// reports false when there was no such proposal waiting.
+func (a *agents) accept(id, name string) bool {
+	return a != nil && a.api.Accept(id, name)
 }
 
 func (a *agents) decline(id, reason string) {

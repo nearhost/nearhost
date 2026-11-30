@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"sync"
 
@@ -123,17 +121,7 @@ func (u *localOps) CheckNames(name, alias string) (error, error) {
 }
 
 func (u *localOps) SaveProject(p config.Project) error {
-	err := u.EditConfig(func(cfg *config.Config) error {
-		if err := errors.Join(setup.FormNameProblem(cfg, p.Name), setup.AliasProblem(cfg, p.Alias)); err != nil {
-			return err
-		}
-		return addProjectTo(cfg, p)
-	})
-	var clash *loopbackClashError
-	if errors.As(err, &clash) {
-		return fmt.Errorf("loopback port %d is already forwarded for project %q, and only one project can bind it; set this route to ignore, or give the project another port", clash.port, clash.other)
-	}
-	return err
+	return u.EditConfig(func(cfg *config.Config) error { return setup.SaveProject(cfg, p, "") })
 }
 
 // PublicAddress looks host up with the lookup the engine and the hosts
@@ -237,21 +225,14 @@ func discoverDraft(ctx context.Context, cfg *config.Config, cfgPath string, pres
 	out := projectDraft{applied: res.Applied}
 	// The project's .nearhostrc says what it serves. One that cannot be
 	// read, or merged with what was found, is said on the routes step, and
-	// the project can be added without it. It is merged for the server the
-	// form is on, since docker_clients is allowed only on this machine. The
-	// file's alias, when it has one, is the main name the form proposes.
-	rc, found, err := nearhostrc.Read(reader)
+	// the project can be added without it. The file's alias, when it has
+	// one, is the main name the form proposes.
+	merged, found, err := mergeNearhostrc(reader, srv, name, d.Alias, d.Routes)
 	out.rcFound = found
 	switch {
 	case err != nil:
 		d.RcError, out.rcErr = err.Error(), err
 	case found:
-		base := rcBase(d.Routes, rc)
-		merged, err := nearhostrc.Merge(config.Project{Name: name, Server: srv.Name, Alias: d.Alias, Routes: base}, rc, base)
-		if err != nil {
-			d.RcError, out.rcErr = err.Error(), err
-			break
-		}
 		d.Routes, d.Nearhostrc, d.Alias = merged.Routes, merged.Nearhostrc, merged.Alias
 	}
 	// The alias the form proposes is served on the primary route only.
@@ -278,6 +259,21 @@ func discoverDraft(ctx context.Context, cfg *config.Config, cfgPath string, pres
 	}
 	out.Draft = d
 	return out, nil
+}
+
+// mergeNearhostrc reads the .nearhostrc that reader holds, if there is one,
+// and merges it over routes, discovered for a new project called name, at
+// alias, on srv: merged for that server, since docker_clients is allowed
+// only on this machine. found is whether there is a file; err is why it
+// cannot be used, when it cannot be read or merged.
+func mergeNearhostrc(reader discovery.FileReader, srv config.Server, name, alias string, routes []config.Route) (merged config.Project, found bool, err error) {
+	rc, found, err := nearhostrc.Read(reader)
+	if err != nil || !found {
+		return config.Project{}, found, err
+	}
+	base := rcBase(routes, rc)
+	merged, err = nearhostrc.Merge(config.Project{Name: name, Server: srv.Name, Alias: alias, Routes: base}, rc, base)
+	return merged, true, err
 }
 
 // Advise works out the advice for the project in path as it will be saved:

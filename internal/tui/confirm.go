@@ -93,16 +93,8 @@ func (m *Model) removeProject(p config.Project) {
 	name := p.Name
 	m.form = &confirmForm{
 		b: m.b, w: m.work,
-		ask: []string{"Remove " + name + "?", "It stops now and leaves the config."},
-		edit: func(cfg *config.Config) error {
-			for i, q := range cfg.Projects {
-				if q.Name == name {
-					cfg.Projects = append(cfg.Projects[:i], cfg.Projects[i+1:]...)
-					return nil
-				}
-			}
-			return errNoLongerConfigured(name)
-		},
+		ask:  []string{"Remove " + name + "?", "It stops now and leaves the config."},
+		edit: func(cfg *config.Config) error { return setup.RemoveProject(cfg, name) },
 		note: "Removed " + name + ".", after: rowKey(rowServer, p.Server),
 	}
 }

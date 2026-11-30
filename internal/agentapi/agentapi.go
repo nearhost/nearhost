@@ -620,9 +620,10 @@ func Answers(path string) bool {
 }
 
 // Accept answers a proposal: the user saved it as the project called name.
-// An answer to a proposal that has already ended is dropped.
-func (s *Server) Accept(id, name string) {
-	s.end(id, StateAccepted, "", name)
+// An answer to a proposal that has already ended, or was never made, is
+// dropped, and Accept reports false; true when it answered the proposal.
+func (s *Server) Accept(id, name string) bool {
+	return s.end(id, StateAccepted, "", name)
 }
 
 // Decline answers a proposal: the user dismissed it, for reason when there
@@ -712,23 +713,28 @@ func (s *Server) supersedeStale(p *proposal) {
 	s.mu.Unlock()
 }
 
-func (s *Server) end(id string, state State, reason, name string) {
+// end answers the proposal id, as state, and reports whether it did: not
+// for one that has ended, a reload, or one never made.
+func (s *Server) end(id string, state State, reason, name string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if p := s.proposals[id]; p != nil && !p.reload {
-		s.endLocked(p, state, reason, name)
+		return s.endLocked(p, state, reason, name)
 	}
+	return false
 }
 
-// endLocked answers p, unless it has already ended.
-func (s *Server) endLocked(p *proposal, state State, reason, name string) {
+// endLocked answers p, unless it has already ended, and reports whether it
+// did.
+func (s *Server) endLocked(p *proposal, state State, reason, name string) bool {
 	s.expireLocked(p)
 	if p.state != StatePending {
-		return
+		return false
 	}
 	p.state, p.reason, p.project, p.ended = state, reason, name, s.opts.Now()
 	close(p.done)
 	s.endedLocked(&p.shown, p.ID)
+	return true
 }
 
 // expireLocked ends a pending proposal whose time has passed.

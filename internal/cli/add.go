@@ -399,7 +399,7 @@ func runAdd(cmd *cobra.Command, b addBackend, flags addFlags, args []string) err
 		} else if newServer {
 			cfg.Servers = append(cfg.Servers, srv)
 		}
-		return addProjectTo(cfg, project)
+		return setup.AddProject(cfg, project)
 	})
 	if err != nil {
 		return err
@@ -1177,41 +1177,6 @@ func printRoutes(out io.Writer, p config.Project, composeUnread bool) error {
 		}
 	}
 	return tw.Flush()
-}
-
-// loopbackClashError is a loopback port another enabled project forwards.
-// Its text is the one `nearhost add` prints.
-type loopbackClashError struct {
-	port  int
-	other string
-}
-
-func (e *loopbackClashError) Error() string {
-	return fmt.Sprintf("loopback port %d is already forwarded for project %q, and only one project can bind it; nothing was saved. Give this project its own port (see the advisory above) or add it with --disabled", e.port, e.other)
-}
-
-// loopbackClash refuses an enabled project that forwards a loopback port an
-// enabled project already forwards: only one of them could bind it.
-func loopbackClash(cfg *config.Config, p config.Project) error {
-	if !p.Enabled {
-		return nil
-	}
-	for _, r := range p.Routes {
-		if r.Role != config.RoleLoopback {
-			continue
-		}
-		for _, other := range cfg.Projects {
-			if !other.Enabled {
-				continue
-			}
-			for _, o := range other.Routes {
-				if o.Role == config.RoleLoopback && o.Port == r.Port {
-					return &loopbackClashError{port: r.Port, other: other.Name}
-				}
-			}
-		}
-	}
-	return nil
 }
 
 // runningAdvice is the last line of add: what the user does next, given the

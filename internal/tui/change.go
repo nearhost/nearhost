@@ -9,6 +9,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
+	"github.com/nearhost/nearhost/internal/setup"
 )
 
 // changeForm reviews what a project's .nearhostrc asks for that waits for
@@ -194,5 +195,5 @@ func (m *Model) enableClash(p config.Project) error {
 		return nil
 	}
 	p.Enabled = true
-	return hostClash(m.cfg, p)
+	return setup.HostClash(m.cfg, p)
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/nearhost/nearhost/internal/hosts"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
 
@@ -697,19 +698,19 @@ func TestAddRefusesAnExactHostUnderAnotherProjectsPattern(t *testing.T) {
 	}
 	for _, c := range cases {
 		cfg := &config.Config{Projects: []config.Project{c.have}}
-		if err := addProjectTo(cfg, c.add); err == nil || err.Error() != c.want {
+		if err := setup.AddProject(cfg, c.add); err == nil || err.Error() != c.want {
 			t.Errorf("adding %s: err = %v\nwant %s", c.add.Name, err, c.want)
 		}
 		off := c.have
 		off.Enabled = false
-		if err := addProjectTo(&config.Config{Projects: []config.Project{off}}, c.add); err != nil {
+		if err := setup.AddProject(&config.Config{Projects: []config.Project{off}}, c.add); err != nil {
 			t.Errorf("adding %s beside a disabled project: %v", c.add.Name, err)
 		}
 	}
 	both := shop
 	both.Name, both.Alias = "both", "both.test"
 	both.Routes = []config.Route{{Port: 8002, Role: config.RoleWeb, Hosts: []string{"*.both.test", "api.both.test"}}}
-	if err := addProjectTo(&config.Config{}, both); err != nil {
+	if err := setup.AddProject(&config.Config{}, both); err != nil {
 		t.Errorf("a pattern and an exact host of one project: %v", err)
 	}
 }
