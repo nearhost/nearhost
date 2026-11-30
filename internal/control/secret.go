@@ -41,28 +41,45 @@ func (s Secret) GoString() string { return secretShown }
 // Format prints [secret] for every verb, so no fmt verb shows the password.
 func (s Secret) Format(f fmt.State, _ rune) { io.WriteString(f, secretShown) }
 
-// MarshalJSON returns the password as a JSON string.
+// MarshalJSON returns the password as a JSON string, which is always valid
+// UTF-8: a byte that is not part of valid UTF-8 is written as \ufffd, as
+// encoding/json writes a string's. Such a password cannot be sent whole;
+// one typed in a form, the only kind a client sends, is valid UTF-8.
 func (s Secret) MarshalJSON() ([]byte, error) {
 	const hex = "0123456789abcdef"
 	out := make([]byte, 0, len(s.b)+2)
 	out = append(out, '"')
-	for _, c := range s.b {
+	for i := 0; i < len(s.b); {
+		c := s.b[i]
 		switch {
 		case c == '"' || c == '\\':
 			out = append(out, '\\', c)
 		case c < 0x20:
 			out = append(out, '\\', 'u', '0', '0', hex[c>>4], hex[c&0xf])
-		default:
+		case c < utf8.RuneSelf:
 			out = append(out, c)
+		default:
+			r, n := utf8.DecodeRune(s.b[i:])
+			if r == utf8.RuneError && n == 1 {
+				out = append(out, `\ufffd`...)
+			} else {
+				out = append(out, s.b[i:i+n]...)
+			}
+			i += n
+			continue
 		}
+		i++
 	}
 	return append(out, '"'), nil
 }
 
 // UnmarshalJSON decodes a JSON string into the Secret's bytes, without
 // making a Go string of it on the way. The bytes are a new slice, never
-// longer than data, so they are not copied as they grow. JSON null leaves
-// the Secret empty. An error says nothing of the value.
+// longer than data, so they are not copied as they grow. Escapes are read
+// as encoding/json reads them, but bytes that are not valid UTF-8 are kept
+// as they are, where encoding/json would make them U+FFFD: the password is
+// the bytes the client sent. JSON null leaves the Secret empty. An error
+// says nothing of the value.
 func (s *Secret) UnmarshalJSON(data []byte) error {
 	s.Zero()
 	s.b = nil

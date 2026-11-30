@@ -270,7 +270,7 @@ paths:
         the folder's `.nearhostrc` again and records what it approved itself;
         each item of it that needs approval must have its `key` in `approve`,
         or the answer is 409 with the code `setup.needs-approval` and the
-        missing items in `data.items`, and nothing is saved. Other refusals:
+        missing items in `data.approvals`, and nothing is saved. Other refusals:
         409 `setup.name-taken` and `setup.host-clash`, 422 `setup.invalid`.
         With `proposal`, the agent's proposal with that id is accepted under
         the saved name in the same save.
@@ -552,7 +552,7 @@ paths:
         "501": {$ref: "#/components/responses/Unimplemented"}
         default: {$ref: "#/components/responses/ActionFailed"}
 
-  /v1/setup/servers/host-key:
+  /v1/setup/ssh/host-key:
     post:
       operationId: getHostKey
       x-nearhost-network: true
@@ -562,7 +562,7 @@ paths:
         Reaches the host as `ssh` would, takes its host key and stops, within
         10 seconds. `known` says how the core machine's `known_hosts` sees the
         key. A host reached through `ProxyJump` or `ProxyCommand` cannot be
-        reached directly: `direct` is false and `fingerprint` is empty.
+        reached directly: `direct` is false, `fingerprint` is empty and `known` is `"no"`.
       requestBody: {$ref: "#/components/requestBodies/SSHHost"}
       responses:
         "200":
@@ -576,7 +576,7 @@ paths:
         "503": {$ref: "#/components/responses/Unreachable"}
         default: {$ref: "#/components/responses/ActionFailed"}
 
-  /v1/setup/servers/trust:
+  /v1/setup/ssh/trust:
     post:
       operationId: trustHostKey
       x-nearhost-network: true
@@ -588,7 +588,7 @@ paths:
         with 409: `setup.fingerprint-moved` when the host now shows another
         key, `ssh.host-key-changed` when `known_hosts` already holds another
         key for the host (which is never replaced), and
-        `setup.password-needs-direct` for a host that cannot be reached
+        `setup.needs-direct` for a host that cannot be reached
         directly.
       requestBody:
         required: true
@@ -604,7 +604,7 @@ paths:
         "503": {$ref: "#/components/responses/Unreachable"}
         default: {$ref: "#/components/responses/ActionFailed"}
 
-  /v1/setup/servers/check:
+  /v1/setup/ssh/check:
     post:
       operationId: checkServer
       x-nearhost-network: true
@@ -631,7 +631,7 @@ paths:
         "503": {$ref: "#/components/responses/Unreachable"}
         default: {$ref: "#/components/responses/ActionFailed"}
 
-  /v1/setup/servers/install-key:
+  /v1/setup/ssh/install-key:
     post:
       operationId: installKey
       x-nearhost-network: true
@@ -641,12 +641,12 @@ paths:
         Logs in to the host with the password, only when the host shows the
         key with `fingerprint`, which must be trusted already; adds the key
         `GET /v1/setup/key` gives to the account's `authorized_keys`; then
-        checks as `POST /v1/setup/servers/check` does. The password is used
+        checks as `POST /v1/setup/ssh/check` does. The password is used
         for that login alone: it is never logged, kept or sent back.
 
         Refused with 401 `ssh.password-refused` and the attempts left in
         `data.attemptsLeft`; 429 `ssh.password-attempts` after too many
-        refusals for the account; 409 `setup.password-needs-direct` for a host
+        refusals for the account; 409 `setup.needs-direct` for a host
         that cannot be reached directly, `setup.fingerprint-moved` or
         `ssh.host-key-changed`; 502 `ssh.key-install-failed` when the key could
         not be added. A failed check after the key was added answers as the
@@ -700,7 +700,7 @@ paths:
           in: query
           required: true
           description: The SSH host, as a server's `sshHost` names it.
-          schema: {type: string}
+          schema: {type: string, minLength: 1}
       responses:
         "200":
           description: The key.
@@ -747,7 +747,7 @@ paths:
           in: query
           required: true
           description: The server's name, or `local` for the core's machine.
-          schema: {type: string}
+          schema: {type: string, minLength: 1}
         - name: path
           in: query
           required: false
@@ -760,11 +760,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Folders"}
         "400": {$ref: "#/components/responses/BadRequest"}
-        "403":
-          description: The folder is outside the home folder, with the code `setup.folder-outside-home`.
-          content:
-            application/problem+json:
-              schema: {$ref: "#/components/schemas/Problem"}
+        "403": {$ref: "#/components/responses/OutsideHome"}
         "404": {$ref: "#/components/responses/NotFound"}
         "500": {$ref: "#/components/responses/InternalError"}
         "501": {$ref: "#/components/responses/Unimplemented"}
@@ -794,11 +790,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Draft"}
         "400": {$ref: "#/components/responses/BadRequest"}
-        "403":
-          description: The folder is outside the home folder, with the code `setup.folder-outside-home`.
-          content:
-            application/problem+json:
-              schema: {$ref: "#/components/schemas/Problem"}
+        "403": {$ref: "#/components/responses/OutsideHome"}
         "404": {$ref: "#/components/responses/NotFound"}
         "500": {$ref: "#/components/responses/InternalError"}
         "501": {$ref: "#/components/responses/Unimplemented"}
@@ -1270,9 +1262,9 @@ components:
       description: |
         The change cannot be made as asked, with a code that says why, such as
         `setup.name-taken`, `setup.host-clash`, `setup.needs-approval` (whose
-        `data.items` are the `ApprovalItem`s not approved), `setup.local-server`,
+        `data.approvals` are the `ApprovalItem`s not approved), `setup.local-server`,
         `setup.key-exists`, `setup.fingerprint-moved`,
-        `setup.password-needs-direct`, `ssh.host-key-unknown` or
+        `setup.needs-direct`, `ssh.host-key-unknown` or
         `ssh.host-key-changed`.
       content:
         application/problem+json:
@@ -1284,6 +1276,11 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
     SSHRefused:
       description: SSH refused to log in, with the code `ssh.auth-failed`.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    OutsideHome:
+      description: The folder is outside the home folder on the core's machine, after links are followed, with the code `setup.folder-outside-home`.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
@@ -1347,16 +1344,16 @@ components:
           description: |
             Facts a client can act on. Besides those of any message, a
             problem of the setup routes may have `attemptsLeft`, with
-            `ssh.password-refused`, and `items`, with `setup.needs-approval`.
+            `ssh.password-refused`, and `approvals`, with `setup.needs-approval`.
           additionalProperties: true
           properties:
             attemptsLeft:
               type: integer
               minimum: 0
-              description: How many more passwords may be tried for the account before it must wait.
-            items:
+              description: With `ssh.password-refused`, how many more passwords may be tried for the account before it must wait.
+            approvals:
               type: array
-              description: The items a save needs approved that were not.
+              description: With `setup.needs-approval`, the items a save needs approved that were not.
               items: {$ref: "#/components/schemas/ApprovalItem"}
         ended:
           type: boolean
@@ -2287,10 +2284,17 @@ components:
         known:
           type: string
           enum: ["yes", "no", changed]
-          description: Whether `known_hosts` holds this key for the host, holds none, or holds another.
+          description: |
+            Whether `known_hosts` holds this key for the host, holds none, or
+            holds another. `"no"` when `direct` is false, as no key was
+            fetched.
         direct:
           type: boolean
-          description: Whether the host is reached directly, not through `ProxyJump` or `ProxyCommand`. Only such a host's key can be fetched and a password used.
+          description: |
+            Whether the host is reached directly, not through `ProxyJump` or
+            `ProxyCommand`. Only such a host's key can be fetched and a
+            password used. When it is false, `fingerprint` and `keyType` are
+            empty and `known` is `"no"`.
 
     CheckResult:
       description: The core logged in to the server.
@@ -2516,7 +2520,7 @@ components:
         sshHost: {type: string}
 
     TrustBody:
-      description: The SSH host whose key to trust, and the key's fingerprint as `POST /v1/setup/servers/host-key` gave it.
+      description: The SSH host whose key to trust, and the key's fingerprint as `POST /v1/setup/ssh/host-key` gave it.
       type: object
       additionalProperties: false
       required: [sshHost, fingerprint]

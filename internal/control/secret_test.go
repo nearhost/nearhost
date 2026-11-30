@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // A Secret reads every JSON string as encoding/json reads it into a string,
@@ -39,6 +40,30 @@ func TestSecretRoundTripsLikeAString(t *testing.T) {
 		if err := json.Unmarshal(out, &back); err != nil || back != want {
 			t.Errorf("%s: marshalled to %s, which reads as %q, %v", raw, out, back, err)
 		}
+	}
+}
+
+// Bytes that are not valid UTF-8 are kept as they came, and written back as
+// U+FFFD, so what MarshalJSON writes is always valid JSON.
+func TestSecretKeepsInvalidUTF8(t *testing.T) {
+	raw := []byte("\"a\xffb\xc3\"")
+	var s Secret
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	if want := "a\xffb\xc3"; string(s.Bytes()) != want {
+		t.Fatalf("decoded to %q, want the bytes kept, %q", s.Bytes(), want)
+	}
+	out, err := s.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(out) || !utf8.Valid(out) {
+		t.Fatalf("MarshalJSON wrote %q, which is not valid UTF-8 JSON", out)
+	}
+	var back string
+	if err := json.Unmarshal(out, &back); err != nil || back != "a\ufffdb\ufffd" {
+		t.Fatalf("%s reads as %q, %v, want each bad byte as U+FFFD", out, back, err)
 	}
 }
 
@@ -95,7 +120,7 @@ func TestInstallKeyBadBodyIsNotQuoted(t *testing.T) {
 		`{"sshHost":"build","fingerprint":"SHA256:abc","password":"hunter2-never-print\x"}`,
 		`{"sshHost":"build","fingerprint":"SHA256:abc","password":"hunter2-never-print"`,
 	} {
-		code, resp, err := c.send(t.Context(), http.MethodPost, "/v1/setup/servers/install-key", []byte(body), true)
+		code, resp, err := c.send(t.Context(), http.MethodPost, "/v1/setup/ssh/install-key", []byte(body), true)
 		if err != nil || code != http.StatusBadRequest {
 			t.Fatalf("%s = %d, %v, want 400", body, code, err)
 		}
@@ -112,7 +137,7 @@ func TestInstallKeyBadBodyIsNotQuoted(t *testing.T) {
 func TestInstallKeyLongBody(t *testing.T) {
 	long := `{"sshHost":"` + strings.Repeat("a", maxActionBody) + `"}`
 	rec := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/v1/setup/servers/install-key", strings.NewReader(long))
+	r := httptest.NewRequest(http.MethodPost, "/v1/setup/ssh/install-key", strings.NewReader(long))
 	if _, ok := readInstallKey(rec, r); ok || rec.Code != http.StatusBadRequest {
 		t.Fatalf("a long body = %v %d, want refused with 400", ok, rec.Code)
 	}

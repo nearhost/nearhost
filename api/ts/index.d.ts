@@ -244,7 +244,7 @@ export interface paths {
          *     the folder's `.nearhostrc` again and records what it approved itself;
          *     each item of it that needs approval must have its `key` in `approve`,
          *     or the answer is 409 with the code `setup.needs-approval` and the
-         *     missing items in `data.items`, and nothing is saved. Other refusals:
+         *     missing items in `data.approvals`, and nothing is saved. Other refusals:
          *     409 `setup.name-taken` and `setup.host-clash`, 422 `setup.invalid`.
          *     With `proposal`, the agent's proposal with that id is accepted under
          *     the saved name in the same save.
@@ -504,7 +504,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/setup/servers/host-key": {
+    "/v1/setup/ssh/host-key": {
         parameters: {
             query?: never;
             header?: never;
@@ -518,7 +518,7 @@ export interface paths {
          * @description Reaches the host as `ssh` would, takes its host key and stops, within
          *     10 seconds. `known` says how the core machine's `known_hosts` sees the
          *     key. A host reached through `ProxyJump` or `ProxyCommand` cannot be
-         *     reached directly: `direct` is false and `fingerprint` is empty.
+         *     reached directly: `direct` is false, `fingerprint` is empty and `known` is `"no"`.
          */
         post: operations["getHostKey"];
         delete?: never;
@@ -527,7 +527,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/setup/servers/trust": {
+    "/v1/setup/ssh/trust": {
         parameters: {
             query?: never;
             header?: never;
@@ -543,7 +543,7 @@ export interface paths {
          *     with 409: `setup.fingerprint-moved` when the host now shows another
          *     key, `ssh.host-key-changed` when `known_hosts` already holds another
          *     key for the host (which is never replaced), and
-         *     `setup.password-needs-direct` for a host that cannot be reached
+         *     `setup.needs-direct` for a host that cannot be reached
          *     directly.
          */
         post: operations["trustHostKey"];
@@ -553,7 +553,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/setup/servers/check": {
+    "/v1/setup/ssh/check": {
         parameters: {
             query?: never;
             header?: never;
@@ -577,7 +577,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/setup/servers/install-key": {
+    "/v1/setup/ssh/install-key": {
         parameters: {
             query?: never;
             header?: never;
@@ -591,12 +591,12 @@ export interface paths {
          * @description Logs in to the host with the password, only when the host shows the
          *     key with `fingerprint`, which must be trusted already; adds the key
          *     `GET /v1/setup/key` gives to the account's `authorized_keys`; then
-         *     checks as `POST /v1/setup/servers/check` does. The password is used
+         *     checks as `POST /v1/setup/ssh/check` does. The password is used
          *     for that login alone: it is never logged, kept or sent back.
          *
          *     Refused with 401 `ssh.password-refused` and the attempts left in
          *     `data.attemptsLeft`; 429 `ssh.password-attempts` after too many
-         *     refusals for the account; 409 `setup.password-needs-direct` for a host
+         *     refusals for the account; 409 `setup.needs-direct` for a host
          *     that cannot be reached directly, `setup.fingerprint-moved` or
          *     `ssh.host-key-changed`; 502 `ssh.key-install-failed` when the key could
          *     not be added. A failed check after the key was added answers as the
@@ -1059,13 +1059,13 @@ export interface components {
             /**
              * @description Facts a client can act on. Besides those of any message, a
              *     problem of the setup routes may have `attemptsLeft`, with
-             *     `ssh.password-refused`, and `items`, with `setup.needs-approval`.
+             *     `ssh.password-refused`, and `approvals`, with `setup.needs-approval`.
              */
             data?: {
-                /** @description How many more passwords may be tried for the account before it must wait. */
+                /** @description With `ssh.password-refused`, how many more passwords may be tried for the account before it must wait. */
                 attemptsLeft?: number;
-                /** @description The items a save needs approved that were not. */
-                items?: components["schemas"]["ApprovalItem"][];
+                /** @description With `setup.needs-approval`, the items a save needs approved that were not. */
+                approvals?: components["schemas"]["ApprovalItem"][];
             } & {
                 [key: string]: unknown;
             };
@@ -1664,11 +1664,18 @@ export interface components {
             /** @description Such as `ssh-ed25519`. */
             keyType: string;
             /**
-             * @description Whether `known_hosts` holds this key for the host, holds none, or holds another.
+             * @description Whether `known_hosts` holds this key for the host, holds none, or
+             *     holds another. `"no"` when `direct` is false, as no key was
+             *     fetched.
              * @enum {string}
              */
             known: "yes" | "no" | "changed";
-            /** @description Whether the host is reached directly, not through `ProxyJump` or `ProxyCommand`. Only such a host's key can be fetched and a password used. */
+            /**
+             * @description Whether the host is reached directly, not through `ProxyJump` or
+             *     `ProxyCommand`. Only such a host's key can be fetched and a
+             *     password used. When it is false, `fingerprint` and `keyType` are
+             *     empty and `known` is `"no"`.
+             */
             direct: boolean;
         };
         /** @description The core logged in to the server. */
@@ -1802,7 +1809,7 @@ export interface components {
         SSHHostBody: {
             sshHost: string;
         };
-        /** @description The SSH host whose key to trust, and the key's fingerprint as `POST /v1/setup/servers/host-key` gave it. */
+        /** @description The SSH host whose key to trust, and the key's fingerprint as `POST /v1/setup/ssh/host-key` gave it. */
         TrustBody: {
             sshHost: string;
             fingerprint: string;
@@ -1930,9 +1937,9 @@ export interface components {
         /**
          * @description The change cannot be made as asked, with a code that says why, such as
          *     `setup.name-taken`, `setup.host-clash`, `setup.needs-approval` (whose
-         *     `data.items` are the `ApprovalItem`s not approved), `setup.local-server`,
+         *     `data.approvals` are the `ApprovalItem`s not approved), `setup.local-server`,
          *     `setup.key-exists`, `setup.fingerprint-moved`,
-         *     `setup.password-needs-direct`, `ssh.host-key-unknown` or
+         *     `setup.needs-direct`, `ssh.host-key-unknown` or
          *     `ssh.host-key-changed`.
          */
         SetupConflict: {
@@ -1954,6 +1961,15 @@ export interface components {
         };
         /** @description SSH refused to log in, with the code `ssh.auth-failed`. */
         SSHRefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The folder is outside the home folder on the core's machine, after links are followed, with the code `setup.folder-outside-home`. */
+        OutsideHome: {
             headers: {
                 [name: string]: unknown;
             };
@@ -2837,15 +2853,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description The folder is outside the home folder, with the code `setup.folder-outside-home`. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
+            403: components["responses"]["OutsideHome"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
@@ -2876,15 +2884,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description The folder is outside the home folder, with the code `setup.folder-outside-home`. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
+            403: components["responses"]["OutsideHome"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];

@@ -207,7 +207,8 @@ type HostKey struct {
 	Fingerprint string `json:"fingerprint"`
 	KeyType     string `json:"keyType"`
 	// Known is "yes", "no" or "changed": whether known_hosts holds this
-	// key for the host, none, or another.
+	// key for the host, none, or another. It is "no" when Direct is false,
+	// with Fingerprint and KeyType "".
 	Known string `json:"known"`
 	// Direct is whether the host is reached without ProxyJump or
 	// ProxyCommand. Only such a host's key can be fetched.

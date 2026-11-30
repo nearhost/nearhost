@@ -759,7 +759,7 @@ func TestSetupProblemsCarryTheirData(t *testing.T) {
 	c := dial(t, serve(t, b))
 
 	b.err = report.Errorf(report.SSHPasswordRefused, "build refused the password.").With("attemptsLeft", 2)
-	code, body, err := c.send(ctx, http.MethodPost, "/v1/setup/servers/install-key", []byte(`{"sshHost":"build","fingerprint":"SHA256:abc","password":"pw"}`), true)
+	code, body, err := c.send(ctx, http.MethodPost, "/v1/setup/ssh/install-key", []byte(`{"sshHost":"build","fingerprint":"SHA256:abc","password":"pw"}`), true)
 	if err != nil || code != http.StatusUnauthorized {
 		t.Fatalf("install-key refused = %d %s, %v, want 401", code, body, err)
 	}
@@ -769,13 +769,29 @@ func TestSetupProblemsCarryTheirData(t *testing.T) {
 	}
 
 	items := []ApprovalItem{{Key: "host:shop.com", Kind: ApprovalHost, Host: "shop.com", Port: 3000, Text: "Serve shop.com, a real domain."}}
-	b.err = report.Errorf(report.SetupNeedsApproval, "The .nearhostrc asks for what was not approved.").With("items", items)
+	b.err = report.Errorf(report.SetupNeedsApproval, "The .nearhostrc asks for what was not approved.").With("approvals", items)
 	_, err = c.AddProject(ctx, ProjectBody{Name: "shop", Server: "local", Path: "/x", Alias: "shop.test"})
-	if m, ok := report.As(err); !ok || m.Code != report.SetupNeedsApproval || m.Data["items"] == nil {
-		t.Fatalf("AddProject = %v, want setup.needs-approval with items", err)
+	if m, ok := report.As(err); !ok || m.Code != report.SetupNeedsApproval || m.Data["approvals"] == nil {
+		t.Fatalf("AddProject = %v, want setup.needs-approval with approvals", err)
 	}
 	code, _, _ = c.send(ctx, http.MethodPost, "/v1/projects", []byte(`{"name":"shop","server":"local","path":"/x","alias":"shop.test","enabled":true,"routes":[],"approve":[]}`), true)
 	if code != http.StatusConflict {
 		t.Fatalf("POST /v1/projects needing approval = %d, want 409", code)
+	}
+}
+
+// The setup reads refuse an empty or missing server or SSH host, and reach
+// nothing.
+func TestSetupQueriesNeedTheirHost(t *testing.T) {
+	b := newActionFake()
+	c := dial(t, serve(t, b))
+	for _, path := range []string{"/v1/setup/folders", "/v1/setup/folders?server=", "/v1/setup/folders?server=&path=code", "/v1/setup/key", "/v1/setup/key?sshHost="} {
+		code, body, err := c.raw(context.Background(), http.MethodGet, path)
+		if err != nil || code != http.StatusBadRequest || !strings.Contains(string(body), "control.bad-request") {
+			t.Errorf("GET %s = %d %s, %v, want 400 control.bad-request", path, code, body, err)
+		}
+	}
+	if got := b.recorded(); len(got) != 0 {
+		t.Fatalf("the backend was called: %q", got)
 	}
 }

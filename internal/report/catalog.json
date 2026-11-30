@@ -1150,10 +1150,10 @@
       "summary": "A server's host key changed after the user saw it, so it was not trusted and no password was sent."
     },
     {
-      "code": "setup.password-needs-direct",
+      "code": "setup.needs-direct",
       "level": "error",
       "status": 409,
-      "summary": "A server reached through a jump host or a proxy command cannot have its host key fetched or a password used from the app."
+      "summary": "A server is reached through a jump host or a proxy command, so Nearhost cannot check its host key or sign in to it with a password."
     },
     {
       "code": "setup.key-exists",

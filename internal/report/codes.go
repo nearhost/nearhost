@@ -237,7 +237,7 @@ const (
 	SSHPasswordAttempts        Code = "ssh.password-attempts"
 	SSHKeyInstallFailed        Code = "ssh.key-install-failed"
 	SetupFingerprintMoved      Code = "setup.fingerprint-moved"
-	SetupPasswordNeedsDirect   Code = "setup.password-needs-direct"
+	SetupNeedsDirect           Code = "setup.needs-direct"
 	SetupKeyExists             Code = "setup.key-exists"
 	SetupLocalServer           Code = "setup.local-server"
 	SetupNameTaken             Code = "setup.name-taken"
@@ -513,7 +513,7 @@ var catalogRows = []catalogRow{
 	{SSHPasswordAttempts, Error, 429, "Too many passwords were refused for an account on a server, so another cannot be tried for a few minutes."},
 	{SSHKeyInstallFailed, Error, 502, "The SSH key could not be added to the account's authorized_keys on a server."},
 	{SetupFingerprintMoved, Error, 409, "A server's host key changed after the user saw it, so it was not trusted and no password was sent."},
-	{SetupPasswordNeedsDirect, Error, 409, "A server reached through a jump host or a proxy command cannot have its host key fetched or a password used from the app."},
+	{SetupNeedsDirect, Error, 409, "A server is reached through a jump host or a proxy command, so Nearhost cannot check its host key or sign in to it with a password."},
 	{SetupKeyExists, Error, 409, "An SSH key was to be made where a key file already is."},
 	{SetupLocalServer, Error, 409, "The machine Nearhost runs on, local, cannot be removed as a server."},
 	{SetupNameTaken, Error, 409, "A server or project was to be saved with a name another already has."},

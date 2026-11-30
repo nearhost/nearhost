@@ -532,7 +532,7 @@ func (s *Server) registerSetup(body func(http.ResponseWriter, *http.Request, any
 		srv, err := b.ServerSetup(r.PathValue("name"))
 		answer(w, http.StatusOK, srv, err)
 	})
-	s.handle("POST /v1/setup/servers/host-key", func(w http.ResponseWriter, r *http.Request) {
+	s.handle("POST /v1/setup/ssh/host-key", func(w http.ResponseWriter, r *http.Request) {
 		var in SSHHostBody
 		if !body(w, r, &in) {
 			return
@@ -540,7 +540,7 @@ func (s *Server) registerSetup(body func(http.ResponseWriter, *http.Request, any
 		key, err := b.HostKey(r.Context(), in.SSHHost)
 		answer(w, http.StatusOK, key, err)
 	})
-	s.handle("POST /v1/setup/servers/trust", func(w http.ResponseWriter, r *http.Request) {
+	s.handle("POST /v1/setup/ssh/trust", func(w http.ResponseWriter, r *http.Request) {
 		var in TrustBody
 		if !body(w, r, &in) {
 			return
@@ -551,14 +551,14 @@ func (s *Server) registerSetup(body func(http.ResponseWriter, *http.Request, any
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	s.handle("POST /v1/setup/servers/check", func(w http.ResponseWriter, r *http.Request) {
+	s.handle("POST /v1/setup/ssh/check", func(w http.ResponseWriter, r *http.Request) {
 		var in SSHHostBody
 		if !body(w, r, &in) {
 			return
 		}
 		answer(w, http.StatusOK, loggedIn, b.CheckServer(r.Context(), in.SSHHost))
 	})
-	s.handle("POST /v1/setup/servers/install-key", func(w http.ResponseWriter, r *http.Request) {
+	s.handle("POST /v1/setup/ssh/install-key", func(w http.ResponseWriter, r *http.Request) {
 		in, ok := readInstallKey(w, r)
 		if !ok {
 			return
@@ -600,7 +600,7 @@ func (s *Server) registerSetup(body func(http.ResponseWriter, *http.Request, any
 	}))
 	s.handle("GET /v1/setup/folders", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if !q.Has("server") {
+		if q.Get("server") == "" {
 			fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the server query parameter is missing"))
 			return
 		}
@@ -1059,18 +1059,18 @@ func (c *Client) ServerSetup(ctx context.Context, name string) (ServerSetup, err
 // HostKey returns the host key sshHost shows.
 func (c *Client) HostKey(ctx context.Context, sshHost string) (HostKey, error) {
 	var out HostKey
-	err := c.act(ctx, "/v1/setup/servers/host-key", SSHHostBody{SSHHost: sshHost}, &out, true)
+	err := c.act(ctx, "/v1/setup/ssh/host-key", SSHHostBody{SSHHost: sshHost}, &out, true)
 	return out, err
 }
 
 // TrustHostKey trusts sshHost's key, when it still has the fingerprint.
 func (c *Client) TrustHostKey(ctx context.Context, sshHost, fingerprint string) error {
-	return c.act(ctx, "/v1/setup/servers/trust", TrustBody{SSHHost: sshHost, Fingerprint: fingerprint}, nil, true)
+	return c.act(ctx, "/v1/setup/ssh/trust", TrustBody{SSHHost: sshHost, Fingerprint: fingerprint}, nil, true)
 }
 
 // CheckServer has the core log in to sshHost as connecting a server would.
 func (c *Client) CheckServer(ctx context.Context, sshHost string) error {
-	return c.act(ctx, "/v1/setup/servers/check", SSHHostBody{SSHHost: sshHost}, nil, true)
+	return c.act(ctx, "/v1/setup/ssh/check", SSHHostBody{SSHHost: sshHost}, nil, true)
 }
 
 // SSHKey returns the key the core machine's ssh would offer sshHost.
@@ -1096,7 +1096,7 @@ func (c *Client) InstallKey(ctx context.Context, sshHost, fingerprint string, pa
 		return err
 	}
 	defer clear(data)
-	return c.actData(ctx, http.MethodPost, "/v1/setup/servers/install-key", data, nil, true)
+	return c.actData(ctx, http.MethodPost, "/v1/setup/ssh/install-key", data, nil, true)
 }
 
 // AddServer saves a new server.
