@@ -44,6 +44,8 @@ func (u *localOps) check(cfg *config.Config) error {
 const (
 	checkAgain   = "press r to check again"
 	connectAgain = "press r to connect again"
+	// tryAgain is what the core's API says, which has no keys to press.
+	tryAgain = "try again"
 )
 
 // SSHHosts lists the hosts of the user's ssh config and the files it includes.
@@ -95,7 +97,7 @@ func (u *localOps) AnswerRegistry(ctx context.Context, answer tui.RegistryAnswer
 	case tui.RegistryNever:
 		a = registryNever
 	}
-	return answerRegistry(ctx, io.Discard, u.b.presets, cfg, u.path, a)
+	return answerRegistry(ctx, io.Discard, u.b.presets, cfg, u.path, updateAt(u.path), a)
 }
 
 func (u *localOps) EnablePresets(ctx context.Context, names []string) []string {
@@ -105,7 +107,7 @@ func (u *localOps) EnablePresets(ctx context.Context, names []string) []string {
 	}
 	var notes []string
 	for _, name := range names {
-		if note := enableOffered(ctx, u.b.presets, cfg, u.path, name); note != "" {
+		if note := enableOffered(ctx, u.b.presets, cfg, u.path, updateAt(u.path), name); note != "" {
 			notes = append(notes, note)
 		}
 	}

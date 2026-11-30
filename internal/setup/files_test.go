@@ -342,3 +342,45 @@ func TestFilesCloseEndsEverything(t *testing.T) {
 		t.Error("Use after Close worked")
 	}
 }
+
+// A request that runs past the timeout, as one on a half-open connection
+// does, has its connection cut and returns ErrStalled; the next request
+// opens another, so the server's turn is not held for ever.
+func TestFilesTimeoutCutsAStalledRequest(t *testing.T) {
+	timers := &fakeTimers{}
+	f := NewFiles(FilesOptions[*fakeConn]{
+		Close: func(c *fakeConn) error {
+			c.mu.Lock()
+			c.closed++
+			c.mu.Unlock()
+			return nil
+		},
+		AfterFunc: timers.after,
+		Timeout:   20 * time.Millisecond,
+	})
+	op := &opener{}
+	ctx := context.Background()
+	err := f.Use(ctx, "mini", op.open, func(c *fakeConn) error {
+		for !c.isClosed() {
+			time.Sleep(time.Millisecond)
+		}
+		return errors.New("read on a closed connection")
+	})
+	if !errors.Is(err, ErrStalled) {
+		t.Fatalf("stalled Use = %v", err)
+	}
+	if err := f.Use(ctx, "mini", op.open, func(c *fakeConn) error {
+		if c.isClosed() {
+			t.Error("got the stalled connection")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if op.count() != 2 {
+		t.Errorf("opened %d, want 2", op.count())
+	}
+	if f := NewFiles(FilesOptions[*fakeConn]{}); f.opts.Timeout != FilesCallTimeout {
+		t.Errorf("default timeout %v", f.opts.Timeout)
+	}
+}

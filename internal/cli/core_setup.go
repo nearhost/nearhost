@@ -27,13 +27,20 @@ const lookupTimeout = 5 * time.Second
 func (o *coreOps) serverFilesCache() *setup.Files[serverFiles] {
 	o.filesOnce.Do(func() {
 		if o.files == nil {
-			o.files = setup.NewFiles(setup.FilesOptions[serverFiles]{
-				Close:  func(f serverFiles) error { return f.close() },
-				Broken: connectionLost,
-			})
+			o.files = newServerFilesCache(0)
 		}
 	})
 	return o.files
+}
+
+// newServerFilesCache keeps servers' files open between requests, each
+// request bounded by timeout; 0 is setup.FilesCallTimeout.
+func newServerFilesCache(timeout time.Duration) *setup.Files[serverFiles] {
+	return setup.NewFiles(setup.FilesOptions[serverFiles]{
+		Close:   func(f serverFiles) error { return f.close() },
+		Broken:  connectionLost,
+		Timeout: timeout,
+	})
 }
 
 // closeFiles closes the servers' files the form's requests left open.
@@ -48,7 +55,9 @@ func connectionLost(err error) bool {
 
 // withFiles runs fn with the files of the server called server in cfg: this
 // machine's for the local server, and for another the connection the core
-// keeps open to it, opened when there is none.
+// keeps open to it, opened when there is none. A connection found dropped is
+// replaced and fn run once more on the new one, so fn must only read; a
+// server that drops that one too, or stops answering, is ssh.unreachable.
 func (o *coreOps) withFiles(ctx context.Context, cfg *config.Config, server string, fn func(srv config.Server, files serverFiles) error) error {
 	srv, ok := cfg.Server(server)
 	if !ok {
@@ -61,7 +70,7 @@ func (o *coreOps) withFiles(ctx context.Context, cfg *config.Config, server stri
 		if o.openFiles != nil {
 			return o.openFiles(ctx, srv)
 		}
-		f, err := o.ssh.openServer(ctx, srv, connectAgain)
+		f, err := o.ssh.openServer(ctx, srv, tryAgain)
 		if err != nil {
 			if _, ok := report.As(err); !ok && !errors.Is(err, context.Canceled) {
 				err = report.Errorf(report.SSHUnreachable, "Nearhost could not reach server %s.", srv.Name).Quote(err.Error()).Wrap(err)
@@ -72,7 +81,24 @@ func (o *coreOps) withFiles(ctx context.Context, cfg *config.Config, server stri
 	}
 	// A server whose SSH host changed is reached afresh.
 	key := srv.Name + "\x00" + srv.SSHHost
-	return o.serverFilesCache().Use(ctx, key, open, func(f serverFiles) error { return fn(srv, f) })
+	use := func() error {
+		return o.serverFilesCache().Use(ctx, key, open, func(f serverFiles) error { return fn(srv, f) })
+	}
+	err := use()
+	if connectionLost(err) && ctx.Err() == nil {
+		// The connection had dropped while it sat unused; Use let it go.
+		err = use()
+	}
+	switch {
+	case ctx.Err() != nil:
+		return err
+	case errors.Is(err, setup.ErrStalled):
+		return report.Errorf(report.SSHUnreachable, "Server %s stopped answering.", srv.Name).
+			Because("Nearhost gave up waiting and closed its connection; the next request connects again.").Wrap(err)
+	case connectionLost(err):
+		return report.Errorf(report.SSHUnreachable, "Nearhost lost its connection to server %s.", srv.Name).Quote(err.Error()).Wrap(err)
+	}
+	return err
 }
 
 // folderOf is the directory path means on srv, and the one above it: on this
@@ -168,6 +194,7 @@ func (o *coreOps) apiDraft(ctx context.Context, cfg *config.Config, d projectDra
 		SuggestedPresets: []control.SuggestedPreset{},
 		Nearhostrc:       setup.NearhostrcState(d.rcFound, d.rcErr),
 		Advice:           []control.Advisory{},
+		Notes:            append([]string{}, d.Notes...),
 		RegistryQuestion: setup.RegistryQuestion(cfg),
 	}
 	if len(d.applied) > 0 {
@@ -205,7 +232,7 @@ func (o *coreOps) CheckNames(n control.NamesBody) (control.NamesResult, error) {
 	if err != nil {
 		return control.NamesResult{}, err
 	}
-	return setup.CheckNames(cfg, n.Name, n.Alias, n.Project), nil
+	return setup.CheckNames(cfg, n.Name, n.Alias, n.Project)
 }
 
 // AnswerRegistry does what the answer to the registry question says, as
@@ -222,7 +249,7 @@ func (o *coreOps) AnswerRegistry(ctx context.Context, answer string) (string, er
 	case control.RegistryNever:
 		a = registryNever
 	}
-	return answerRegistry(ctx, io.Discard, o.presets, cfg, o.path, a)
+	return answerRegistry(ctx, io.Discard, o.presets, cfg, o.path, o.edit, a)
 }
 
 // EnablePresets enables presets a registry suggested, and returns a note for
@@ -234,7 +261,7 @@ func (o *coreOps) EnablePresets(ctx context.Context, names []string) ([]string, 
 	}
 	notes := []string{}
 	for _, name := range names {
-		if note := enableOffered(ctx, o.presets, cfg, o.path, name); note != "" {
+		if note := enableOffered(ctx, o.presets, cfg, o.path, o.edit, name); note != "" {
 			notes = append(notes, note)
 		}
 	}

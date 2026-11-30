@@ -118,7 +118,7 @@ func (o *coreOps) CheckServer(ctx context.Context, sshHost string) error {
 	if err := setup.HostProblem(sshHost); err != nil {
 		return err
 	}
-	files, err := o.ssh.openServer(ctx, config.Server{Name: sshHost, SSHHost: sshHost}, checkAgain)
+	files, err := o.ssh.openServer(ctx, config.Server{Name: sshHost, SSHHost: sshHost}, tryAgain)
 	if err != nil {
 		if _, ok := report.As(err); ok || errors.Is(err, context.Canceled) {
 			return err

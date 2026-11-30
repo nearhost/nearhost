@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -13,12 +14,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/discovery"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
+	"github.com/pkg/sftp"
 )
 
 // remoteHome is the home of the fake server's account.
@@ -328,6 +331,9 @@ func TestCoreDetectMatchesTheForm(t *testing.T) {
 	if len(d.Advice) != len(form.Advisories) {
 		t.Errorf("advice %+v, the form %+v", d.Advice, form.Advisories)
 	}
+	if !reflect.DeepEqual(d.Notes, append([]string{}, form.Notes...)) {
+		t.Errorf("notes %q, the form %q", d.Notes, form.Notes)
+	}
 	if d.Nearhostrc.Found || d.NeedsApproval == nil || len(d.NeedsApproval) != 0 || d.RegistryQuestion {
 		t.Errorf("nearhostrc %+v, approvals %+v, registry question %v", d.Nearhostrc, d.NeedsApproval, d.RegistryQuestion)
 	}
@@ -449,6 +455,9 @@ func TestCoreCheckNames(t *testing.T) {
 	if err != nil || got.Name != nil || got.Alias != nil {
 		t.Errorf("editing blog keeps its names: %+v %+v %v", got.Name, got.Alias, err)
 	}
+	if _, err := o.CheckNames(control.NamesBody{Name: "x", Alias: "x.test", Project: "gone"}); codeIs(err) != report.ControlNotFound {
+		t.Errorf("editing a project not there: %v", err)
+	}
 }
 
 func TestCoreAnswersTheRegistryQuestion(t *testing.T) {
@@ -493,5 +502,94 @@ func TestCoreEnablesSuggestedPresets(t *testing.T) {
 	notes, err = o.EnablePresets(context.Background(), []string{"test/bundler"})
 	if err != nil || notes == nil || len(notes) != 0 {
 		t.Errorf("all enabled: notes %#v, %v", notes, err)
+	}
+}
+
+// droppingFiles is a server's files whose connection has dropped: every
+// read fails as a lost SFTP connection does.
+type droppingFiles struct{ fakeServerFiles }
+
+func (f *droppingFiles) listDirs(string) ([]string, error) {
+	return nil, fmt.Errorf("read dir: %w", sftp.ErrSSHFxConnectionLost)
+}
+
+// stallingFiles is a server's files on a half-open connection: a read waits
+// until the connection is closed.
+type stallingFiles struct {
+	fakeServerFiles
+	closedCh chan struct{}
+	once     sync.Once
+}
+
+func (f *stallingFiles) listDirs(string) ([]string, error) {
+	<-f.closedCh
+	return nil, errors.New("read on a closed connection")
+}
+
+func (f *stallingFiles) close() error {
+	f.once.Do(func() { close(f.closedCh) })
+	return nil
+}
+
+// A connection that dropped while the core kept it is replaced: the next
+// request answers from a new one, not with a folder that cannot be read.
+func TestCoreFoldersConnectsAgainAfterADrop(t *testing.T) {
+	o, _, remote, opens := setupCore(t)
+	first := true
+	o.openFiles = func(context.Context, config.Server) (serverFiles, error) {
+		*opens++
+		if first {
+			first = false
+			return &droppingFiles{fakeServerFiles{root: remote.root}}, nil
+		}
+		return remote, nil
+	}
+	if err := os.MkdirAll(filepath.Join(remote.root, "www"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := o.Folders(context.Background(), "mini", "")
+	if err != nil {
+		t.Fatalf("after a drop: %v", err)
+	}
+	if !reflect.DeepEqual(f.Folders, []string{"www"}) || *opens != 2 {
+		t.Errorf("folders %v after %d opens, want [www] after 2", f.Folders, *opens)
+	}
+
+	// A server that drops the new connection too cannot be reached.
+	o.openFiles = func(context.Context, config.Server) (serverFiles, error) {
+		*opens++
+		return &droppingFiles{fakeServerFiles{root: remote.root}}, nil
+	}
+	o.closeFiles()
+	o.files, o.filesOnce = newServerFilesCache(0), sync.Once{}
+	if _, err := o.Folders(context.Background(), "mini", ""); codeIs(err) != report.SSHUnreachable {
+		t.Errorf("dropped twice: %v", err)
+	}
+}
+
+// A server that stops answering mid-read gives ssh.unreachable once the
+// request's time is up, and the next request connects again instead of
+// waiting behind it.
+func TestCoreFoldersGivesUpOnAStalledServer(t *testing.T) {
+	o, _, remote, opens := setupCore(t)
+	o.files = newServerFilesCache(50 * time.Millisecond)
+	stalled := true
+	o.openFiles = func(context.Context, config.Server) (serverFiles, error) {
+		*opens++
+		if stalled {
+			stalled = false
+			return &stallingFiles{fakeServerFiles: fakeServerFiles{root: remote.root}, closedCh: make(chan struct{})}, nil
+		}
+		return remote, nil
+	}
+	start := time.Now()
+	if _, err := o.Folders(context.Background(), "mini", ""); codeIs(err) != report.SSHUnreachable {
+		t.Errorf("a stalled server: %v", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("gave up after %v", time.Since(start))
+	}
+	if _, err := o.Folders(context.Background(), "mini", ""); err != nil || *opens != 2 {
+		t.Errorf("the next request: %v after %d opens", err, *opens)
 	}
 }

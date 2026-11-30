@@ -41,30 +41,37 @@ func TestCheckNames(t *testing.T) {
 		{Name: "blog", Server: "mini", Alias: "blog.test"},
 		{Name: "shop", Server: config.LocalServer, Alias: "shop.test"},
 	}}
-	got := CheckNames(cfg, "blog", "shop.test", "")
+	got, err := CheckNames(cfg, "blog", "shop.test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.Name == nil || got.Name.Code != report.SetupNameTaken || got.Name.Title != `a project called "blog" already exists, on mini` {
 		t.Errorf("a taken name: %+v", got.Name)
 	}
 	if got.Alias == nil || got.Alias.Code != report.SetupNameTaken {
 		t.Errorf("a taken alias: %+v", got.Alias)
 	}
-	got = CheckNames(cfg, "a/b", "bad alias", "")
+	got, _ = CheckNames(cfg, "a/b", "bad alias", "")
 	if got.Name == nil || got.Name.Code != report.SetupInvalid || got.Alias == nil || got.Alias.Code != report.SetupInvalid {
 		t.Errorf("a bad name and alias: %+v %+v", got.Name, got.Alias)
 	}
 	// The project being edited may keep its own name and alias.
-	got = CheckNames(cfg, "blog", "BLOG.test", "blog")
+	got, _ = CheckNames(cfg, "blog", "BLOG.test", "blog")
 	if got.Name != nil || got.Alias != nil {
 		t.Errorf("editing blog, its own names: %+v %+v", got.Name, got.Alias)
 	}
 	// But not take another's.
-	got = CheckNames(cfg, "shop", "shop.test", "blog")
+	got, _ = CheckNames(cfg, "shop", "shop.test", "blog")
 	if got.Name == nil || got.Alias == nil {
 		t.Errorf("editing blog, shop's names: %+v %+v", got.Name, got.Alias)
 	}
 	// Blanks around them are not part of them, as the form trims them.
-	got = CheckNames(cfg, " new ", " new.test ", "")
+	got, _ = CheckNames(cfg, " new ", " new.test ", "")
 	if got.Name != nil || got.Alias != nil {
 		t.Errorf("a free name with blanks: %+v %+v", got.Name, got.Alias)
+	}
+	// A project to edit that is not there is not found, as Detect says.
+	if _, err := CheckNames(cfg, "x", "x.test", "gone"); codeOf(err) != report.ControlNotFound {
+		t.Errorf("editing a project not there: %v", err)
 	}
 }

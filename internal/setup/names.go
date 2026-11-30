@@ -70,11 +70,16 @@ func FormNameProblem(cfg *config.Config, name string) error {
 // CheckNames says what is wrong with a project's name and alias, in the
 // words of the add form, as setup.name-taken or setup.invalid. editing is
 // the project being edited, or "": it keeps its own name and alias. Blanks
-// around either are not part of it.
-func CheckNames(cfg *config.Config, name, alias, editing string) control.NamesResult {
+// around either are not part of it. A project being edited that cfg does
+// not have is control.not-found.
+func CheckNames(cfg *config.Config, name, alias, editing string) (control.NamesResult, error) {
 	name, alias = strings.TrimSpace(name), strings.TrimSpace(alias)
 	var edit config.Project
-	if p, ok := cfg.Project(editing); ok && editing != "" {
+	if editing != "" {
+		p, ok := cfg.Project(editing)
+		if !ok {
+			return control.NamesResult{}, report.Errorf(report.ControlNotFound, "there is no project called %q", editing)
+		}
 		edit = *p
 	}
 	var out control.NamesResult
@@ -89,7 +94,7 @@ func CheckNames(cfg *config.Config, name, alias, editing string) control.NamesRe
 			out.Alias = namesProblem(err, errors.As(err, &taken))
 		}
 	}
-	return out
+	return out, nil
 }
 
 // namesProblem is err as a problem: setup.name-taken when another project

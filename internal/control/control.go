@@ -256,6 +256,9 @@ type Draft struct {
 	// the user's approval.
 	NeedsApproval []ApprovalItem `json:"needsApproval"`
 	Advice        []Advisory     `json:"advice"`
+	// Notes are notes about working the draft out, such as a trusted
+	// registry that cannot be read; never nil.
+	Notes []string `json:"notes"`
 	// RegistryQuestion is whether to ask about trusting the official
 	// preset registry.
 	RegistryQuestion bool `json:"registryQuestion"`

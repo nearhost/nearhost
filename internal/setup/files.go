@@ -10,8 +10,15 @@ import (
 // FilesIdle is how long a server's files stay open with no request.
 const FilesIdle = 2 * time.Minute
 
+// FilesCallTimeout is how long one request may use a server's files.
+const FilesCallTimeout = 30 * time.Second
+
 // ErrFilesClosed is what Files.Use returns once Close has run.
 var ErrFilesClosed = errors.New("the core is shutting down")
+
+// ErrStalled is what Files.Use returns when a request ran out of its
+// Timeout: the server stopped answering, and its connection was closed.
+var ErrStalled = errors.New("the server stopped answering")
 
 // Timer is a timer that can be stopped, as *time.Timer is.
 type Timer interface{ Stop() bool }
@@ -27,6 +34,10 @@ type FilesOptions[C any] struct {
 	Broken func(error) bool
 	// Idle is how long a connection stays open unused; 0 is FilesIdle.
 	Idle time.Duration
+	// Timeout bounds each request's use of a connection, so one stalled
+	// on a half-open connection cannot hold the server's turn; 0 is
+	// FilesCallTimeout.
+	Timeout time.Duration
 	// AfterFunc runs f once d has passed; nil is time.AfterFunc. Tests
 	// replace it.
 	AfterFunc func(d time.Duration, f func()) Timer
@@ -67,6 +78,9 @@ func NewFiles[C any](opts FilesOptions[C]) *Files[C] {
 	if opts.Idle == 0 {
 		opts.Idle = FilesIdle
 	}
+	if opts.Timeout == 0 {
+		opts.Timeout = FilesCallTimeout
+	}
 	if opts.AfterFunc == nil {
 		opts.AfterFunc = func(d time.Duration, f func()) Timer { return time.AfterFunc(d, f) }
 	}
@@ -75,9 +89,10 @@ func NewFiles[C any](opts FilesOptions[C]) *Files[C] {
 
 // Use runs fn with the connection key names, opening it with open when none
 // is open. It waits for the request before it on the same key, and gives up
-// when ctx ends first. When ctx ends while fn runs, the connection is closed,
-// which ends a read stuck on a server that stopped answering, and the next
-// request opens another; so does an error Broken accepts.
+// when ctx ends first. When ctx ends while fn runs, or fn runs past Timeout,
+// the connection is closed, which ends a read stuck on a server that stopped
+// answering, and the next request opens another; so does an error Broken
+// accepts. Running past Timeout returns ErrStalled.
 func (f *Files[C]) Use(ctx context.Context, key string, open func(context.Context) (C, error), fn func(C) error) error {
 	f.mu.Lock()
 	if f.closed {
@@ -113,14 +128,22 @@ func (f *Files[C]) Use(ctx context.Context, key string, open func(context.Contex
 		e.conn, e.open = c, true
 	}
 	conn := e.conn
-	cut := context.AfterFunc(ctx, func() { _ = f.opts.Close(conn) })
+	callCtx, cancel := context.WithTimeout(ctx, f.opts.Timeout)
+	defer cancel()
+	cut := context.AfterFunc(callCtx, func() { _ = f.opts.Close(conn) })
 	err := fn(conn)
 	switch {
 	case !cut():
-		// ctx ended and closed the connection under fn.
+		// The request ended, or ran out of time, and closed the
+		// connection under fn.
 		f.forget(e)
-		if err == nil {
+		switch {
+		case ctx.Err() != nil && err == nil:
 			err = ctx.Err()
+		case ctx.Err() == nil && err != nil:
+			// fn failed because its time ran out and the connection
+			// was cut; a fn that finished in time keeps its answer.
+			err = ErrStalled
 		}
 	case err != nil && f.opts.Broken != nil && f.opts.Broken(err):
 		_ = f.opts.Close(conn)

@@ -333,14 +333,25 @@ const (
 	registryNever // don't ask again
 )
 
+// configEdit saves a change to the config: fn runs on the file as it is
+// now, under the config's lock, and nothing is saved when it fails.
+type configEdit func(fn func(cfg *config.Config) error) error
+
+// updateAt is the configEdit of the config file at path that the commands
+// and the interface's forms save with: config.Update.
+func updateAt(path string) configEdit {
+	return func(fn func(cfg *config.Config) error) error { return config.Update(path, fn) }
+}
+
 // answerRegistry does what an answer to the registry question says: trust
-// the official registry, saying so on out; nothing; or never ask again. It
-// returns a note when the registry could not be trusted, and an error only
-// when "don't ask again" could not be saved.
-func answerRegistry(ctx context.Context, out io.Writer, b presetBackend, cfg *config.Config, cfgPath string, answer registryAnswer) (string, error) {
+// the official registry, saying so on out; nothing; or never ask again. The
+// config at cfgPath is saved with edit. It returns a note when the registry
+// could not be trusted, and an error only when "don't ask again" could not
+// be saved.
+func answerRegistry(ctx context.Context, out io.Writer, b presetBackend, cfg *config.Config, cfgPath string, edit configEdit, answer registryAnswer) (string, error) {
 	switch answer {
 	case registryYes:
-		if _, err := b.trust(ctx, out, cfg, cfgPath, officialRepo, ""); err != nil {
+		if _, err := b.trust(ctx, out, cfg, cfgPath, edit, officialRepo, ""); err != nil {
 			var unread *unreadableRegistryError
 			if errors.As(err, &unread) {
 				return unread.problem + ", so it was not trusted.", nil
@@ -350,7 +361,7 @@ func answerRegistry(ctx context.Context, out io.Writer, b presetBackend, cfg *co
 	case registryNever:
 		off := false
 		cfg.RegistryPrompt = &off
-		return "", config.Update(cfgPath, func(cfg *config.Config) error {
+		return "", edit(func(cfg *config.Config) error {
 			cfg.RegistryPrompt = &off
 			return nil
 		})
@@ -358,13 +369,13 @@ func answerRegistry(ctx context.Context, out io.Writer, b presetBackend, cfg *co
 	return "", nil
 }
 
-// enableOffered enables a preset a registry suggested and saves the config.
-// On an error it returns the note to show; a preset that cannot be enabled
-// must not stop the add.
-func enableOffered(ctx context.Context, b presetBackend, cfg *config.Config, cfgPath, name string) string {
+// enableOffered enables a preset a registry suggested and saves the config
+// with edit. On an error it returns the note to show; a preset that cannot
+// be enabled must not stop the add.
+func enableOffered(ctx context.Context, b presetBackend, cfg *config.Config, cfgPath string, edit configEdit, name string) string {
 	_, _, err := b.enable(ctx, cfg, cfgPath, name, false)
 	if err == nil {
-		err = savePresets(cfgPath, cfg, name)
+		err = savePresets(edit, cfg, name)
 	}
 	if err != nil {
 		return fmt.Sprintf("the %s preset was not enabled: %v", name, err)

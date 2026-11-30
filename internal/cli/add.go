@@ -835,7 +835,7 @@ func discoverWithPresets(cmd *cobra.Command, b addBackend, flags addFlags, cfg *
 			return nil, nil, err
 		}
 		if changed {
-			if err := savePresets(cfgPath, cfg, name); err != nil {
+			if err := savePresets(updateAt(cfgPath), cfg, name); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -883,7 +883,7 @@ func discoverWithPresets(cmd *cobra.Command, b addBackend, flags addFlags, cfg *
 				passed[o.Name] = true
 				continue
 			}
-			if note := enableOffered(ctx, b.presets, cfg, cfgPath, o.Name); note != "" {
+			if note := enableOffered(ctx, b.presets, cfg, cfgPath, updateAt(cfgPath), o.Name); note != "" {
 				passed[o.Name] = true
 				notes = append(notes, note)
 				continue
@@ -913,11 +913,11 @@ func askToTrust(ctx context.Context, out io.Writer, answers *bufio.Reader, b pre
 		}
 		switch strings.ToLower(strings.TrimSpace(line)) {
 		case "", "y", "yes":
-			return answerRegistry(ctx, out, b, cfg, cfgPath, registryYes)
+			return answerRegistry(ctx, out, b, cfg, cfgPath, updateAt(cfgPath), registryYes)
 		case "n", "no":
-			return answerRegistry(ctx, out, b, cfg, cfgPath, registryNo)
+			return answerRegistry(ctx, out, b, cfg, cfgPath, updateAt(cfgPath), registryNo)
 		case "d", "don't", "dont":
-			return answerRegistry(ctx, out, b, cfg, cfgPath, registryNever)
+			return answerRegistry(ctx, out, b, cfg, cfgPath, updateAt(cfgPath), registryNever)
 		}
 	}
 }

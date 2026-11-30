@@ -742,7 +742,8 @@ paths:
         On the core's own machine (`local`), a path outside the home folder is
         refused with 403 `setup.folder-outside-home`, after links are
         followed. A folder that is not there is 404 `control.not-found`, and
-        one that cannot be read 422 `setup.folder-unreadable`.
+        one that cannot be read 422 `setup.folder-unreadable`. A server that
+        stops answering is 503 `ssh.unreachable`.
       parameters:
         - name: server
           in: query
@@ -763,6 +764,7 @@ paths:
         "400": {$ref: "#/components/responses/BadRequest"}
         "403": {$ref: "#/components/responses/OutsideHome"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/FolderUnreadable"}
         "500": {$ref: "#/components/responses/InternalError"}
         "501": {$ref: "#/components/responses/Unimplemented"}
         "503": {$ref: "#/components/responses/Unreachable"}
@@ -779,6 +781,9 @@ paths:
         a matching preset, the routes, a name and alias, the `.nearhostrc` and
         what in it needs approval, and advice. With `project`, the names and
         approvals are compared with that project's, which is being edited.
+        On the core's own machine the folder must be in the home folder, as
+        for `GET /v1/setup/folders`; a folder that cannot be read is 422
+        `setup.folder-unreadable`.
       requestBody:
         required: true
         content:
@@ -793,6 +798,7 @@ paths:
         "400": {$ref: "#/components/responses/BadRequest"}
         "403": {$ref: "#/components/responses/OutsideHome"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/FolderUnreadable"}
         "500": {$ref: "#/components/responses/InternalError"}
         "501": {$ref: "#/components/responses/Unimplemented"}
         "503": {$ref: "#/components/responses/Unreachable"}
@@ -807,7 +813,8 @@ paths:
       description: |
         Says what is wrong with each, as saving would; a member is absent when
         it is fine. With `project`, that project's own name and alias are not
-        counted as taken.
+        counted as taken; a `project` that is not there is 404
+        `control.not-found`.
       requestBody:
         required: true
         content:
@@ -820,6 +827,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/NamesResult"}
         "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
         "500": {$ref: "#/components/responses/InternalError"}
         "501": {$ref: "#/components/responses/Unimplemented"}
         default: {$ref: "#/components/responses/ActionFailed"}
@@ -1282,6 +1290,11 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
     OutsideHome:
       description: The folder is outside the home folder on the core's machine, after links are followed, with the code `setup.folder-outside-home`.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    FolderUnreadable:
+      description: The folder cannot be read, for instance because its permissions do not let Nearhost in, with the code `setup.folder-unreadable`.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
@@ -2346,7 +2359,7 @@ components:
       description: What the core worked out about a folder, to start the project form with.
       type: object
       additionalProperties: false
-      required: [name, alias, path, routes, suggestedPresets, nearhostrc, needsApproval, advice, registryQuestion]
+      required: [name, alias, path, routes, suggestedPresets, nearhostrc, needsApproval, advice, notes, registryQuestion]
       properties:
         name: {type: string}
         alias: {type: string}
@@ -2369,6 +2382,14 @@ components:
         advice:
           type: [array, "null"]
           items: {$ref: "#/components/schemas/Advisory"}
+        notes:
+          type: [array, "null"]
+          description: |
+            Notes about working the draft out, to show beside it: a trusted
+            registry that cannot be read, an enabled preset that was skipped,
+            or a Compose file left unread. The core sends an empty array, never
+            null, when there are none.
+          items: {type: string}
         registryQuestion:
           type: boolean
           description: Whether to ask about trusting the official preset registry, with `POST /v1/setup/registry`.
