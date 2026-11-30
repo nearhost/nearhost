@@ -73,7 +73,11 @@ func (o *coreOps) InstallKey(ctx context.Context, sshHost, fingerprint string, p
 	if !key.Exists {
 		return setup.NoKeyToInstall(cfg)
 	}
-	try, err := o.passwords.take(ctx, cfg.Account(), o.clock())
+	// The count is kept by the machine, not the name it is reached by:
+	// the user and the host key the user trusted. A server that shows
+	// another key is never sent the password, so the request's fingerprint
+	// names the machine that would get it.
+	try, err := o.passwords.take(ctx, cfg.User+"@"+fingerprint, cfg.Account(), o.clock())
 	if err != nil {
 		return err
 	}
@@ -82,7 +86,13 @@ func (o *coreOps) InstallKey(ctx context.Context, sshHost, fingerprint string, p
 	if err != nil {
 		return err
 	}
-	return o.CheckServer(ctx, sshHost)
+	if err := o.CheckServer(ctx, sshHost); err != nil {
+		if m, ok := report.As(err); ok {
+			m.Because("The key was added to ~/.ssh/authorized_keys on the server, but ssh still could not log in with it. The server may read keys from somewhere else (AuthorizedKeysFile in its sshd_config), so another password will not help.")
+		}
+		return err
+	}
+	return nil
 }
 
 func (o *coreOps) clock() time.Time {
@@ -102,6 +112,7 @@ type passwordTries struct {
 // accountTries is one account's count. Passwords for an account are tried
 // one at a time, so two devices cannot try more between them.
 type accountTries struct {
+	// account is how the user knows the account, user@host:port.
 	account string
 	turn    chan struct{}
 	refused int
@@ -112,15 +123,15 @@ type accountTries struct {
 
 // take waits for the account's turn, and refuses with
 // ssh.password-attempts while it is locked.
-func (p *passwordTries) take(ctx context.Context, account string, now time.Time) (*accountTries, error) {
+func (p *passwordTries) take(ctx context.Context, key, account string, now time.Time) (*accountTries, error) {
 	p.mu.Lock()
 	if p.accounts == nil {
 		p.accounts = map[string]*accountTries{}
 	}
-	a := p.accounts[account]
+	a := p.accounts[key]
 	if a == nil {
-		a = &accountTries{account: account, turn: make(chan struct{}, 1)}
-		p.accounts[account] = a
+		a = &accountTries{turn: make(chan struct{}, 1)}
+		p.accounts[key] = a
 	}
 	p.mu.Unlock()
 	select {
@@ -128,6 +139,8 @@ func (p *passwordTries) take(ctx context.Context, account string, now time.Time)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	// Only the turn's holder reads or writes the entry from here.
+	a.account = account
 	if !a.lockedUntil.IsZero() {
 		if now.Before(a.lockedUntil) {
 			until := a.lockedUntil
@@ -146,8 +159,7 @@ func (a *accountTries) done(err error, now time.Time) error {
 	defer a.release()
 	m, _ := report.As(err)
 	switch {
-	case err == nil, m != nil && m.Code == report.SSHKeyInstallFailed:
-		// The server took the password.
+	case setup.PasswordTaken(err):
 		a.refused = 0
 	case m != nil && m.Code == report.SSHPasswordRefused:
 		a.refused++

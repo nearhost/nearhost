@@ -274,3 +274,52 @@ func TestPasswordRefusesABadKeyLine(t *testing.T) {
 		t.Error("a password was offered for a key that cannot be installed")
 	}
 }
+
+func TestPasswordSecondFactorIsNotARefusal(t *testing.T) {
+	srv, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{KeyboardOnly: true, SecondRound: []string{"Verification code: "}})
+	err := install(cfg, fp, goodPassword, publicLine(t))
+	if codeOf(err) != report.SSHAuthFailed || PasswordTaken(err) {
+		t.Errorf("a second factor after the right password = %v", err)
+	}
+	if got := srv.Offered(); len(got) != 1 {
+		t.Errorf("%d passwords offered", len(got))
+	}
+	// A wrong password is refused before the second round.
+	if err := install(cfg, fp, "wrong", publicLine(t)); codeOf(err) != report.SSHPasswordRefused {
+		t.Errorf("a wrong password = %v", err)
+	}
+}
+
+func TestPasswordPartialSuccessIsNotARefusal(t *testing.T) {
+	_, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ThenPublicKey: true})
+	if err := install(cfg, fp, goodPassword, publicLine(t)); codeOf(err) != report.SSHAuthFailed {
+		t.Errorf("a partial success = %v", err)
+	}
+	if err := install(cfg, fp, "wrong", publicLine(t)); codeOf(err) != report.SSHPasswordRefused {
+		t.Errorf("a wrong password = %v", err)
+	}
+}
+
+func TestPasswordNoSessionIsAFailedInstall(t *testing.T) {
+	_, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{NoSessions: true})
+	err := install(cfg, fp, goodPassword, publicLine(t))
+	if codeOf(err) != report.SSHKeyInstallFailed || !PasswordTaken(err) {
+		t.Errorf("InstallKey = %v, taken %v", err, PasswordTaken(err))
+	}
+}
+
+func TestPasswordTakenOnlyWhenTheServerTookIt(t *testing.T) {
+	_, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{FailCommand: true})
+	if err := install(cfg, fp, goodPassword, "not a key"); codeOf(err) != report.SSHKeyInstallFailed || PasswordTaken(err) {
+		t.Errorf("a bad key line: %v, taken %v", err, PasswordTaken(err))
+	}
+	if err := install(cfg, fp, "wrong", publicLine(t)); PasswordTaken(err) {
+		t.Errorf("a refused password counts as taken: %v", err)
+	}
+	if err := install(cfg, fp, goodPassword, publicLine(t)); !PasswordTaken(err) {
+		t.Errorf("a failed install after the password: %v", err)
+	}
+	if !PasswordTaken(nil) {
+		t.Error("a success")
+	}
+}

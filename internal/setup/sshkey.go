@@ -110,12 +110,15 @@ func readPublicKey(path string) (SSHKey, bool) {
 	if err != nil {
 		return SSHKey{}, false
 	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey(b)
+	key, comment, _, _, err := ssh.ParseAuthorizedKey(b)
 	if err != nil {
 		return SSHKey{}, false
 	}
-	line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
-	return SSHKey{Path: path, PublicKey: strings.TrimSpace(line), Fingerprint: ssh.FingerprintSHA256(key), Exists: true}, true
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+	if comment = strings.TrimSpace(comment); comment != "" && !strings.ContainsAny(comment, "\r\n") {
+		line += " " + comment
+	}
+	return SSHKey{Path: path, PublicKey: line, Fingerprint: ssh.FingerprintSHA256(key), Exists: true}, true
 }
 
 // NoKeyToInstall is the problem of there being no key OfferedKey can

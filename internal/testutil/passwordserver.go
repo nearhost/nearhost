@@ -36,6 +36,16 @@ type PasswordServerOptions struct {
 	Drop bool
 	// FailCommand makes every command it runs exit 1, saying so on stderr.
 	FailCommand bool
+	// ThenPublicKey makes it take the right password as a partial success,
+	// then ask for a public key, which it never takes.
+	ThenPublicKey bool
+	// SecondRound makes keyboard-interactive ask these questions after the
+	// right password, as a second factor would; no answer passes.
+	SecondRound []string
+	// NoSessions makes it refuse every session once signed in.
+	NoSessions bool
+	// Delay holds every password this long before answering it.
+	Delay time.Duration
 	// EchoPassword makes a failing command quote the password it was
 	// signed in with on stderr, as a careless server might.
 	EchoPassword bool
@@ -105,7 +115,14 @@ func StartPasswordServer(t *testing.T, opts PasswordServerOptions) *PasswordServ
 					return nil, errors.New("answers differ")
 				}
 			}
-			return s.answer(meta, answers[0])
+			perms, err := s.answer(meta, answers[0])
+			if err != nil || len(opts.SecondRound) == 0 {
+				return perms, err
+			}
+			if _, err := client("", "", opts.SecondRound, make([]bool, len(opts.SecondRound))); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("wrong code")
 		}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -136,8 +153,18 @@ func (s *PasswordServer) answer(meta ssh.ConnMetadata, pw string) (*ssh.Permissi
 		conn.Close()
 		return nil, errors.New("dropped")
 	}
+	if s.opts.Delay > 0 {
+		time.Sleep(s.opts.Delay)
+	}
 	if pw != s.opts.Password {
 		return nil, errors.New("wrong password")
+	}
+	if s.opts.ThenPublicKey {
+		return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+			PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+				return nil, errors.New("no key is let in")
+			},
+		}}
 	}
 	return nil, nil
 }
@@ -176,7 +203,7 @@ func (s *PasswordServer) serve(conn net.Conn, cfg *ssh.ServerConfig) {
 	defer sc.Close()
 	go ssh.DiscardRequests(reqs)
 	for nc := range chans {
-		if nc.ChannelType() != "session" {
+		if nc.ChannelType() != "session" || s.opts.NoSessions {
 			nc.Reject(ssh.UnknownChannelType, "sessions only")
 			continue
 		}

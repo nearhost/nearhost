@@ -131,10 +131,15 @@ func TestCoreInstallKeyThenChecks(t *testing.T) {
 	}
 
 	// The key went in, but ssh still cannot log in: the answer is the
-	// check's.
+	// check's, saying the key is there.
 	o.ssh.env = append(o.ssh.env, "FAKE_SSH_AUTH_FAIL=1")
-	if err := o.InstallKey(context.Background(), "box", fp, []byte(serverPassword)); codeIs(err) != report.SSHAuthFailed {
-		t.Errorf("with the check failing: %v", err)
+	err = o.InstallKey(context.Background(), "box", fp, []byte(serverPassword))
+	m, _ := report.As(err)
+	if m == nil || m.Code != report.SSHAuthFailed {
+		t.Fatalf("with the check failing: %v", err)
+	}
+	if !strings.Contains(m.Why, "authorized_keys") || !strings.Contains(m.Why, "AuthorizedKeysFile") {
+		t.Errorf("the check's problem does not say the key was added: %q", m.Why)
 	}
 }
 
@@ -211,7 +216,11 @@ func TestCorePasswordCountIsPerAccount(t *testing.T) {
 	if err := o.InstallKey(context.Background(), "box", fpA, []byte("wrong")); codeIs(err) != report.SSHPasswordAttempts {
 		t.Fatalf("a locked account: %v", err)
 	}
-	// Another port is another account.
+	// Another name for the same machine is the same account.
+	if err := o.InstallKey(context.Background(), "other-name", fpA, []byte(serverPassword)); codeIs(err) != report.SSHPasswordAttempts {
+		t.Errorf("the same machine by another name: %v", err)
+	}
+	// Another machine is another account.
 	pointAt(o, home, b.Port, "")
 	fpB := ssh.FingerprintSHA256(b.Key.PublicKey())
 	if err := o.TrustHostKey(context.Background(), "box", fpB); err != nil {
@@ -239,7 +248,9 @@ func TestPasswordNeverEscapes(t *testing.T) {
 		extra string
 		prep  func(t *testing.T, o *coreOps, srv *testutil.PasswordServer, fp *string)
 		times int
-		want  report.Code
+		// cancelAfter, when set, cancels the request after this long.
+		cancelAfter time.Duration
+		want        report.Code
 	}
 	makeKey := func(t *testing.T, o *coreOps) {
 		if _, err := o.CreateSSHKey(context.Background()); err != nil {
@@ -276,8 +287,12 @@ func TestPasswordNeverEscapes(t *testing.T) {
 			makeKey(t, o)
 			o.ssh.env = append(o.ssh.env, "FAKE_SSH_AUTH_FAIL=1")
 		}},
-		"silent server":  {want: report.SSHUnreachable},
-		"echoing server": {want: report.SSHKeyInstallFailed, opts: testutil.PasswordServerOptions{FailCommand: true, Password: secret, EchoPassword: true}},
+		"silent server":   {want: report.SSHUnreachable},
+		"echoing server":  {want: report.SSHKeyInstallFailed, opts: testutil.PasswordServerOptions{FailCommand: true, Password: secret, EchoPassword: true}},
+		"second factor":   {want: report.SSHAuthFailed, opts: testutil.PasswordServerOptions{KeyboardOnly: true, Password: secret, SecondRound: []string{"Verification code: "}}},
+		"partial success": {want: report.SSHAuthFailed, opts: testutil.PasswordServerOptions{Password: secret, ThenPublicKey: true}},
+		"no session":      {want: report.SSHKeyInstallFailed, opts: testutil.PasswordServerOptions{Password: secret, NoSessions: true}},
+		"cancelled":       {want: "", cancelAfter: 100 * time.Millisecond, opts: testutil.PasswordServerOptions{Password: secret, Delay: 2 * time.Second}},
 	}
 	for name, r := range runs {
 		t.Run(strings.ReplaceAll(name, " ", "_"), func(t *testing.T) {
@@ -306,7 +321,12 @@ func TestPasswordNeverEscapes(t *testing.T) {
 			times := max(r.times, 1)
 			for i := range times {
 				pw := []byte(secret)
-				err := o.InstallKey(context.Background(), "box", fp, pw)
+				ctx, cancel := context.WithCancel(context.Background())
+				if r.cancelAfter > 0 {
+					time.AfterFunc(r.cancelAfter, cancel)
+				}
+				err := o.InstallKey(ctx, "box", fp, pw)
+				cancel()
 				if err == nil {
 					t.Fatalf("try %d failed to fail", i)
 				}
@@ -346,5 +366,31 @@ func TestPasswordNeverEscapes(t *testing.T) {
 				t.Error("the password is in the log")
 			}
 		})
+	}
+}
+
+// A second factor or a second method is not a refused password: it
+// counts for nothing.
+func TestCoreSecondPromptIsNotARefusal(t *testing.T) {
+	for _, opts := range []testutil.PasswordServerOptions{
+		{KeyboardOnly: true, SecondRound: []string{"Verification code: "}},
+		{ThenPublicKey: true},
+	} {
+		srv := startPasswordServer(t, opts)
+		now := time.Now()
+		o, _, fp := trustedBox(t, srv, &now)
+		if _, err := o.CreateSSHKey(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 3 {
+			err := o.InstallKey(context.Background(), "box", fp, []byte(serverPassword))
+			m, _ := report.As(err)
+			if m == nil || m.Code != report.SSHAuthFailed || !strings.Contains(m.Why, "more than a password") {
+				t.Fatalf("%+v try %d: %v", opts, i, err)
+			}
+		}
+		if err := o.InstallKey(context.Background(), "box", fp, []byte("wrong")); attemptsLeft(err) != 2 {
+			t.Errorf("%+v: a wrong password after = %v, %v", opts, err, attemptsLeft(err))
+		}
 	}
 }

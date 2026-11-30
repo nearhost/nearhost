@@ -50,6 +50,9 @@ var (
 	// errMoreThanPassword ends a sign-in that the password alone does not
 	// finish.
 	errMoreThanPassword = errors.New("the server asks for more than a password")
+	// errTaken is the cause of a key install that failed after the server
+	// took the password; PasswordTaken looks for it.
+	errTaken = errors.New("the server took the password")
 )
 
 // Account is the account a password is for, user@host:port, which the
@@ -111,6 +114,10 @@ func InstallKey(ctx context.Context, cfg SSHHostConfig, fingerprint string, pass
 		mu      sync.Mutex
 		hostErr error
 		sent    atomic.Bool
+		// more is set when the server asks again after the password was
+		// given in this same keyboard-interactive exchange: a second
+		// factor, not a refusal.
+		more atomic.Bool
 	)
 	// use gives the password, once.
 	use := func() (string, bool) {
@@ -132,7 +139,10 @@ func InstallKey(ctx context.Context, cfg SSHHostConfig, fingerprint string, pass
 		}
 		pw, ok := use()
 		if !ok {
-			return nil, errRefused
+			// The password was given, and the server asks more before
+			// saying whether it took it: a code, say.
+			more.Store(true)
+			return nil, errMoreThanPassword
 		}
 		answers := make([]string, len(questions))
 		for i := range answers {
@@ -152,7 +162,7 @@ func InstallKey(ctx context.Context, cfg SSHHostConfig, fingerprint string, pass
 		},
 		AuthCallback: func(c *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 			switch {
-			case len(c.PartialSuccessMethods) > 0:
+			case len(c.PartialSuccessMethods) > 0, more.Load():
 				return nil, errMoreThanPassword
 			case sent.Load() && conn.broken.Load():
 				// The connection ended under the password: nothing said it
@@ -197,7 +207,8 @@ func InstallKey(ctx context.Context, cfg SSHHostConfig, fingerprint string, pass
 	defer signedIn.Close()
 	failed := func(err error, stderr string) error {
 		m := report.Errorf(report.SSHKeyInstallFailed, "The key could not be added to authorized_keys on %s.", cfg.SSHHost).
-			Because("The password was taken, but adding the key failed.")
+			Because("The password was taken, but adding the key failed.").
+			Wrap(errTaken)
 		var quoted []string
 		for _, l := range strings.Split(strings.TrimSpace(redact(stderr, password)), "\n") {
 			if l = strings.TrimSpace(l); l != "" {
@@ -245,6 +256,12 @@ func (c *watchedConn) Read(p []byte) (int, error) {
 		c.broken.Store(true)
 	}
 	return n, err
+}
+
+// PasswordTaken is whether err, from InstallKey, came after the server
+// took the password.
+func PasswordTaken(err error) bool {
+	return err == nil || errors.Is(err, errTaken)
 }
 
 // shownKeyProblem is why the key the host shows must not be sent a

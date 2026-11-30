@@ -30,11 +30,12 @@ func testAgent(t *testing.T, keys ...ed25519.PrivateKey) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the agent is a Unix socket here")
 	}
-	dir, err := os.MkdirTemp("", "ag")
-	if err != nil {
-		t.Fatal(err)
+	// t.TempDir is under TMPDIR, never /tmp here. A socket's path must be
+	// short, so a long one is skipped rather than moved to /tmp.
+	dir := t.TempDir()
+	if len(filepath.Join(dir, "a.sock")) > 100 {
+		t.Skipf("the socket path under %s is too long", dir)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
 	ring := agent.NewKeyring()
 	for i, k := range keys {
 		if err := ring.Add(agent.AddedKey{PrivateKey: k, Comment: "agent key " + string(rune('a'+i))}); err != nil {
@@ -235,5 +236,25 @@ func TestNoKeyToInstallSaysWhatIsMissing(t *testing.T) {
 	m, ok = report.As(NoKeyToInstall(cfg))
 	if !ok || m.Code != report.SSHKeyInstallFailed || !strings.Contains(stepsOf(m), "ssh-keygen -y -f "+priv) {
 		t.Errorf("a key with no .pub: %+v", m)
+	}
+}
+
+func TestOfferedKeyLineIsBuiltFromTheKey(t *testing.T) {
+	home := tempHome(t)
+	noAgent(t)
+	made, err := CreateKey(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := made.Path + ".pub"
+	if err := os.WriteFile(pub, []byte("# made by hand\n\n"+made.PublicKey+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := OfferedKey(context.Background(), keyCfg(home, "id_ed25519"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != made {
+		t.Errorf("with a comment line first: %+v, want %+v", got, made)
 	}
 }
