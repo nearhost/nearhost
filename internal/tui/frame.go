@@ -79,7 +79,7 @@ func (m *Model) bar(left, right string) string {
 
 // header is the top line: the mark and name, and how the machine is.
 func (m *Model) header() string {
-	left := styleMark.Render("∩") + " " + styleTitle.Render("nearhost")
+	left := styleMark.Render(">") + styleText.Render(".") + " " + styleTitle.Render("nearhost")
 	return m.bar(left, m.machineSummary())
 }
 

@@ -40,7 +40,7 @@ func TestFormOpensInABox(t *testing.T) {
 		t.Errorf("the footer shows %q under a form", lines[35])
 	}
 	behind := strings.Split(m.View().Content, "\n")[0]
-	if !strings.Contains(behind, "38;2;58;65;59") || strings.Contains(behind, "38;2;214;242;107") {
+	if !strings.Contains(behind, "38;2;103;91;102") || strings.Contains(behind, "38;2;255;112;200") {
 		t.Errorf("the screen behind the form is not faint: %q", behind)
 	}
 }

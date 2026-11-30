@@ -35,17 +35,17 @@ type palette struct {
 // darkPalette is the brand palette, for a dark terminal. It is what the
 // interface starts with.
 var darkPalette = palette{
-	ground:   lipgloss.Color("#0F1210"),
-	beacon:   lipgloss.Color("#D6F26B"),
-	text:     lipgloss.Color("#ECEFE8"),
-	dim:      lipgloss.Color("#7C8479"),
+	ground:   lipgloss.Color("#111013"),
+	beacon:   lipgloss.Color("#FF70C8"),
+	text:     lipgloss.Color("#F4EEF2"),
+	dim:      lipgloss.Color("#B9A8B4"),
 	amber:    lipgloss.Color("#F2B84B"),
 	red:      lipgloss.Color("#F26B6B"),
-	running:  lipgloss.Color("#D6F26B"),
-	line:     lipgloss.Color("#2A312B"),
-	selected: lipgloss.Color("#1F261F"),
-	faint:    lipgloss.Color("#3A413B"),
-	boxEdge:  lipgloss.Color("#4A5449"),
+	running:  lipgloss.Color("#7FDB8A"),
+	line:     lipgloss.Color("#2F2A33"),
+	selected: lipgloss.Color("#231F27"),
+	faint:    lipgloss.Color("#675B66"),
+	boxEdge:  lipgloss.Color("#A08F9B"),
 	warnEdge: lipgloss.Color("#6B5524"),
 }
 
@@ -54,16 +54,16 @@ var darkPalette = palette{
 // differ from every text colour, as isEdge tells them apart by colour.
 var lightPalette = palette{
 	ground:   lipgloss.Color("#FFFFFF"),
-	beacon:   lipgloss.Color("#4D6B00"),
-	text:     lipgloss.Color("#1F2420"),
-	dim:      lipgloss.Color("#5B635A"),
+	beacon:   lipgloss.Color("#B0156C"),
+	text:     lipgloss.Color("#1E1820"),
+	dim:      lipgloss.Color("#5B4F5A"),
 	amber:    lipgloss.Color("#8A5A00"),
 	red:      lipgloss.Color("#B3261E"),
 	running:  lipgloss.Color("#1B7F3B"),
-	line:     lipgloss.Color("#C5CBC2"),
-	selected: lipgloss.Color("#F0F4E6"),
-	faint:    lipgloss.Color("#B5BBB2"),
-	boxEdge:  lipgloss.Color("#7A8277"),
+	line:     lipgloss.Color("#DDD7DC"),
+	selected: lipgloss.Color("#F6F4F6"),
+	faint:    lipgloss.Color("#A08F9B"),
+	boxEdge:  lipgloss.Color("#675B66"),
 	warnEdge: lipgloss.Color("#A47B2E"),
 }
 

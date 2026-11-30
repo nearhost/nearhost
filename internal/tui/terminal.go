@@ -15,7 +15,7 @@ import (
 // terminal was left in.
 func Asking(why string, width int) string {
 	width = max(width, 20)
-	lines := []string{"", " " + styleMark.Render("∩") + " " + styleTitle.Render("nearhost"), " " + rule(width-2)}
+	lines := []string{"", " " + styleMark.Render(">") + styleText.Render(".") + " " + styleTitle.Render("nearhost"), " " + rule(width-2)}
 	for _, l := range wrap(clean(why), width-2) {
 		lines = append(lines, " "+strings.TrimRight(l, " "))
 	}

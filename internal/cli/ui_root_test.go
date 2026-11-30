@@ -108,7 +108,7 @@ func TestAsRootFallsBackToTheTerminal(t *testing.T) {
 		t.Errorf("step %+v, suspended %d", s, f.suspended)
 	}
 	said := f.said.String()
-	for _, want := range []string{" ∩ nearhost\r\n", " Why.\r\n", " ✓ Done.\r\n", " Back to nearhost…"} {
+	for _, want := range []string{" >. nearhost\r\n", " Why.\r\n", " ✓ Done.\r\n", " Back to nearhost…"} {
 		if !strings.Contains(said, want) {
 			t.Errorf("the terminal lacks %q:\n%q", want, said)
 		}

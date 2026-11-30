@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"math"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -60,10 +61,10 @@ func TestLightBackgroundSelectsLightPalette(t *testing.T) {
 		t.Fatalf("the colours are %v %v %v, want the light palette", colourText, colourDim, colourBeacon)
 	}
 	view := m.View().Content
-	if !strings.Contains(view, fg("#1F2420")) {
+	if !strings.Contains(view, fg("#1E1820")) {
 		t.Error("the view does not draw the light body colour")
 	}
-	if strings.Contains(view, fg("#ECEFE8")) {
+	if strings.Contains(view, fg("#F4EEF2")) {
 		t.Error("the view still draws the dark body colour")
 	}
 }
@@ -76,7 +77,7 @@ func TestDarkBackgroundKeepsDarkPalette(t *testing.T) {
 	if colourText != darkPalette.text {
 		t.Fatalf("the body colour is %v, want the dark one", colourText)
 	}
-	if view := m.View().Content; !strings.Contains(view, fg("#ECEFE8")) || strings.Contains(view, fg("#1F2420")) {
+	if view := m.View().Content; !strings.Contains(view, fg("#F4EEF2")) || strings.Contains(view, fg("#1E1820")) {
 		t.Error("the view does not draw in the dark palette")
 	}
 }
@@ -113,7 +114,7 @@ func TestLightPaletteReachesKeptStyles(t *testing.T) {
 	restoreDark(t)
 	m := sized(newFake(t, sampleConfig()))
 	m.Update(lightTerminal)
-	if !strings.Contains(markLines[0], fg("#4D6B00")) || !strings.Contains(shortMarkLines[0], fg("#4D6B00")) {
+	if !strings.Contains(markLines[0], fg("#B0156C")) || !strings.Contains(shortMarkLines[0], fg("#B0156C")) {
 		t.Error("the mark is not drawn in the light accent")
 	}
 	if m.help.Styles.ShortKey.GetForeground() != lightPalette.beacon {
@@ -130,30 +131,30 @@ func TestLightPaletteReachesKeptStyles(t *testing.T) {
 	}
 }
 
-// The light palette is the one the brief asks for, and the dark palette is
-// unchanged.
+// The palettes are the rebrand's: magenta accent, neutral greys; the dark
+// running colour is green so it reads as a state, not the brand.
 func TestPaletteValues(t *testing.T) {
 	for _, c := range []struct {
 		name      string
 		got, want color.Color
 	}{
-		{"light text", lightPalette.text, lipgloss.Color("#1F2420")},
-		{"light muted", lightPalette.dim, lipgloss.Color("#5B635A")},
-		{"light accent", lightPalette.beacon, lipgloss.Color("#4D6B00")},
+		{"light text", lightPalette.text, lipgloss.Color("#1E1820")},
+		{"light muted", lightPalette.dim, lipgloss.Color("#5B4F5A")},
+		{"light accent", lightPalette.beacon, lipgloss.Color("#B0156C")},
 		{"light error", lightPalette.red, lipgloss.Color("#B3261E")},
 		{"light warning", lightPalette.amber, lipgloss.Color("#8A5A00")},
 		{"light running", lightPalette.running, lipgloss.Color("#1B7F3B")},
-		{"dark ground", darkPalette.ground, lipgloss.Color("#0F1210")},
-		{"dark accent", darkPalette.beacon, lipgloss.Color("#D6F26B")},
-		{"dark text", darkPalette.text, lipgloss.Color("#ECEFE8")},
-		{"dark muted", darkPalette.dim, lipgloss.Color("#7C8479")},
+		{"dark ground", darkPalette.ground, lipgloss.Color("#111013")},
+		{"dark accent", darkPalette.beacon, lipgloss.Color("#FF70C8")},
+		{"dark text", darkPalette.text, lipgloss.Color("#F4EEF2")},
+		{"dark muted", darkPalette.dim, lipgloss.Color("#B9A8B4")},
 		{"dark warning", darkPalette.amber, lipgloss.Color("#F2B84B")},
 		{"dark error", darkPalette.red, lipgloss.Color("#F26B6B")},
-		{"dark running", darkPalette.running, lipgloss.Color("#D6F26B")},
-		{"dark line", darkPalette.line, lipgloss.Color("#2A312B")},
-		{"dark selected", darkPalette.selected, lipgloss.Color("#1F261F")},
-		{"dark faint", darkPalette.faint, lipgloss.Color("#3A413B")},
-		{"dark box edge", darkPalette.boxEdge, lipgloss.Color("#4A5449")},
+		{"dark running", darkPalette.running, lipgloss.Color("#7FDB8A")},
+		{"dark line", darkPalette.line, lipgloss.Color("#2F2A33")},
+		{"dark selected", darkPalette.selected, lipgloss.Color("#231F27")},
+		{"dark faint", darkPalette.faint, lipgloss.Color("#675B66")},
+		{"dark box edge", darkPalette.boxEdge, lipgloss.Color("#A08F9B")},
 		{"dark warning edge", darkPalette.warnEdge, lipgloss.Color("#6B5524")},
 	} {
 		if !sameColour(c.got, c.want) {
@@ -206,4 +207,17 @@ func luminance(c color.Color) float64 {
 		return math.Pow((s+0.055)/1.055, 2.4)
 	}
 	return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
+}
+
+// None of the colours of the old lime brand is left in the palettes.
+func TestNoOldBrandColours(t *testing.T) {
+	src, err := os.ReadFile("styles.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range strings.Fields("D6F26B 0F1210 161A17 1D221E 2A312B ECEFE8 C5CCC6 A4ADA5 818A82 F4F5F1 E6E9E0 DDE0D9 1B1F1C 3E463F 5C645D 626B63 4A6200 4D6B00 7C8479 1F261F 3A413B 4A5449 F0F4E6 1F2420 5B635A") {
+		if strings.Contains(strings.ToUpper(string(src)), "#"+old) {
+			t.Errorf("styles.go still holds the old colour #%s", old)
+		}
+	}
 }
