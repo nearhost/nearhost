@@ -147,16 +147,18 @@ func (o *coreOps) Folders(ctx context.Context, server, path string) (control.Fol
 		if err != nil {
 			return err
 		}
-		names, err := files.listDirs(dir)
+		out = control.Folders{Path: dir, Parent: parent}
+		if fl, ok := files.(folderLister); ok {
+			out.Folders, out.Truncated, err = fl.listFolders(dir)
+		} else {
+			var names []string
+			names, err = files.listDirs(dir)
+			out.Folders, out.Truncated = setup.VisibleFolders(names)
+		}
 		if err != nil {
 			return setup.FolderProblem(dir, err)
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		out = control.Folders{Path: dir, Parent: parent}
-		out.Folders, out.Truncated = setup.VisibleFolders(names)
-		return nil
+		return ctx.Err()
 	})
 	return out, err
 }

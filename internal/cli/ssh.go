@@ -97,8 +97,10 @@ func (c sshClient) knownHostsEntryOf(ctx context.Context, sshHost string) string
 	return setup.ParseSSHConfig(out, sshHost).KnownHostsEntry()
 }
 
-// sshFailureFor is the ssh.unreachable error of ssh refusing to reach host
-// with err, whose words, ssh's own, are quoted as they came. then is what
+// sshFailureFor is the error of ssh refusing to reach host with err, whose
+// words, ssh's own, are quoted as they came. Its code is what those words
+// say went wrong (setup.SSHFailureCode): ssh.host-key-unknown,
+// ssh.host-key-changed, ssh.auth-failed or ssh.unreachable. then is what
 // to do once access is fixed. Its text stays what it was before messages,
 // which the interface and the agent API show as it is: the message is what
 // it wraps, which the terminal renders.

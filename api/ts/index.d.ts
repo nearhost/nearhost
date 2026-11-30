@@ -250,7 +250,11 @@ export interface paths {
          *     the saved name in the same save; one no longer waiting leaves the
          *     save standing, with a `setup.proposal-ended` warning in `warnings`.
          *     An enabled project must not forward a loopback port another enabled
-         *     project forwards: 409 `setup.port-clash`.
+         *     project forwards: 409 `setup.port-clash`. For a project on a server
+         *     other than `local`, the core reads the folder there, and a failure
+         *     to log in answers as `GET /v1/setup/folders` says: 409
+         *     `ssh.host-key-unknown` or `ssh.host-key-changed`, 403
+         *     `ssh.auth-failed`, or 503 `ssh.unreachable`.
          */
         post: operations["addProject"];
         delete?: never;
@@ -526,6 +530,11 @@ export interface paths {
          *     10 seconds. `known` says how the core machine's `known_hosts` sees the
          *     key. A host reached through `ProxyJump` or `ProxyCommand` cannot be
          *     reached directly: `direct` is false, `fingerprint` is empty and `known` is `"no"`.
+         *
+         *     Refused with 422 `setup.invalid` for an SSH host the config does not
+         *     take; 409 `ssh.config-conflict` when the host's `known_hosts` file
+         *     holds a `%` token Nearhost does not expand; 503 `ssh.unreachable`
+         *     when `ssh -G` fails or the host does not answer in time.
          */
         post: operations["getHostKey"];
         delete?: never;
@@ -549,9 +558,12 @@ export interface paths {
          *     would, when the host still shows the key with `fingerprint`. Refused
          *     with 409: `setup.fingerprint-moved` when the host now shows another
          *     key, `ssh.host-key-changed` when `known_hosts` already holds another
-         *     key for the host (which is never replaced), and
+         *     key for the host (which is never replaced),
          *     `setup.needs-direct` for a host that cannot be reached
-         *     directly.
+         *     directly, and `ssh.config-conflict` when the host's `known_hosts`
+         *     file holds a `%` token Nearhost does not expand. 422
+         *     `setup.invalid` for an SSH host the config does not take; 503
+         *     `ssh.unreachable` when `ssh -G` fails or the host does not answer.
          */
         post: operations["trustHostKey"];
         delete?: never;
@@ -575,7 +587,8 @@ export interface paths {
          *     disconnects. A failure is a problem with the code
          *     `ssh.host-key-unknown` or `ssh.host-key-changed` (409),
          *     `ssh.auth-failed` (403; the app may offer to sign in with a
-         *     password), or `ssh.unreachable` (503).
+         *     password), or `ssh.unreachable` (503). An SSH host the config
+         *     does not take is 422 `setup.invalid`.
          */
         post: operations["checkServer"];
         delete?: never;
@@ -603,11 +616,18 @@ export interface paths {
          *
          *     Refused with 401 `ssh.password-refused` and the attempts left in
          *     `data.attemptsLeft`; 429 `ssh.password-attempts` after too many
-         *     refusals for the account; 409 `setup.needs-direct` for a host
-         *     that cannot be reached directly, `setup.fingerprint-moved` or
-         *     `ssh.host-key-changed`; 502 `ssh.key-install-failed` when the key could
-         *     not be added. A failed check after the key was added answers as the
-         *     check does.
+         *     refusals for the account, with `Retry-After`; 409
+         *     `setup.needs-direct` for a host that cannot be reached directly,
+         *     `setup.fingerprint-moved`, `ssh.host-key-unknown`,
+         *     `ssh.host-key-changed`, `ssh.config-conflict` when the host's
+         *     `known_hosts` file holds a `%` token Nearhost does not expand, or
+         *     `setup.key-has-passphrase` when the key to install has a
+         *     passphrase and no ssh agent holds it (no password is sent then);
+         *     422 `setup.invalid` for an SSH host the config does not take; 502
+         *     `ssh.key-install-failed` when there is no key to install or the
+         *     key could not be added; 503 `ssh.unreachable` when `ssh -G` fails
+         *     or the host does not answer. A failed check after the key was
+         *     added answers as the check does.
          */
         post: operations["installKey"];
         delete?: never;
@@ -626,8 +646,18 @@ export interface paths {
         /**
          * The key the core machine's ssh would offer a host.
          * @description The SSH agent's first key when one answers, else the first of the
-         *     host's identity files that has a public key. `exists` is false when
-         *     there is none, and `path` is where `POST /v1/setup/key` would make one.
+         *     host's identity files that has a public key and no passphrase.
+         *     `exists` is false when there is none, and `path` is where
+         *     `POST /v1/setup/key` would make one.
+         *
+         *     When every such identity file has a passphrase and no agent holds a
+         *     key, the answer is 409 `setup.key-has-passphrase`, with the first
+         *     such key in `data.path`: Nearhost runs in the background and cannot
+         *     use a key with a passphrase unless an ssh agent holds it. The app
+         *     can tell the user to add the key to the agent, or offer
+         *     `POST /v1/setup/key` to make a key without a passphrase. An SSH
+         *     host the config does not take is 422 `setup.invalid`; 503
+         *     `ssh.unreachable` when `ssh -G` fails for the host.
          */
         get: operations["getSSHKey"];
         put?: never;
@@ -657,8 +687,13 @@ export interface paths {
          *     On the core's own machine (`local`), a path outside the home folder is
          *     refused with 403 `setup.folder-outside-home`, after links are
          *     followed. A folder that is not there is 404 `control.not-found`, and
-         *     one that cannot be read 422 `setup.folder-unreadable`. A server that
-         *     stops answering is 503 `ssh.unreachable`.
+         *     one that cannot be read 422 `setup.folder-unreadable`.
+         *
+         *     For a server other than `local`, the core logs in to it as
+         *     `POST /v1/setup/ssh/check` does, and a failure answers as that
+         *     does: 409 `ssh.host-key-unknown` or `ssh.host-key-changed`, 403
+         *     `ssh.auth-failed`, or 503 `ssh.unreachable`, as for a server that
+         *     stops answering.
          */
         get: operations["listFolders"];
         put?: never;
@@ -687,7 +722,10 @@ export interface paths {
          *     On the core's own machine the folder must be in the home folder, as
          *     for `GET /v1/setup/folders`, but for the saved folder of the project
          *     `project` names, which an edit keeps; a folder that cannot be read is
-         *     422 `setup.folder-unreadable`.
+         *     422 `setup.folder-unreadable`. On a server other than `local`, a
+         *     failure to log in answers as `GET /v1/setup/folders` says: 409
+         *     `ssh.host-key-unknown` or `ssh.host-key-changed`, 403
+         *     `ssh.auth-failed`, or 503 `ssh.unreachable`.
          */
         post: operations["detectProject"];
         delete?: never;
@@ -1970,9 +2008,10 @@ export interface components {
          *     `setup.name-taken`, `setup.host-clash`, `setup.needs-approval` (whose
          *     `data.approvals` are the `ApprovalItem`s not approved), `setup.port-clash`,
          *     `setup.local-server`,
-         *     `setup.key-exists`, `setup.fingerprint-moved`,
-         *     `setup.needs-direct`, `ssh.host-key-unknown` or
-         *     `ssh.host-key-changed`.
+         *     `setup.key-exists`, `setup.key-has-passphrase`,
+         *     `setup.fingerprint-moved`, `setup.needs-direct`,
+         *     `ssh.host-key-unknown`, `ssh.host-key-changed` or
+         *     `ssh.config-conflict`.
          */
         SetupConflict: {
             headers: {
@@ -2000,8 +2039,13 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The folder is outside the home folder on the core's machine, after links are followed, with the code `setup.folder-outside-home`. */
-        OutsideHome: {
+        /**
+         * @description The folder is outside the home folder on the core's machine, after
+         *     links are followed, with the code `setup.folder-outside-home`; or,
+         *     on another server, SSH refused to log in, with the code
+         *     `ssh.auth-failed`.
+         */
+        FolderRefused: {
             headers: {
                 [name: string]: unknown;
             };
@@ -2345,11 +2389,13 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            403: components["responses"]["SSHRefused"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["SetupConflict"];
             422: components["responses"]["SetupInvalid"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
+            503: components["responses"]["Unreachable"];
             default: components["responses"]["ActionFailed"];
         };
     };
@@ -2375,11 +2421,13 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            403: components["responses"]["SSHRefused"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["SetupConflict"];
             422: components["responses"]["SetupInvalid"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
+            503: components["responses"]["Unreachable"];
             default: components["responses"]["ActionFailed"];
         };
     };
@@ -2706,6 +2754,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            409: components["responses"]["SetupConflict"];
+            422: components["responses"]["SetupInvalid"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
             503: components["responses"]["Unreachable"];
@@ -2728,6 +2778,7 @@ export interface operations {
             204: components["responses"]["Done"];
             400: components["responses"]["BadRequest"];
             409: components["responses"]["SetupConflict"];
+            422: components["responses"]["SetupInvalid"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
             503: components["responses"]["Unreachable"];
@@ -2755,6 +2806,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             403: components["responses"]["SSHRefused"];
             409: components["responses"]["SetupConflict"];
+            422: components["responses"]["SetupInvalid"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
             503: components["responses"]["Unreachable"];
@@ -2795,9 +2847,17 @@ export interface operations {
             };
             403: components["responses"]["SSHRefused"];
             409: components["responses"]["SetupConflict"];
-            /** @description Too many passwords were refused for the account, with the code `ssh.password-attempts`. */
+            422: components["responses"]["SetupInvalid"];
+            /**
+             * @description Too many passwords were refused for the account, with the code
+             *     `ssh.password-attempts`. `Retry-After` says when the account
+             *     takes a password again. At `/api`, a device over its rate limit
+             *     is answered `setup.rate-limited` instead.
+             */
             429: {
                 headers: {
+                    /** @description Seconds until the account takes a password again. */
+                    "Retry-After": number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2841,8 +2901,11 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            409: components["responses"]["SetupConflict"];
+            422: components["responses"]["SetupInvalid"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
+            503: components["responses"]["Unreachable"];
             default: components["responses"]["ActionFailed"];
         };
     };
@@ -2894,8 +2957,9 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            403: components["responses"]["OutsideHome"];
+            403: components["responses"]["FolderRefused"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SetupConflict"];
             422: components["responses"]["FolderUnreadable"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
@@ -2926,8 +2990,9 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            403: components["responses"]["OutsideHome"];
+            403: components["responses"]["FolderRefused"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SetupConflict"];
             422: components["responses"]["FolderUnreadable"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];

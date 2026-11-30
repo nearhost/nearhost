@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
 	"net"
 	"os"
 	"path/filepath"
@@ -256,5 +257,63 @@ func TestOfferedKeyLineIsBuiltFromTheKey(t *testing.T) {
 	}
 	if got != made {
 		t.Errorf("with a comment line first: %+v, want %+v", got, made)
+	}
+}
+
+// writeKeyWithPassphrase writes an ed25519 key pair at ~/.ssh/name in home
+// whose private key has a passphrase, and returns its fingerprint.
+func writeKeyWithPassphrase(t *testing.T, home, name string) string {
+	t.Helper()
+	k := newEd25519(t)
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(k, "locked", []byte("passphrase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".ssh", name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".pub", ssh.MarshalAuthorizedKey(signer.PublicKey()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return ssh.FingerprintSHA256(signer.PublicKey())
+}
+
+// TestOfferedKeyPassesOverAKeyWithAPassphrase: with no agent, the core
+// cannot use a key with a passphrase, so the next identity file is offered.
+func TestOfferedKeyPassesOverAKeyWithAPassphrase(t *testing.T) {
+	home := tempHome(t)
+	noAgent(t)
+	writeKeyWithPassphrase(t, home, "id_rsa")
+	made, err := CreateKey(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := OfferedKey(context.Background(), keyCfg(home, "id_rsa", "id_ed25519"))
+	if err != nil || got != made {
+		t.Errorf("OfferedKey = %+v, %v; want %+v", got, err, made)
+	}
+}
+
+// TestOfferedKeyRefusesWhenEveryKeyHasAPassphrase: a key the core cannot
+// use is never offered for installing.
+func TestOfferedKeyRefusesWhenEveryKeyHasAPassphrase(t *testing.T) {
+	home := tempHome(t)
+	noAgent(t)
+	writeKeyWithPassphrase(t, home, "id_ed25519")
+	got, err := OfferedKey(context.Background(), keyCfg(home, "id_rsa", "id_ed25519"))
+	m, ok := report.As(err)
+	if !ok || m.Code != report.SetupKeyHasPassphrase {
+		t.Fatalf("OfferedKey = %+v, %v; want %s", got, err, report.SetupKeyHasPassphrase)
+	}
+	if !strings.Contains(m.Why, "agent") || !strings.Contains(stepsOf(m), "ssh-add") || m.Data["path"] != filepath.Join(home, ".ssh", "id_ed25519") {
+		t.Errorf("the problem does not say what to do: %+v", m)
 	}
 }

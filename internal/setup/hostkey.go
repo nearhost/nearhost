@@ -202,9 +202,10 @@ func (c SSHHostConfig) unexpanded(path string) error {
 		With("host", c.SSHHost).With("path", path)
 }
 
-// needsDirect is the problem of a host that ssh reaches through another.
+// needsDirect is the problem of a host that ssh reaches through another:
+// Nearhost can neither check its key nor sign in to it with a password.
 func (c SSHHostConfig) needsDirect() error {
-	return report.Errorf(report.SetupNeedsDirect, "%s is reached through a jump host or a proxy command, so its key cannot be checked here.", c.SSHHost).
+	return report.Errorf(report.SetupNeedsDirect, "%s is reached through a jump host or a proxy command, so Nearhost cannot check its key or sign in to it with a password here.", c.SSHHost).
 		Step("Run ssh once in a terminal to check its key and fix access:", "ssh "+c.SSHHost).
 		With("host", c.SSHHost)
 }

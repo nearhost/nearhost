@@ -742,6 +742,7 @@ func failAction(w http.ResponseWriter, err error) {
 			status = e.Status
 		}
 	}
+	setRetryAfter(w, err)
 	report.WriteProblemExt(w, m, status, ext, nil)
 }
 

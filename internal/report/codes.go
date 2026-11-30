@@ -239,6 +239,7 @@ const (
 	SetupFingerprintMoved      Code = "setup.fingerprint-moved"
 	SetupNeedsDirect           Code = "setup.needs-direct"
 	SetupKeyExists             Code = "setup.key-exists"
+	SetupKeyHasPassphrase      Code = "setup.key-has-passphrase"
 	SetupLocalServer           Code = "setup.local-server"
 	SetupNameTaken             Code = "setup.name-taken"
 	SetupHostClash             Code = "setup.host-clash"
@@ -518,6 +519,7 @@ var catalogRows = []catalogRow{
 	{SetupFingerprintMoved, Error, 409, "A server's host key changed after the user saw it, so it was not trusted and no password was sent."},
 	{SetupNeedsDirect, Error, 409, "A server is reached through a jump host or a proxy command, so Nearhost cannot check its host key or sign in to it with a password."},
 	{SetupKeyExists, Error, 409, "An SSH key was to be made where a key file already is."},
+	{SetupKeyHasPassphrase, Error, 409, "Every SSH key Nearhost could install on a server has a passphrase, and no ssh agent holds one, so Nearhost in the background could not log in with it."},
 	{SetupLocalServer, Error, 409, "The machine Nearhost runs on, local, cannot be removed as a server."},
 	{SetupNameTaken, Error, 409, "A server or project was to be saved with a name another already has."},
 	{SetupHostClash, Error, 409, "A project was to be saved serving a host another enabled project serves."},

@@ -3,7 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"log"
 	"os"
@@ -16,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/testutil"
@@ -185,13 +189,21 @@ func TestCorePasswordAttempts(t *testing.T) {
 	if e, ok := report.Lookup(m.Code); !ok || e.Status != 429 {
 		t.Errorf("status %d", e.Status)
 	}
+	// The answer says when the lock ends, as Retry-After.
+	if d, ok := control.RetryAfterOf(err); !ok || d != 5*time.Minute {
+		t.Errorf("the lock's retry after = %v, %v; want 5m", d, ok)
+	}
 	offered := len(srv.Offered())
 
 	// Locked for five minutes, even with the right password, from any
 	// device: nothing is sent.
 	now = now.Add(4 * time.Minute)
-	if err := try(serverPassword); codeIs(err) != report.SSHPasswordAttempts {
+	err = try(serverPassword)
+	if codeIs(err) != report.SSHPasswordAttempts {
 		t.Errorf("while locked: %v", err)
+	}
+	if d, ok := control.RetryAfterOf(err); !ok || d != time.Minute {
+		t.Errorf("while locked, retry after = %v, %v; want 1m", d, ok)
 	}
 	if len(srv.Offered()) != offered {
 		t.Error("a password was sent while the account was locked")
@@ -392,5 +404,66 @@ func TestCoreSecondPromptIsNotARefusal(t *testing.T) {
 		if err := o.InstallKey(context.Background(), "box", fp, []byte("wrong")); attemptsLeft(err) != 2 {
 			t.Errorf("%+v: a wrong password after = %v, %v", opts, err, attemptsLeft(err))
 		}
+	}
+}
+
+// TestCoreInstallKeyBlamesAuthorizedKeysOnlyForAuthFailures: a check that
+// fails after the key went in for a reason other than the key being
+// refused says nothing of where the server reads keys from.
+func TestCoreInstallKeyBlamesAuthorizedKeysOnlyForAuthFailures(t *testing.T) {
+	srv := startPasswordServer(t, testutil.PasswordServerOptions{})
+	now := time.Now()
+	o, _, fp := trustedBox(t, srv, &now)
+	if _, err := o.CreateSSHKey(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	o.ssh = sshOnlySFTP(t, o.ssh)
+	o.ssh.env = append(o.ssh.env, "FAKE_SSH_HOSTKEY_FAIL=1")
+	err := o.InstallKey(context.Background(), "box", fp, []byte(serverPassword))
+	m, _ := report.As(err)
+	if m == nil || m.Code == report.SSHAuthFailed {
+		t.Fatalf("with the host key failing the check: %v", err)
+	}
+	if strings.Contains(m.Why, "AuthorizedKeysFile") || strings.Contains(m.Why, "another password") {
+		t.Errorf("a %s problem blames authorized_keys: %q", m.Code, m.Why)
+	}
+}
+
+// TestCoreRefusesAKeyWithAPassphrase: the core in the background, with no
+// agent, cannot use a key with a passphrase, so GET /v1/setup/key says so
+// and install-key refuses it before a password is sent.
+func TestCoreRefusesAKeyWithAPassphrase(t *testing.T) {
+	srv := startPasswordServer(t, testutil.PasswordServerOptions{})
+	now := time.Now()
+	o, home, fp := trustedBox(t, srv, &now)
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(k, "locked", []byte("passphrase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, _ := ssh.NewSignerFromKey(k)
+	path := filepath.Join(home, ".ssh", "id_ed25519")
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".pub", ssh.MarshalAuthorizedKey(signer.PublicKey()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o.ssh = sshOnlySFTP(t, o.ssh)
+
+	if got, err := o.SSHKey(context.Background(), "box"); codeIs(err) != report.SetupKeyHasPassphrase {
+		t.Errorf("SSHKey = %+v, %v; want %s", got, err, report.SetupKeyHasPassphrase)
+	}
+	if err := o.InstallKey(context.Background(), "box", fp, []byte(serverPassword)); codeIs(err) != report.SetupKeyHasPassphrase {
+		t.Errorf("InstallKey = %v; want %s", err, report.SetupKeyHasPassphrase)
+	}
+	if len(srv.Offered()) != 0 {
+		t.Error("a password was sent to install a key with a passphrase")
+	}
+	if _, err := os.Stat(filepath.Join(srv.Home, ".ssh", "authorized_keys")); !os.IsNotExist(err) {
+		t.Errorf("authorized_keys was written: %v", err)
 	}
 }

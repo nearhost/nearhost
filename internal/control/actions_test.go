@@ -795,3 +795,30 @@ func TestSetupQueriesNeedTheirHost(t *testing.T) {
 		t.Fatalf("the backend was called: %q", got)
 	}
 }
+
+// A problem the core says may be tried again later answers with
+// Retry-After, in whole seconds rounded up, so the app can say when.
+func TestProblemsCarryRetryAfter(t *testing.T) {
+	b := newActionFake()
+	c := dial(t, serve(t, b))
+	b.err = RetryAfter(report.Errorf(report.SSHPasswordAttempts, "Too many passwords were refused."), 90*time.Second+300*time.Millisecond)
+	req, err := http.NewRequest(http.MethodPost, "http://nearhost/v1/setup/ssh/install-key", strings.NewReader(`{"sshHost":"build","fingerprint":"SHA256:abc","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "91" {
+		t.Errorf("install-key locked = %d, Retry-After %q; want 429, 91", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+	if d, ok := RetryAfterOf(b.err); !ok || d != 90*time.Second+300*time.Millisecond {
+		t.Errorf("RetryAfterOf = %v, %v", d, ok)
+	}
+	if _, ok := RetryAfterOf(report.Errorf(report.SSHPasswordRefused, "no")); ok {
+		t.Error("RetryAfterOf a plain problem is set")
+	}
+}
