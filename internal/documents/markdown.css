@@ -1,10 +1,10 @@
 :root {
-  --ground: #FAFAF6;
-  --surface: #F0F2EB;
-  --line: #D9DDD2;
-  --text: #1A1F1B;
-  --muted: #5A645C;
-  --accent: #4F6B00;
+  --ground: #F6F4F6;
+  --surface: #EBE7EB;
+  --line: #DDD7DC;
+  --text: #1E1820;
+  --muted: #5B4F5A;
+  --accent: #B0156C;
   --display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
   --body: "DM Sans", ui-sans-serif, system-ui, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -12,12 +12,12 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ground: #0F1210;
-    --surface: #161A17;
-    --line: #2A312B;
-    --text: #ECEFE8;
-    --muted: #A4ADA5;
-    --accent: #D6F26B;
+    --ground: #111013;
+    --surface: #19171C;
+    --line: #2F2A33;
+    --text: #F4EEF2;
+    --muted: #B9A8B4;
+    --accent: #FF70C8;
   }
 }
 *, *::before, *::after { box-sizing: border-box; }
