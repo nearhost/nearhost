@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"math"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -214,13 +215,25 @@ func luminance(c color.Color) float64 {
 
 // None of the colours of the old lime brand is left in the palettes.
 func TestNoOldBrandColours(t *testing.T) {
-	src, err := os.ReadFile("styles.go")
+	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, old := range strings.Fields("D6F26B 0F1210 161A17 1D221E 2A312B ECEFE8 C5CCC6 A4ADA5 818A82 F4F5F1 E6E9E0 DDE0D9 1B1F1C 3E463F 5C645D 626B63 4A6200 4D6B00 7C8479 1F261F 3A413B 4A5449 F0F4E6 1F2420 5B635A") {
-		if strings.Contains(strings.ToUpper(string(src)), "#"+old) {
-			t.Errorf("styles.go still holds the old colour #%s", old)
+	var all strings.Builder
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all.Write(b)
+	}
+	src := all.String()
+	for _, old := range strings.Fields("D6F26B 0F1210 161A17 1D221E 2A312B ECEFE8 C5CCC6 A4ADA5 818A82 F4F5F1 E6E9E0 DDE0D9 1B1F1C 3E463F 5C645D 626B63 4A6200 4D6B00 7C8479 1F261F 3A413B 4A5449 F0F4E6 1F2420 5B635A 4F6B00 C5CBC2 B5BBB2 7A8277 FAFAF6 F0F2EB D9DDD2 1A1F1B 5A645C") {
+		if strings.Contains(strings.ToUpper(src), "#"+old) {
+			t.Errorf("internal/tui still holds the old colour #%s", old)
 		}
 	}
 }
