@@ -14,6 +14,7 @@ import (
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
 
@@ -221,10 +222,10 @@ func TestKnownHostsEntryIsNamedAsSSHStoresIt(t *testing.T) {
 		}
 		return m.Fix[0].Command
 	}
-	if got := entry(sshFailureFor("ssh://dev@build.lan:2222", knownHostsEntry("", "", 0, "ssh://dev@build.lan:2222"), "check again", changed)); got != "ssh-keygen -R [build.lan]:2222" {
+	if got := entry(sshFailureFor("ssh://dev@build.lan:2222", setup.ParseSSHConfig("", "ssh://dev@build.lan:2222").KnownHostsEntry(), "check again", changed)); got != "ssh-keygen -R [build.lan]:2222" {
 		t.Errorf("with user and port: %q", got)
 	}
-	if got := entry(sshFailureFor("box", knownHostsEntry("", "", 0, "box"), "check again", changed)); got != "ssh-keygen -R box" {
+	if got := entry(sshFailureFor("box", setup.ParseSSHConfig("", "box").KnownHostsEntry(), "check again", changed)); got != "ssh-keygen -R box" {
 		t.Errorf("plain: %q", got)
 	}
 	c := sshClient{path: testutil.FakeSSH(t), env: []string{"FAKE_SSH_G_CONFIG=hostname build.lan\nport 22"}}
@@ -232,7 +233,7 @@ func TestKnownHostsEntryIsNamedAsSSHStoresIt(t *testing.T) {
 		t.Errorf("alias: %q", got)
 	}
 	c.env = []string{"FAKE_SSH_G_CONFIG=hostname build.lan\nport 2200\nhostkeyalias vault"}
-	if got := c.knownHostsEntryOf(context.Background(), "build-box"); got != "[vault]:2200" {
+	if got := c.knownHostsEntryOf(context.Background(), "build-box"); got != "vault" { // ssh stores a key alias bare, whatever the port
 		t.Errorf("key alias: %q", got)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,32 +87,14 @@ func sshStep(host string) report.Step {
 	return report.Step{Text: "Fix access by running ssh once in a terminal:", Command: "ssh " + host}
 }
 
-// knownHostsEntry is the name known_hosts holds a host's key under, which
-// is what `ssh-keygen -R` takes: the key alias or host name, bare for port
-// 22 and [name]:port otherwise. name and port come from `ssh -G`; with no
-// name, the SSH host as written is taken apart instead.
-func knownHostsEntry(alias, name string, port int, sshHost string) string {
-	if alias != "" {
-		name = alias
-	}
-	if name == "" {
-		_, name, port = setup.SplitSSHHost(sshHost)
-	}
-	if port == 0 || port == 22 {
-		return name
-	}
-	return fmt.Sprintf("[%s]:%d", name, port)
-}
-
 // knownHostsEntryOf asks `ssh -G` for the name known_hosts holds sshHost
 // under, and falls back to the host as written when ssh cannot say.
 func (c sshClient) knownHostsEntryOf(ctx context.Context, sshHost string) string {
 	out, err := c.config(ctx, sshHost)
 	if err != nil {
-		return knownHostsEntry("", "", 0, sshHost)
+		out = ""
 	}
-	port, _ := strconv.Atoi(transport.ConfigValue(out, "port"))
-	return knownHostsEntry(transport.ConfigValue(out, "hostkeyalias"), transport.ConfigValue(out, "hostname"), port, sshHost)
+	return setup.ParseSSHConfig(out, sshHost).KnownHostsEntry()
 }
 
 // sshFailureFor is the ssh.unreachable error of ssh refusing to reach host
@@ -337,7 +318,7 @@ func (c sshClient) openServer(ctx context.Context, srv config.Server, then strin
 			if setup.SSHFailureCode(refused.Stderr) == report.SSHHostKeyChanged {
 				entry = c.knownHostsEntryOf(ctx, srv.SSHHost)
 			} else {
-				entry = knownHostsEntry("", "", 0, srv.SSHHost)
+				entry = setup.ParseSSHConfig("", srv.SSHHost).KnownHostsEntry()
 			}
 			return fail(sshFailureFor(srv.SSHHost, entry, then, err))
 		}

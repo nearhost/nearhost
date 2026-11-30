@@ -10,14 +10,6 @@ import (
 // control.ErrUnimplemented, so its route answers 501. Later work replaces
 // these one by one.
 
-func (o *coreOps) HostKey(context.Context, string) (control.HostKey, error) {
-	return control.HostKey{}, control.ErrUnimplemented
-}
-
-func (o *coreOps) TrustHostKey(context.Context, string, string) error {
-	return control.ErrUnimplemented
-}
-
 func (o *coreOps) SSHKey(context.Context, string) (control.SSHKey, error) {
 	return control.SSHKey{}, control.ErrUnimplemented
 }
