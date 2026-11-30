@@ -1114,6 +1114,96 @@
       "summary": "Nearhost's page is not served, so it cannot show an agent's document."
     },
     {
+      "code": "ssh.host-key-unknown",
+      "level": "error",
+      "status": 409,
+      "summary": "A server's host key is not in known_hosts yet, so ssh does not log in to it until the key is trusted."
+    },
+    {
+      "code": "ssh.host-key-changed",
+      "level": "error",
+      "status": 409,
+      "summary": "A server shows a different host key from the one known_hosts holds for it, and Nearhost never replaces a known key."
+    },
+    {
+      "code": "ssh.password-refused",
+      "level": "error",
+      "status": 401,
+      "summary": "A server refused the password given to sign in once and install the SSH key."
+    },
+    {
+      "code": "ssh.password-attempts",
+      "level": "error",
+      "status": 429,
+      "summary": "Too many passwords were refused for an account on a server, so another cannot be tried for a few minutes."
+    },
+    {
+      "code": "ssh.key-install-failed",
+      "level": "error",
+      "status": 502,
+      "summary": "The SSH key could not be added to the account's authorized_keys on a server."
+    },
+    {
+      "code": "setup.fingerprint-moved",
+      "level": "error",
+      "status": 409,
+      "summary": "A server's host key changed after the user saw it, so it was not trusted and no password was sent."
+    },
+    {
+      "code": "setup.needs-direct",
+      "level": "error",
+      "status": 409,
+      "summary": "A server is reached through a jump host or a proxy command, so Nearhost cannot check its host key or sign in to it with a password."
+    },
+    {
+      "code": "setup.key-exists",
+      "level": "error",
+      "status": 409,
+      "summary": "An SSH key was to be made where a key file already is."
+    },
+    {
+      "code": "setup.local-server",
+      "level": "error",
+      "status": 409,
+      "summary": "The machine Nearhost runs on, local, cannot be removed as a server."
+    },
+    {
+      "code": "setup.name-taken",
+      "level": "error",
+      "status": 409,
+      "summary": "A server or project was to be saved with a name another already has."
+    },
+    {
+      "code": "setup.host-clash",
+      "level": "error",
+      "status": 409,
+      "summary": "A project was to be saved serving a host another enabled project serves."
+    },
+    {
+      "code": "setup.needs-approval",
+      "level": "error",
+      "status": 409,
+      "summary": "A project's .nearhostrc asks for something the user has not approved, so the project was not saved."
+    },
+    {
+      "code": "setup.invalid",
+      "level": "error",
+      "status": 422,
+      "summary": "A server or project to save has a value the config does not take."
+    },
+    {
+      "code": "setup.folder-outside-home",
+      "level": "error",
+      "status": 403,
+      "summary": "A folder outside the home folder was asked for on the machine Nearhost runs on."
+    },
+    {
+      "code": "setup.rate-limited",
+      "level": "error",
+      "status": 429,
+      "summary": "A device made too many requests to Nearhost's API in a short time, so it must wait."
+    },
+    {
       "code": "doctor.not-checked",
       "level": "info",
       "summary": "nearhost doctor could not run a check, and says what it did not check."

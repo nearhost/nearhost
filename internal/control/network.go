@@ -32,6 +32,27 @@ var networkAllowed = map[string]bool{
 	"POST /v1/documents/{id}/remove":             true,
 	"GET /v1/devices":                            true,
 	"DELETE /v1/devices/{name}":                  true,
+	// The setup routes, for the app's add and edit forms.
+	"GET /v1/setup/ssh-hosts":        true,
+	"GET /v1/setup/servers/{name}":   true,
+	"POST /v1/setup/ssh/host-key":    true,
+	"POST /v1/setup/ssh/trust":       true,
+	"POST /v1/setup/ssh/check":       true,
+	"POST /v1/setup/ssh/install-key": true,
+	"GET /v1/setup/key":              true,
+	"POST /v1/setup/key":             true,
+	"POST /v1/servers":               true,
+	"PUT /v1/servers/{name}":         true,
+	"DELETE /v1/servers/{name}":      true,
+	"GET /v1/setup/folders":          true,
+	"POST /v1/setup/detect":          true,
+	"POST /v1/setup/names":           true,
+	"POST /v1/setup/registry":        true,
+	"POST /v1/setup/presets":         true,
+	"GET /v1/setup/projects/{name}":  true,
+	"POST /v1/projects":              true,
+	"PUT /v1/projects/{name}":        true,
+	"DELETE /v1/projects/{name}":     true,
 }
 
 // networkDenied holds the control routes that never reach the network. A

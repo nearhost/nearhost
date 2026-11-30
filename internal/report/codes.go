@@ -231,6 +231,21 @@ const (
 	AgentNotADocument          Code = "agent.not-a-document"
 	AgentDocumentFailed        Code = "agent.document-failed"
 	AgentNoPage                Code = "agent.no-page"
+	SSHHostKeyUnknown          Code = "ssh.host-key-unknown"
+	SSHHostKeyChanged          Code = "ssh.host-key-changed"
+	SSHPasswordRefused         Code = "ssh.password-refused"
+	SSHPasswordAttempts        Code = "ssh.password-attempts"
+	SSHKeyInstallFailed        Code = "ssh.key-install-failed"
+	SetupFingerprintMoved      Code = "setup.fingerprint-moved"
+	SetupNeedsDirect           Code = "setup.needs-direct"
+	SetupKeyExists             Code = "setup.key-exists"
+	SetupLocalServer           Code = "setup.local-server"
+	SetupNameTaken             Code = "setup.name-taken"
+	SetupHostClash             Code = "setup.host-clash"
+	SetupNeedsApproval         Code = "setup.needs-approval"
+	SetupInvalid               Code = "setup.invalid"
+	SetupFolderOutsideHome     Code = "setup.folder-outside-home"
+	SetupRateLimited           Code = "setup.rate-limited"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -492,6 +507,21 @@ var catalogRows = []catalogRow{
 	{AgentNotADocument, Error, 400, "What an agent asked to show is not a document Nearhost can show."},
 	{AgentDocumentFailed, Error, 502, "Nearhost could not read or show the document an agent asked to show."},
 	{AgentNoPage, Error, 409, "Nearhost's page is not served, so it cannot show an agent's document."},
+	{SSHHostKeyUnknown, Error, 409, "A server's host key is not in known_hosts yet, so ssh does not log in to it until the key is trusted."},
+	{SSHHostKeyChanged, Error, 409, "A server shows a different host key from the one known_hosts holds for it, and Nearhost never replaces a known key."},
+	{SSHPasswordRefused, Error, 401, "A server refused the password given to sign in once and install the SSH key."},
+	{SSHPasswordAttempts, Error, 429, "Too many passwords were refused for an account on a server, so another cannot be tried for a few minutes."},
+	{SSHKeyInstallFailed, Error, 502, "The SSH key could not be added to the account's authorized_keys on a server."},
+	{SetupFingerprintMoved, Error, 409, "A server's host key changed after the user saw it, so it was not trusted and no password was sent."},
+	{SetupNeedsDirect, Error, 409, "A server is reached through a jump host or a proxy command, so Nearhost cannot check its host key or sign in to it with a password."},
+	{SetupKeyExists, Error, 409, "An SSH key was to be made where a key file already is."},
+	{SetupLocalServer, Error, 409, "The machine Nearhost runs on, local, cannot be removed as a server."},
+	{SetupNameTaken, Error, 409, "A server or project was to be saved with a name another already has."},
+	{SetupHostClash, Error, 409, "A project was to be saved serving a host another enabled project serves."},
+	{SetupNeedsApproval, Error, 409, "A project's .nearhostrc asks for something the user has not approved, so the project was not saved."},
+	{SetupInvalid, Error, 422, "A server or project to save has a value the config does not take."},
+	{SetupFolderOutsideHome, Error, 403, "A folder outside the home folder was asked for on the machine Nearhost runs on."},
+	{SetupRateLimited, Error, 429, "A device made too many requests to Nearhost's API in a short time, so it must wait."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is another release than this copy."},

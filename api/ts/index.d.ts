@@ -229,6 +229,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add a project.
+         * @description Saves the project to the config file and applies it. The core reads
+         *     the folder's `.nearhostrc` again and records what it approved itself;
+         *     each item of it that needs approval must have its `key` in `approve`,
+         *     or the answer is 409 with the code `setup.needs-approval` and the
+         *     missing items in `data.approvals`, and nothing is saved. Other refusals:
+         *     409 `setup.name-taken` and `setup.host-clash`, 422 `setup.invalid`.
+         *     With `proposal`, the agent's proposal with that id is accepted under
+         *     the saved name in the same save.
+         */
+        post: operations["addProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change a project.
+         * @description As `POST /v1/projects`, for the project called `name`, which the body
+         *     may rename. A project that is no longer there is 404, and is not
+         *     added again.
+         */
+        put: operations["editProject"];
+        post?: never;
+        /** Remove a project. */
+        delete: operations["removeProject"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/projects/{name}/start": {
         parameters: {
             query?: never;
@@ -317,6 +367,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add a server.
+         * @description Saves the server to the config file and applies it. Refused with 409
+         *     `setup.name-taken` when a server has the name, and 422
+         *     `setup.invalid` for a name or SSH host the config does not take.
+         */
+        post: operations["addServer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/servers/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change a server.
+         * @description Saves the server called `name` with the body's name and SSH host. A
+         *     rename carries to the server's projects.
+         */
+        put: operations["editServer"];
+        post?: never;
+        /**
+         * Remove a server and its projects.
+         * @description The machine the core runs on, `local`, cannot be removed; that is 409 with the code `setup.local-server`.
+         */
+        delete: operations["removeServer"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/servers/{name}/connect": {
         parameters: {
             query?: never;
@@ -362,6 +459,303 @@ export interface paths {
         put?: never;
         /** Connect to a server again. */
         post: operations["reconnectServer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/ssh-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The SSH hosts that could be added as a server.
+         * @description The hosts named in the SSH config of the core's machine, each as
+         *     `ssh -G` resolves it, leaving out those a configured server already
+         *     uses.
+         */
+        get: operations["listSSHHosts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/servers/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A server as the edit form shows it. */
+        get: operations["getServerSetup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/ssh/host-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The host key an SSH host shows, and whether it is known.
+         * @description Reaches the host as `ssh` would, takes its host key and stops, within
+         *     10 seconds. `known` says how the core machine's `known_hosts` sees the
+         *     key. A host reached through `ProxyJump` or `ProxyCommand` cannot be
+         *     reached directly: `direct` is false, `fingerprint` is empty and `known` is `"no"`.
+         */
+        post: operations["getHostKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/ssh/trust": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Trust an SSH host's key.
+         * @description Adds the host's key to the core machine's `known_hosts`, as `ssh`
+         *     would, when the host still shows the key with `fingerprint`. Refused
+         *     with 409: `setup.fingerprint-moved` when the host now shows another
+         *     key, `ssh.host-key-changed` when `known_hosts` already holds another
+         *     key for the host (which is never replaced), and
+         *     `setup.needs-direct` for a host that cannot be reached
+         *     directly.
+         */
+        post: operations["trustHostKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/ssh/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Log in to an SSH host as the core would.
+         * @description Logs in with `ssh` in batch mode, as connecting the server would, and
+         *     disconnects. A failure is a problem with the code
+         *     `ssh.host-key-unknown` or `ssh.host-key-changed` (409),
+         *     `ssh.auth-failed` (403; the app may offer to sign in with a
+         *     password), or `ssh.unreachable` (503).
+         */
+        post: operations["checkServer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/ssh/install-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign in once with a password to install the core machine's key.
+         * @description Logs in to the host with the password, only when the host shows the
+         *     key with `fingerprint`, which must be trusted already; adds the key
+         *     `GET /v1/setup/key` gives to the account's `authorized_keys`; then
+         *     checks as `POST /v1/setup/ssh/check` does. The password is used
+         *     for that login alone: it is never logged, kept or sent back.
+         *
+         *     Refused with 401 `ssh.password-refused` and the attempts left in
+         *     `data.attemptsLeft`; 429 `ssh.password-attempts` after too many
+         *     refusals for the account; 409 `setup.needs-direct` for a host
+         *     that cannot be reached directly, `setup.fingerprint-moved` or
+         *     `ssh.host-key-changed`; 502 `ssh.key-install-failed` when the key could
+         *     not be added. A failed check after the key was added answers as the
+         *     check does.
+         */
+        post: operations["installKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The key the core machine's ssh would offer a host.
+         * @description The SSH agent's first key when one answers, else the first of the
+         *     host's identity files that has a public key. `exists` is false when
+         *     there is none, and `path` is where `POST /v1/setup/key` would make one.
+         */
+        get: operations["getSSHKey"];
+        put?: never;
+        /**
+         * Make an SSH key on the core machine.
+         * @description Makes an ed25519 key without a passphrase at `~/.ssh/id_ed25519`.
+         *     Takes no body. Refused with 409 `setup.key-exists` when the file is
+         *     there.
+         */
+        post: operations["createSSHKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/folders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The folders in a folder on a server.
+         * @description Directories only, by name, sorted, hidden ones left out, at most 200.
+         *     On the core's own machine (`local`), a path outside the home folder is
+         *     refused with 403 `setup.folder-outside-home`, after links are
+         *     followed.
+         */
+        get: operations["listFolders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/detect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Work out a project from its folder.
+         * @description Reads the folder as adding a project in the terminal interface does:
+         *     a matching preset, the routes, a name and alias, the `.nearhostrc` and
+         *     what in it needs approval, and advice. With `project`, the names and
+         *     approvals are compared with that project's, which is being edited.
+         */
+        post: operations["detectProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a project's name and alias.
+         * @description Says what is wrong with each, as saving would; a member is absent when
+         *     it is fine. With `project`, that project's own name and alias are not
+         *     counted as taken.
+         */
+        post: operations["checkNames"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/registry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer whether to trust the official preset registry.
+         * @description Does what the terminal interface does with the same answer. `note` says why the registry could not be trusted, when it could not.
+         */
+        post: operations["answerRegistry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/presets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable presets a registry suggested.
+         * @description Each name is `<registry>/<name>`, as `Draft.suggestedPresets` gives it. `notes` has one for each preset that could not be enabled.
+         */
+        post: operations["enablePresets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/setup/projects/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A project as the edit form shows it. */
+        get: operations["getProjectSetup"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -662,7 +1056,17 @@ export interface components {
             level?: components["schemas"]["Level"];
             fix?: components["schemas"]["Step"][];
             doctor?: boolean;
+            /**
+             * @description Facts a client can act on. Besides those of any message, a
+             *     problem of the setup routes may have `attemptsLeft`, with
+             *     `ssh.password-refused`, and `approvals`, with `setup.needs-approval`.
+             */
             data?: {
+                /** @description With `ssh.password-refused`, how many more passwords may be tried for the account before it must wait. */
+                attemptsLeft?: number;
+                /** @description With `setup.needs-approval`, the items a save needs approved that were not. */
+                approvals?: components["schemas"]["ApprovalItem"][];
+            } & {
                 [key: string]: unknown;
             };
             /** @description Set on a failed answer when the request to answer had ended. */
@@ -1226,6 +1630,237 @@ export interface components {
             /** @description "passthrough" or "documents". */
             kind: string;
         };
+        /** @description The SSH hosts that could be added as a server. */
+        SSHHostList: {
+            hosts: components["schemas"]["SSHHost"][] | null;
+        };
+        /** @description A host named in the SSH config of the core's machine, as `ssh -G` resolves it. */
+        SSHHost: {
+            /** @description The name the SSH config gives it, which a server's `sshHost` can be. */
+            alias: string;
+            /** @description The host name or address ssh reaches. */
+            host: string;
+            user: string;
+            port: number;
+        };
+        /** @description A server as its edit form shows it. */
+        ServerSetup: {
+            name: string;
+            /** @description What ssh is given to reach it, such as `dev@build.lan:2222` or an alias in the SSH config. */
+            sshHost: string;
+            /** @description The host name or address ssh reaches, as `ssh -G` resolves `sshHost`. */
+            host: string;
+            user: string;
+            port: number;
+            /** @description The names of the projects on the server. */
+            projects: string[] | null;
+        };
+        /** @description The host key an SSH host shows. */
+        HostKey: {
+            host: string;
+            port: number;
+            /** @description The key's SHA256 fingerprint as ssh shows it, `SHA256:…`; empty when the host cannot be reached directly. */
+            fingerprint: string;
+            /** @description Such as `ssh-ed25519`. */
+            keyType: string;
+            /**
+             * @description Whether `known_hosts` holds this key for the host, holds none, or
+             *     holds another. `"no"` when `direct` is false, as no key was
+             *     fetched.
+             * @enum {string}
+             */
+            known: "yes" | "no" | "changed";
+            /**
+             * @description Whether the host is reached directly, not through `ProxyJump` or
+             *     `ProxyCommand`. Only such a host's key can be fetched and a
+             *     password used. When it is false, `fingerprint` and `keyType` are
+             *     empty and `known` is `"no"`.
+             */
+            direct: boolean;
+        };
+        /** @description The core logged in to the server. */
+        CheckResult: {
+            /** @constant */
+            ok: true;
+        };
+        /** @description An SSH key on the core's machine. */
+        SSHKey: {
+            /** @description The private key's file, or where it would be made. */
+            path: string;
+            /** @description The public key, one line as `authorized_keys` takes it; empty when it does not exist. */
+            publicKey: string;
+            /** @description The key's SHA256 fingerprint, `SHA256:…`; empty when it does not exist. */
+            fingerprint: string;
+            exists: boolean;
+        };
+        /** @description The folders in a folder. */
+        Folders: {
+            /** @description The folder, in full. */
+            path: string;
+            /** @description The folder it is in; empty at the top of what may be listed. */
+            parent: string;
+            /** @description The names of the folders in it, sorted. */
+            folders: string[] | null;
+            /** @description Whether there were more than are listed. */
+            truncated: boolean;
+        };
+        /** @description What the core worked out about a folder, to start the project form with. */
+        Draft: {
+            name: string;
+            alias: string;
+            /** @description The folder, in full. */
+            path: string;
+            routes: components["schemas"]["SetupRoute"][] | null;
+            preset?: components["schemas"]["PresetMatch"];
+            /** @description Presets a trusted registry offers for the folder that are not enabled. */
+            suggestedPresets: components["schemas"]["SuggestedPreset"][] | null;
+            nearhostrc: components["schemas"]["NearhostrcState"];
+            /** @description What the folder's `.nearhostrc` asks for that needs the user's approval; saving needs each one's `key` in `approve`. */
+            needsApproval: components["schemas"]["ApprovalItem"][] | null;
+            advice: components["schemas"]["Advisory"][] | null;
+            /** @description Whether to ask about trusting the official preset registry, with `POST /v1/setup/registry`. */
+            registryQuestion: boolean;
+        };
+        /** @description The preset that worked out the routes. */
+        PresetMatch: {
+            /** @description The preset, as `<registry>/<name>`, or `<name>` for a local one. */
+            name: string;
+            /** @description Where it came from, a registry's repository (`owner/name`) or `local`. */
+            from: string;
+        };
+        /** @description A preset a trusted registry offers for the folder. */
+        SuggestedPreset: {
+            /** @description The preset, as `<registry>/<name>`. */
+            name: string;
+            /** @description The registry's repository, `owner/name`. */
+            registry: string;
+            description: string;
+        };
+        /**
+         * @description Whether the folder has a `.nearhostrc`, and, in `problem`, why it
+         *     cannot be used when it cannot, such as a message with the code
+         *     `nearhostrc.invalid`. The routes then leave it out.
+         */
+        NearhostrcState: {
+            found: boolean;
+            problem?: components["schemas"]["Message"];
+        };
+        /** @description One thing a `.nearhostrc` asks for that needs the user's approval. */
+        ApprovalItem: {
+            /** @description Names the item, the same from one read of the file to the next. */
+            key: string;
+            /**
+             * @description A host on a web route, a loopback port, or serving the project to containers on Docker networks.
+             * @enum {string}
+             */
+            kind: "host" | "loopback" | "docker_clients";
+            host?: string;
+            port?: number;
+            /** @description What is asked and why it needs approval, in a sentence. */
+            text: string;
+            /** @description For a host, the public address DNS gives it, which serving it here hides on the core's machine. */
+            publicAddress?: string;
+        };
+        /** @description Advice about a project's setup, shown and never applied. */
+        Advisory: {
+            code: string;
+            message: string;
+            /** @description Text to copy, such as a config line. */
+            snippet?: string;
+        };
+        /** @description One port of a project, as the project form edits it. */
+        SetupRoute: {
+            port: number;
+            role: components["schemas"]["Role"];
+            label?: string;
+            /** @description The hosts and patterns a web route is served at besides the alias. */
+            hosts: string[] | null;
+        };
+        /** @description What is wrong with a name and an alias; a member is absent when it is fine. */
+        NamesResult: {
+            name?: components["schemas"]["Message"];
+            alias?: components["schemas"]["Message"];
+        };
+        /** @description A project as its edit form shows it. */
+        ProjectSetup: {
+            name: string;
+            server: string;
+            path: string;
+            alias: string;
+            enabled: boolean;
+            routes: components["schemas"]["SetupRoute"][] | null;
+        };
+        /** @description What answering the registry question did. */
+        RegistryResult: {
+            /** @description Why the registry could not be trusted. */
+            note?: string;
+        };
+        /** @description What enabling presets did. */
+        PresetsResult: {
+            /** @description One for each preset that could not be enabled. */
+            notes: string[] | null;
+        };
+        /** @description A server to save. */
+        ServerBody: {
+            name: string;
+            sshHost: string;
+        };
+        /** @description The SSH host to reach. */
+        SSHHostBody: {
+            sshHost: string;
+        };
+        /** @description The SSH host whose key to trust, and the key's fingerprint as `POST /v1/setup/ssh/host-key` gave it. */
+        TrustBody: {
+            sshHost: string;
+            fingerprint: string;
+        };
+        /** @description The SSH host to install the key on, the fingerprint of its trusted key, and the account's password. */
+        InstallKeyBody: {
+            sshHost: string;
+            fingerprint: string;
+            /** Format: password */
+            password: string;
+        };
+        /** @description The folder to work out a project from. */
+        DetectBody: {
+            /** @description The server's name, or `local`. */
+            server: string;
+            path: string;
+            /** @description The project being edited, if one is. */
+            project?: string;
+        };
+        /** @description The name and alias to check. */
+        NamesBody: {
+            name: string;
+            alias: string;
+            /** @description The project being edited, if one is. */
+            project?: string;
+        };
+        /** @description The answer to whether to trust the official preset registry. */
+        RegistryBody: {
+            /** @enum {string} */
+            answer: "trust" | "not-now" | "never";
+        };
+        /** @description The presets to enable. */
+        PresetsBody: {
+            names: string[] | null;
+        };
+        /**
+         * @description A project to save. Its `.nearhostrc` is read again by the core, which
+         *     records what was approved; the client never sends it.
+         */
+        ProjectBody: {
+            name: string;
+            server: string;
+            path: string;
+            alias: string;
+            enabled: boolean;
+            routes: components["schemas"]["SetupRoute"][] | null;
+            /** @description The `key` of each `ApprovalItem` the user approved. */
+            approve: string[] | null;
+            /** @description The id of an agent's proposal that this save accepts, under the saved name. */
+            proposal?: string;
+        };
     };
     responses: {
         /** @description Done. The body is empty. */
@@ -1299,6 +1934,58 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /**
+         * @description The change cannot be made as asked, with a code that says why, such as
+         *     `setup.name-taken`, `setup.host-clash`, `setup.needs-approval` (whose
+         *     `data.approvals` are the `ApprovalItem`s not approved), `setup.local-server`,
+         *     `setup.key-exists`, `setup.fingerprint-moved`,
+         *     `setup.needs-direct`, `ssh.host-key-unknown` or
+         *     `ssh.host-key-changed`.
+         */
+        SetupConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description A value the config does not take, such as a name with a space, with the code `setup.invalid`. */
+        SetupInvalid: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description SSH refused to log in, with the code `ssh.auth-failed`. */
+        SSHRefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The folder is outside the home folder on the core's machine, after links are followed, with the code `setup.folder-outside-home`. */
+        OutsideHome: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The server cannot be reached over SSH, with the code `ssh.unreachable`. */
+        Unreachable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description No route has the request's path, with the code `control.no-route`. Any request may be answered so. */
         NoRoute: {
             headers: {
@@ -1343,6 +2030,21 @@ export interface components {
         Answer: {
             content: {
                 "application/json": components["schemas"]["AnswerRequest"];
+            };
+        };
+        Server: {
+            content: {
+                "application/json": components["schemas"]["ServerBody"];
+            };
+        };
+        SSHHost: {
+            content: {
+                "application/json": components["schemas"]["SSHHostBody"];
+            };
+        };
+        Project: {
+            content: {
+                "application/json": components["schemas"]["ProjectBody"];
             };
         };
     };
@@ -1583,6 +2285,83 @@ export interface operations {
             default: components["responses"]["ActionFailed"];
         };
     };
+    addProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Project"];
+        responses: {
+            /** @description The project as saved, as `GET /v1/setup/projects/{name}` gives it. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectSetup"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["SetupConflict"];
+            422: components["responses"]["SetupInvalid"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    editProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's name. */
+                name: components["parameters"]["ProjectName"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Project"];
+        responses: {
+            /** @description The project as saved. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectSetup"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["SetupConflict"];
+            422: components["responses"]["SetupInvalid"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    removeProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's name. */
+                name: components["parameters"]["ProjectName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Done"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
     startProject: {
         parameters: {
             query?: never;
@@ -1680,6 +2459,83 @@ export interface operations {
             400: components["responses"]["BadRequest"];
         };
     };
+    addServer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Server"];
+        responses: {
+            /** @description The server as saved, as `GET /v1/setup/servers/{name}` gives it. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerSetup"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["SetupConflict"];
+            422: components["responses"]["SetupInvalid"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    editServer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The server's name. */
+                name: components["parameters"]["ServerName"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Server"];
+        responses: {
+            /** @description The server as saved. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerSetup"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["SetupConflict"];
+            422: components["responses"]["SetupInvalid"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    removeServer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The server's name. */
+                name: components["parameters"]["ServerName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Done"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["SetupConflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
     connectServer: {
         parameters: {
             query?: never;
@@ -1735,6 +2591,413 @@ export interface operations {
             204: components["responses"]["Done"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    listSSHHosts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The hosts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SSHHostList"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    getServerSetup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The server's name. */
+                name: components["parameters"]["ServerName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The server. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerSetup"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    getHostKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["SSHHost"];
+        responses: {
+            /** @description The key. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            503: components["responses"]["Unreachable"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    trustHostKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrustBody"];
+            };
+        };
+        responses: {
+            204: components["responses"]["Done"];
+            400: components["responses"]["BadRequest"];
+            409: components["responses"]["SetupConflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            503: components["responses"]["Unreachable"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    checkServer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["SSHHost"];
+        responses: {
+            /** @description The core logged in. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["SSHRefused"];
+            409: components["responses"]["SetupConflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            503: components["responses"]["Unreachable"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    installKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallKeyBody"];
+            };
+        };
+        responses: {
+            /** @description The key is installed, and the core logged in with it. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description The server refused the password, with the code `ssh.password-refused` and `data.attemptsLeft`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            403: components["responses"]["SSHRefused"];
+            409: components["responses"]["SetupConflict"];
+            /** @description Too many passwords were refused for the account, with the code `ssh.password-attempts`. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            /** @description The key could not be added on the server, with the code `ssh.key-install-failed`. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            503: components["responses"]["Unreachable"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    getSSHKey: {
+        parameters: {
+            query: {
+                /** @description The SSH host, as a server's `sshHost` names it. */
+                sshHost: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The key. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SSHKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    createSSHKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The key made. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SSHKey"];
+                };
+            };
+            409: components["responses"]["SetupConflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    listFolders: {
+        parameters: {
+            query: {
+                /** @description The server's name, or `local` for the core's machine. */
+                server: string;
+                /** @description The folder; empty or absent for the home folder. */
+                path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The folders. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Folders"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["OutsideHome"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            503: components["responses"]["Unreachable"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    detectProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DetectBody"];
+            };
+        };
+        responses: {
+            /** @description What the form starts with. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Draft"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["OutsideHome"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            503: components["responses"]["Unreachable"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    checkNames: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NamesBody"];
+            };
+        };
+        responses: {
+            /** @description What is wrong with each. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NamesResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    answerRegistry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegistryBody"];
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistryResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    enablePresets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PresetsBody"];
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetsResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    getProjectSetup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's name. */
+                name: components["parameters"]["ProjectName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The project. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectSetup"];
+                };
+            };
+            404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
             default: components["responses"]["ActionFailed"];
