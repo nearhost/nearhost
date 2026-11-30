@@ -19,7 +19,7 @@ func TestHeaderAndRules(t *testing.T) {
 	if len(lines) != 30 {
 		t.Fatalf("drew %d lines in a 30-line window", len(lines))
 	}
-	if !strings.HasPrefix(lines[0], " ∩ nearhost ") || !strings.HasSuffix(lines[0], "proxy ● :443 · CA trusted · hosts ok ") {
+	if !strings.HasPrefix(lines[0], " >. nearhost ") || !strings.HasSuffix(lines[0], "proxy ● :443 · CA trusted · hosts ok ") {
 		t.Errorf("header %q", lines[0])
 	}
 	for _, i := range []int{1, 28} {

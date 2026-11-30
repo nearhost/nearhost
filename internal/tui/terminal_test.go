@@ -15,7 +15,7 @@ import (
 func TestAsking(t *testing.T) {
 	got := ansi.Strip(Asking("Nearhost needs your password to trust its local certificate authority, so browsers accept HTTPS from its web server.", 50))
 	want := "\r\n" +
-		" ∩ nearhost\r\n" +
+		" >. nearhost\r\n" +
 		" ────────────────────────────────────────────────\r\n" +
 		" Nearhost needs your password to trust its local\r\n" +
 		" certificate authority, so browsers accept HTTPS\r\n" +

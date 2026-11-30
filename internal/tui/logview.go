@@ -487,7 +487,7 @@ func (m *Model) logName() string {
 // logCrumbs is where the log is: the mark and name, the row, and log.
 func (m *Model) logCrumbs() string {
 	sep := styleDim.Render(" › ")
-	crumbs := styleMark.Render("∩") + " " + styleTitle.Render("nearhost")
+	crumbs := styleMark.Render(">") + styleText.Render(".") + " " + styleTitle.Render("nearhost")
 	if m.logView.key != homeKey {
 		crumbs += sep + m.logName()
 	}

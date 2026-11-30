@@ -60,7 +60,7 @@ func TestSidebarSelection(t *testing.T) {
 	if !strings.HasPrefix(ansi.Strip(line), "▌  ○ myapp") || ansi.StringWidth(line) != wideSidebar {
 		t.Errorf("selected row %q", ansi.Strip(line))
 	}
-	if !strings.Contains(line, "48;2;31;38;31") {
+	if !strings.Contains(line, "48;2;35;31;39") {
 		t.Errorf("the selected row is not filled: %q", line)
 	}
 }

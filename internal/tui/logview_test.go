@@ -54,7 +54,7 @@ func TestLogViewOpensAndCloses(t *testing.T) {
 	if len(lines) != 36 {
 		t.Fatalf("drew %d lines", len(lines))
 	}
-	if !strings.HasPrefix(lines[0], " ∩ nearhost › myapp › log ") || !strings.HasSuffix(lines[0], "● running · https://myapp.test ") {
+	if !strings.HasPrefix(lines[0], " >. nearhost › myapp › log ") || !strings.HasSuffix(lines[0], "● running · https://myapp.test ") {
 		t.Errorf("header %q", lines[0])
 	}
 	wantScreen(t, m, " all   requests   events   errors 1 ", "4 lines · following", "12:04:02  GET       /api/projects?page=2",
@@ -65,7 +65,7 @@ func TestLogViewOpensAndCloses(t *testing.T) {
 	}
 	m.sel = homeKey
 	press(m, "l")
-	wantScreen(t, m, " ∩ nearhost › log ", "myapp     GET /api/projects?page=2")
+	wantScreen(t, m, " >. nearhost › log ", "myapp     GET /api/projects?page=2")
 }
 
 // tab shows one kind of entry at a time.
