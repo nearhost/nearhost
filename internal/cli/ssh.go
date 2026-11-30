@@ -88,15 +88,6 @@ func sshStep(host string) report.Step {
 	return report.Step{Text: "Fix access by running ssh once in a terminal:", Command: "ssh " + host}
 }
 
-// sshFailure is the ssh.unreachable error of ssh refusing to reach host
-// with err, whose words, ssh's own, are quoted as they came. then is what
-// to do once access is fixed. Its text stays what it was before messages,
-// which the interface and the agent API show as it is: the message is what
-// it wraps, which the terminal renders.
-func sshFailure(host, then string, err error) error {
-	return sshFailureFor(host, knownHostsEntry("", "", 0, host), then, err)
-}
-
 // knownHostsEntry is the name known_hosts holds a host's key under, which
 // is what `ssh-keygen -R` takes: the key alias or host name, bare for port
 // 22 and [name]:port otherwise. name and port come from `ssh -G`; with no
@@ -125,8 +116,12 @@ func (c sshClient) knownHostsEntryOf(ctx context.Context, sshHost string) string
 	return knownHostsEntry(transport.ConfigValue(out, "hostkeyalias"), transport.ConfigValue(out, "hostname"), port, sshHost)
 }
 
-// sshFailureFor is sshFailure, naming entry as the known_hosts entry to
-// remove when the host's key has changed.
+// sshFailureFor is the ssh.unreachable error of ssh refusing to reach host
+// with err, whose words, ssh's own, are quoted as they came. then is what
+// to do once access is fixed. Its text stays what it was before messages,
+// which the interface and the agent API show as it is: the message is what
+// it wraps, which the terminal renders.
+// entry is the known_hosts entry to remove when the host's key has changed.
 func sshFailureFor(host, entry, then string, err error) error {
 	text := err.Error()
 	var refused *transport.CheckError
@@ -338,7 +333,7 @@ func (c sshClient) openServer(ctx context.Context, srv config.Server, then strin
 	if err := connectOnce(ctx, sess); err != nil {
 		var refused *transport.CheckError
 		if errors.As(err, &refused) {
-			entry := ""
+			var entry string
 			if setup.SSHFailureCode(refused.Stderr) == report.SSHHostKeyChanged {
 				entry = c.knownHostsEntryOf(ctx, srv.SSHHost)
 			} else {

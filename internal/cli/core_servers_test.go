@@ -3,8 +3,10 @@ package cli
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,7 +202,7 @@ func TestCheckServerThatNeverAnswersIsUnreachable(t *testing.T) {
 }
 
 func TestChangedHostKeyFixIsToRemoveTheOldEntry(t *testing.T) {
-	err := sshFailure("box", "check again", errors.New("REMOTE HOST IDENTIFICATION HAS CHANGED"))
+	err := sshFailureFor("box", "box", "check again", errors.New("REMOTE HOST IDENTIFICATION HAS CHANGED"))
 	m := messageIn(t, err)
 	if m.Code != report.SSHHostKeyChanged {
 		t.Fatalf("code %q", m.Code)
@@ -219,10 +221,10 @@ func TestKnownHostsEntryIsNamedAsSSHStoresIt(t *testing.T) {
 		}
 		return m.Fix[0].Command
 	}
-	if got := entry(sshFailure("dev@build.lan:2222", "check again", changed)); got != "ssh-keygen -R [build.lan]:2222" {
+	if got := entry(sshFailureFor("ssh://dev@build.lan:2222", knownHostsEntry("", "", 0, "ssh://dev@build.lan:2222"), "check again", changed)); got != "ssh-keygen -R [build.lan]:2222" {
 		t.Errorf("with user and port: %q", got)
 	}
-	if got := entry(sshFailure("box", "check again", changed)); got != "ssh-keygen -R box" {
+	if got := entry(sshFailureFor("box", knownHostsEntry("", "", 0, "box"), "check again", changed)); got != "ssh-keygen -R box" {
 		t.Errorf("plain: %q", got)
 	}
 	c := sshClient{path: testutil.FakeSSH(t), env: []string{"FAKE_SSH_G_CONFIG=hostname build.lan\nport 22"}}
@@ -232,5 +234,19 @@ func TestKnownHostsEntryIsNamedAsSSHStoresIt(t *testing.T) {
 	c.env = []string{"FAKE_SSH_G_CONFIG=hostname build.lan\nport 2200\nhostkeyalias vault"}
 	if got := c.knownHostsEntryOf(context.Background(), "build-box"); got != "[vault]:2200" {
 		t.Errorf("key alias: %q", got)
+	}
+}
+
+func TestCheckServerGivesAURIHostToSSHUnchanged(t *testing.T) {
+	o, _ := serversCore(t, "")
+	o.ssh = sshOnlySFTP(t, o.ssh)
+	log := filepath.Join(t.TempDir(), "uri.log")
+	o.ssh.env = append(o.ssh.env, "FAKE_SSH_LOG="+log)
+	if err := o.CheckServer(context.Background(), "ssh://dev@build.lan:2222"); err != nil {
+		t.Fatalf("CheckServer = %v", err)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil || !strings.Contains(string(b), "ssh://dev@build.lan:2222") {
+		t.Errorf("ssh was not given the URI as it was: %q, %v", b, err)
 	}
 }

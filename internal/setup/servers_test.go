@@ -102,25 +102,43 @@ func TestSplitAndJoinSSHHost(t *testing.T) {
 		in         string
 		user, host string
 		port       int
+		join       string // what JoinSSHHost gives back, when not in
 	}{
-		{"dev@build.lan:2222", "dev", "build.lan", 2222},
-		{"build.lan", "", "build.lan", 0},
-		{"[::1]:22", "", "::1", 22},
-		{"me@[fe80::1]", "me", "fe80::1", 0},
-		{"::1", "", "::1", 0},
-		{"mini", "", "mini", 0},
+		{"dev@build.lan", "dev", "build.lan", 0, ""},
+		{"build-box", "", "build-box", 0, ""},
+		{"ssh://dev@build.lan:2222", "dev", "build.lan", 2222, ""},
+		{"ssh://[::1]:2200", "", "::1", 2200, ""},
+		{"ssh://build.lan", "", "build.lan", 0, "build.lan"},
+		{"ssh://[fe80::1]", "", "fe80::1", 0, "fe80::1"},
+		{"dev@build.lan:2222", "dev", "build.lan:2222", 0, ""},
 	} {
 		user, host, port := SplitSSHHost(tc.in)
 		if user != tc.user || host != tc.host || port != tc.port {
 			t.Errorf("SplitSSHHost(%q) = %q %q %d", tc.in, user, host, port)
 		}
 		want := tc.in
-		if tc.in == "::1" {
-			want = "[::1]"
+		if tc.join != "" {
+			want = tc.join
 		}
 		if got := JoinSSHHost(user, host, port); got != want {
 			t.Errorf("JoinSSHHost(%q, %q, %d) = %q, want %q", user, host, port, got, want)
 		}
+	}
+	for _, tc := range []struct {
+		user, host string
+		port       int
+		want       string
+	}{
+		{"dev", "build.lan", 22, "dev@build.lan"},
+		{"dev", "build.lan", 2222, "ssh://dev@build.lan:2222"},
+		{"", "::1", 2200, "ssh://[::1]:2200"},
+	} {
+		if got := JoinSSHHost(tc.user, tc.host, tc.port); got != tc.want {
+			t.Errorf("JoinSSHHost(%q, %q, %d) = %q, want %q", tc.user, tc.host, tc.port, got, tc.want)
+		}
+	}
+	if err := HostProblem("ssh://dev@build.lan:2222"); err != nil {
+		t.Errorf("HostProblem refused the URI form: %v", err)
 	}
 }
 

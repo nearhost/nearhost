@@ -304,7 +304,7 @@ func TestUninstallUnreadableIsAWarning(t *testing.T) {
 }
 
 func TestSSHHintIsAStep(t *testing.T) {
-	err := sshFailure("box", "add the project again", errors.New("Permission denied"))
+	err := sshFailureFor("box", "box", "add the project again", errors.New("Permission denied"))
 	m := messageIn(t, err)
 	if m.Code != report.SSHAuthFailed || m.Title != "ssh box failed." {
 		t.Errorf("code %q, title %q", m.Code, m.Title)

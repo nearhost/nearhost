@@ -122,44 +122,47 @@ func RemoveServer(cfg *config.Config, name string) error {
 	return nil
 }
 
-// SplitSSHHost splits an SSH host written as [user@]host[:port], with an
-// IPv6 host in brackets, into its parts. A part that is absent is "" or 0.
+// SplitSSHHost splits an SSH host, as ssh takes its destination, into its
+// parts: host, user@host, or the URI ssh://[user@]host[:port] with an IPv6
+// host in brackets. A part that is absent is "" or 0. A port is only ever
+// read from the URI form: user@host:port is a plain host string to ssh.
 func SplitSSHHost(sshHost string) (user, host string, port int) {
-	host = sshHost
-	if u, rest, ok := strings.Cut(host, "@"); ok {
-		user, host = u, rest
+	rest, uri := strings.CutPrefix(sshHost, "ssh://")
+	if u, h, ok := strings.Cut(rest, "@"); ok {
+		user, rest = u, h
 	}
-	if strings.HasPrefix(host, "[") {
-		if end := strings.Index(host, "]"); end > 0 {
-			inner, rest := host[1:end], host[end+1:]
-			if rest == "" {
+	if !uri {
+		return user, rest, 0
+	}
+	rest = strings.TrimSuffix(rest, "/")
+	if strings.HasPrefix(rest, "[") {
+		if end := strings.Index(rest, "]"); end > 0 {
+			inner, after := rest[1:end], rest[end+1:]
+			if after == "" {
 				return user, inner, 0
 			}
-			if p, err := strconv.Atoi(strings.TrimPrefix(rest, ":")); err == nil && strings.HasPrefix(rest, ":") {
+			if p, err := strconv.Atoi(strings.TrimPrefix(after, ":")); err == nil && strings.HasPrefix(after, ":") {
 				return user, inner, p
 			}
 		}
-		return user, host, 0
+		return user, rest, 0
 	}
-	// A bare name has at most one colon; more is an IPv6 address.
-	if h, p, ok := strings.Cut(host, ":"); ok && !strings.Contains(p, ":") {
+	if h, p, ok := strings.Cut(rest, ":"); ok && !strings.Contains(p, ":") {
 		if n, err := strconv.Atoi(p); err == nil {
 			return user, h, n
 		}
 	}
-	return user, host, 0
+	return user, rest, 0
 }
 
-// JoinSSHHost is the inverse of SplitSSHHost.
+// JoinSSHHost is the inverse of SplitSSHHost: host or user@host for port 0
+// or 22, else the URI ssh://[user@]host:port, which is how ssh takes a port.
 func JoinSSHHost(user, host string, port int) string {
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	if port != 0 {
-		host = net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
-	}
 	if user != "" {
-		host = user + "@" + host
+		user += "@"
 	}
-	return host
+	if port == 0 || port == 22 {
+		return user + host
+	}
+	return "ssh://" + user + net.JoinHostPort(host, strconv.Itoa(port))
 }
