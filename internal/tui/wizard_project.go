@@ -13,6 +13,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
+	"github.com/nearhost/nearhost/internal/setup"
 )
 
 // The steps of the add-project form.
@@ -572,17 +573,16 @@ func (f *projectForm) key(k tea.KeyPressMsg) tea.Cmd {
 			seq, b, p := f.seq, f.b, f.project()
 			if f.edit != nil {
 				was := f.edit.Name
-				p.Enabled = f.edit.Enabled
 				return f.w.do(func(context.Context) tea.Msg {
 					return projectSavedMsg{seq, p.Name, b.EditConfig(func(cfg *config.Config) error {
-						before := slices.Clone(cfg.Projects)
-						for i := range cfg.Projects {
-							if cfg.Projects[i].Name == was {
-								cfg.Projects[i] = p
-								return hostClash(cfg, p, before...)
-							}
+						// The project stays enabled or disabled as it is
+						// now, whatever was done to it while the form was
+						// open.
+						q := p
+						if old, err := setup.EditedProject(cfg, was); err == nil {
+							q.Enabled = old.Enabled
 						}
-						return errNoLongerConfigured(was)
+						return setup.SaveProject(cfg, q, was)
 					})}
 				})
 			}
@@ -778,17 +778,6 @@ func (f *projectForm) needsApproval() []nearhostrc.Item {
 		}
 	}
 	return items
-}
-
-// hostClash refuses p, as it is in cfg, when it is enabled and serves a host
-// another enabled project serves, other than a pair before, the projects
-// before the change, already had. A disabled project serves nothing, as
-// `nearhost add` has it.
-func hostClash(cfg *config.Config, p config.Project, before ...config.Project) error {
-	if hc, clash := cfg.HostConflictSince(before, p); clash && p.Enabled {
-		return hc
-	}
-	return nil
 }
 
 // fromRc reports whether the project's .nearhostrc lists port.

@@ -620,9 +620,10 @@ func Answers(path string) bool {
 }
 
 // Accept answers a proposal: the user saved it as the project called name.
-// An answer to a proposal that has already ended is dropped.
-func (s *Server) Accept(id, name string) {
-	s.end(id, StateAccepted, "", name)
+// An answer to a proposal that has already ended, or was never made, is
+// dropped, and Accept reports false; true when it answered the proposal.
+func (s *Server) Accept(id, name string) bool {
+	return s.end(id, StateAccepted, "", name)
 }
 
 // Decline answers a proposal: the user dismissed it, for reason when there
@@ -712,12 +713,21 @@ func (s *Server) supersedeStale(p *proposal) {
 	s.mu.Unlock()
 }
 
-func (s *Server) end(id string, state State, reason, name string) {
+// end answers the proposal id, as state, and reports whether it did: not
+// for one that has ended, a reload, or one never made.
+func (s *Server) end(id string, state State, reason, name string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p := s.proposals[id]; p != nil && !p.reload {
-		s.endLocked(p, state, reason, name)
+	p := s.proposals[id]
+	if p == nil || p.reload {
+		return false
 	}
+	s.expireLocked(p)
+	if p.state != StatePending {
+		return false
+	}
+	s.endLocked(p, state, reason, name)
+	return true
 }
 
 // endLocked answers p, unless it has already ended.

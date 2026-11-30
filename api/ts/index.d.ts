@@ -247,7 +247,10 @@ export interface paths {
          *     missing items in `data.approvals`, and nothing is saved. Other refusals:
          *     409 `setup.name-taken` and `setup.host-clash`, 422 `setup.invalid`.
          *     With `proposal`, the agent's proposal with that id is accepted under
-         *     the saved name in the same save.
+         *     the saved name in the same save; one no longer waiting leaves the
+         *     save standing, with a `setup.proposal-ended` warning in `warnings`.
+         *     An enabled project must not forward a loopback port another enabled
+         *     project forwards: 409 `setup.port-clash`.
          */
         post: operations["addProject"];
         delete?: never;
@@ -1802,6 +1805,12 @@ export interface components {
             alias: string;
             enabled: boolean;
             routes: components["schemas"]["SetupRoute"][] | null;
+            /**
+             * @description On the answer to a save only: what went wrong besides, though the
+             *     project was saved, such as `setup.proposal-ended` when the agent's
+             *     proposal it was to accept was no longer waiting.
+             */
+            warnings?: components["schemas"]["Message"][];
         };
         /** @description What answering the registry question did. */
         RegistryResult: {
@@ -1954,7 +1963,8 @@ export interface components {
         /**
          * @description The change cannot be made as asked, with a code that says why, such as
          *     `setup.name-taken`, `setup.host-clash`, `setup.needs-approval` (whose
-         *     `data.approvals` are the `ApprovalItem`s not approved), `setup.local-server`,
+         *     `data.approvals` are the `ApprovalItem`s not approved), `setup.port-clash`,
+         *     `setup.local-server`,
          *     `setup.key-exists`, `setup.fingerprint-moved`,
          *     `setup.needs-direct`, `ssh.host-key-unknown` or
          *     `ssh.host-key-changed`.

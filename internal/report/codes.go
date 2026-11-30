@@ -242,11 +242,13 @@ const (
 	SetupLocalServer           Code = "setup.local-server"
 	SetupNameTaken             Code = "setup.name-taken"
 	SetupHostClash             Code = "setup.host-clash"
+	SetupPortClash             Code = "setup.port-clash"
 	SetupNeedsApproval         Code = "setup.needs-approval"
 	SetupInvalid               Code = "setup.invalid"
 	SetupFolderOutsideHome     Code = "setup.folder-outside-home"
 	SetupFolderUnreadable      Code = "setup.folder-unreadable"
 	SetupRateLimited           Code = "setup.rate-limited"
+	SetupProposalEnded         Code = "setup.proposal-ended"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -519,11 +521,13 @@ var catalogRows = []catalogRow{
 	{SetupLocalServer, Error, 409, "The machine Nearhost runs on, local, cannot be removed as a server."},
 	{SetupNameTaken, Error, 409, "A server or project was to be saved with a name another already has."},
 	{SetupHostClash, Error, 409, "A project was to be saved serving a host another enabled project serves."},
+	{SetupPortClash, Error, 409, "A project was to be saved forwarding a loopback port another enabled project forwards."},
 	{SetupNeedsApproval, Error, 409, "A project's .nearhostrc asks for something the user has not approved, so the project was not saved."},
 	{SetupInvalid, Error, 422, "A server or project to save has a value the config does not take."},
 	{SetupFolderOutsideHome, Error, 403, "A folder outside the home folder was asked for on the machine Nearhost runs on."},
 	{SetupFolderUnreadable, Error, 422, "A folder to list or to work out a project from cannot be read, for instance because its permissions do not let Nearhost in."},
 	{SetupRateLimited, Error, 429, "A device made too many requests to Nearhost's API in a short time, so it must wait."},
+	{SetupProposalEnded, Warning, 0, "A project was saved for an agent's proposal that was no longer waiting, so the agent was not told."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is another release than this copy."},

@@ -16,9 +16,6 @@ import (
 	"github.com/pkg/sftp"
 )
 
-// The setup routes the core cannot do yet answer control.ErrUnimplemented,
-// so their routes answer 501. Later work replaces these one by one.
-
 // lookupTimeout bounds the DNS lookups of one draft's approvals, within the
 // request's own context.
 const lookupTimeout = 5 * time.Second
@@ -267,17 +264,3 @@ func (o *coreOps) EnablePresets(ctx context.Context, names []string) ([]string, 
 	}
 	return notes, nil
 }
-
-func (o *coreOps) ProjectSetup(string) (control.ProjectSetup, error) {
-	return control.ProjectSetup{}, control.ErrUnimplemented
-}
-
-func (o *coreOps) AddProject(context.Context, control.ProjectBody) (control.ProjectSetup, error) {
-	return control.ProjectSetup{}, control.ErrUnimplemented
-}
-
-func (o *coreOps) EditProject(context.Context, string, control.ProjectBody) (control.ProjectSetup, error) {
-	return control.ProjectSetup{}, control.ErrUnimplemented
-}
-
-func (o *coreOps) RemoveProject(string) error { return control.ErrUnimplemented }
