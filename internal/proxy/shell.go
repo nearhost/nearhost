@@ -68,8 +68,8 @@ func (h *Home) renderShell() error {
 		"display":          "standalone",
 		"start_url":        "/",
 		"scope":            "/",
-		"background_color": "#0F1210",
-		"theme_color":      "#0F1210",
+		"background_color": "#111013",
+		"theme_color":      "#111013",
 		"icons": []icon{
 			{"/icon-192.png", "192x192", "image/png"},
 			{"/icon-512.png", "512x512", "image/png"},
@@ -140,34 +140,41 @@ func markPNG(size int) []byte {
 }
 
 var (
-	markGround = color.NRGBA{0x0F, 0x12, 0x10, 0xFF}
-	markArch   = color.NRGBA{0xD6, 0xF2, 0x6B, 0xFF}
-	markDot    = color.NRGBA{0xEC, 0xEF, 0xE8, 0xFF}
+	markGround  = color.NRGBA{0x19, 0x17, 0x1C, 0xFF}
+	markChevron = color.NRGBA{0xFF, 0x70, 0xC8, 0xFF}
+	markDot     = color.NRGBA{0xF4, 0xEE, 0xF2, 0xFF}
 )
 
 // supersample is how many samples per side make one pixel.
 const supersample = 4
 
-// drawMark draws the mark on the 64-unit grid, scaled to size: the ground
-// over the whole square, the arch M18 52V34a14 14 0 0 1 28 0v18 stroked 10
-// wide with round caps, and the dot at (32,46), radius 5.5. Each pixel
-// averages 4x4 samples.
+// markTransform is the scale and offset taking mark units to pixels.
+func markTransform(size int) (k, ox, oy float64) {
+	k = float64(size) * 0.56 / 44.5
+	return k, float64(size)/2 - 31.25*k, float64(size)/2 - 32*k
+}
+
+// drawMark draws the mark on the 64-unit grid, scaled so its 44.5-unit width
+// is 56% of size and centred on the mark point (31.25, 32), as the website's
+// brand squares are: the ground over the whole square, the prompt chevron M13 17l15 15-15 15 stroked 8
+// wide with round caps and joins, and the dot at (46,44), radius 7.5. Each
+// pixel averages 4x4 samples.
 func drawMark(size int) []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	scale := 64 / float64(size)
+	k, ox, oy := markTransform(size)
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			var r, g, b float64
 			for sy := 0; sy < supersample; sy++ {
 				for sx := 0; sx < supersample; sx++ {
-					px := (float64(x) + (float64(sx)+0.5)/supersample) * scale
-					py := (float64(y) + (float64(sy)+0.5)/supersample) * scale
+					px := ((float64(x) + (float64(sx)+0.5)/supersample) - ox) / k
+					py := ((float64(y) + (float64(sy)+0.5)/supersample) - oy) / k
 					c := markGround
 					switch {
-					case math.Hypot(px-32, py-46) <= 5.5:
+					case math.Hypot(px-46, py-44) <= 7.5:
 						c = markDot
-					case archDistance(px, py) <= 5:
-						c = markArch
+					case chevronDistance(px, py) <= 4:
+						c = markChevron
 					}
 					r += float64(c.R)
 					g += float64(c.G)
@@ -185,19 +192,16 @@ func drawMark(size int) []byte {
 	return buf.Bytes()
 }
 
-// archDistance is the distance from (x, y) to the arch's centre line: two
-// stems from y=34 to y=52 at x=18 and x=46, joined by the half circle of
-// radius 14 about (32,34).
-func archDistance(x, y float64) float64 {
-	d := math.Min(stemDistance(x, y, 18), stemDistance(x, y, 46))
-	if y <= 34 {
-		d = math.Min(d, math.Abs(math.Hypot(x-32, y-34)-14))
-	}
-	return d
+// chevronDistance is the distance from (x, y) to the chevron's centre line:
+// two segments, (13,17) to (28,32) and (28,32) to (13,47). Within half the
+// stroke width of it is inside the round-capped, round-joined stroke.
+func chevronDistance(x, y float64) float64 {
+	return math.Min(segmentDistance(x, y, 13, 17, 28, 32), segmentDistance(x, y, 28, 32, 13, 47))
 }
 
-// stemDistance is the distance from (x, y) to the vertical segment at sx
-// from y=34 to y=52.
-func stemDistance(x, y, sx float64) float64 {
-	return math.Hypot(x-sx, y-math.Max(34, math.Min(52, y)))
+// segmentDistance is the distance from (x, y) to the segment (ax,ay)-(bx,by).
+func segmentDistance(x, y, ax, ay, bx, by float64) float64 {
+	dx, dy := bx-ax, by-ay
+	t := math.Max(0, math.Min(1, ((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy)))
+	return math.Hypot(x-(ax+t*dx), y-(ay+t*dy))
 }
