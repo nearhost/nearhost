@@ -209,3 +209,28 @@ func TestChangedHostKeyFixIsToRemoveTheOldEntry(t *testing.T) {
 		t.Errorf("fix = %+v", m.Fix)
 	}
 }
+
+func TestKnownHostsEntryIsNamedAsSSHStoresIt(t *testing.T) {
+	changed := errors.New("REMOTE HOST IDENTIFICATION HAS CHANGED")
+	entry := func(err error) string {
+		m := messageIn(t, err)
+		if len(m.Fix) == 0 {
+			return ""
+		}
+		return m.Fix[0].Command
+	}
+	if got := entry(sshFailure("dev@build.lan:2222", "check again", changed)); got != "ssh-keygen -R [build.lan]:2222" {
+		t.Errorf("with user and port: %q", got)
+	}
+	if got := entry(sshFailure("box", "check again", changed)); got != "ssh-keygen -R box" {
+		t.Errorf("plain: %q", got)
+	}
+	c := sshClient{path: testutil.FakeSSH(t), env: []string{"FAKE_SSH_G_CONFIG=hostname build.lan\nport 22"}}
+	if got := c.knownHostsEntryOf(context.Background(), "build-box"); got != "build.lan" {
+		t.Errorf("alias: %q", got)
+	}
+	c.env = []string{"FAKE_SSH_G_CONFIG=hostname build.lan\nport 2200\nhostkeyalias vault"}
+	if got := c.knownHostsEntryOf(context.Background(), "build-box"); got != "[vault]:2200" {
+		t.Errorf("key alias: %q", got)
+	}
+}
