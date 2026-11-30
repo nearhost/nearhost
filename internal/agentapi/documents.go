@@ -90,6 +90,9 @@ type docRecord struct {
 	state   State
 	reason  string
 	url     string
+	// netURL is url at the page's network address, "" when the core is
+	// not networked.
+	netURL string
 	// token is the Always allow token, until the agent has read it.
 	token string
 	// granted is the valid token a prompted request came with, kept while
@@ -168,6 +171,7 @@ func (s *Server) AnswerDocument(ctx context.Context, id string, a Answer) error 
 	s.mu.Unlock()
 
 	url, err := s.opts.Shower.Show(ctx, r.Origin, r.Root, r.Doc, r.Requester)
+	netURL := networkURL(url, s.pageURL().network)
 	if err != nil {
 		s.mu.Lock()
 		r.opening = false
@@ -184,7 +188,7 @@ func (s *Server) AnswerDocument(ctx context.Context, id string, a Answer) error 
 
 	s.mu.Lock()
 	r.opening = false
-	s.openDocLocked(r, url, token)
+	s.openDocLocked(r, url, netURL, token)
 	s.mu.Unlock()
 	if allowErr != nil {
 		return fmt.Errorf("%s is open, but %w", r.Doc, allowNotSaved(allowErr))
@@ -229,14 +233,14 @@ func (s *Server) holdDocsLocked(origin string) {
 	}
 }
 
-// openDocLocked records a pending request as open at url. An open record
-// counts as ended when it opened, for sweeping.
-func (s *Server) openDocLocked(r *docRecord, url, token string) {
+// openDocLocked records a pending request as open at url, and at netURL on
+// the network. An open record counts as ended when it opened, for sweeping.
+func (s *Server) openDocLocked(r *docRecord, url, netURL, token string) {
 	if r.state != StatePending {
 		return
 	}
 	s.docOpens++
-	r.state, r.url, r.token, r.ended, r.opened = StateOpen, url, token, s.opts.Now(), s.docOpens
+	r.state, r.url, r.netURL, r.token, r.ended, r.opened = StateOpen, url, netURL, token, s.opts.Now(), s.docOpens
 	r.granted = ""
 	close(r.done)
 	s.endedLocked(&r.shown, r.ID)

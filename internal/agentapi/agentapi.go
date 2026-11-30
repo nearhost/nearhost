@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -225,6 +226,11 @@ type Options struct {
 	// PageURL is the address of Nearhost's page, such as
 	// https://nearhost.localhost:6327, or "" while it is not served.
 	PageURL func() string
+	// NetworkPageURL is the address of Nearhost's page on the network, such
+	// as https://nearhost.lab.example.dev, while the core is networked and
+	// serves it there, and otherwise "" or nil. Links to the page are given
+	// at it as well, for a paired device, which can't open PageURL's.
+	NetworkPageURL func() string
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 }
@@ -388,22 +394,50 @@ func (s *Server) noReviewer() *report.Message {
 	return report.Errorf(report.AgentNoReviewer, "Nearhost on %s has no page or window to ask you in; open nearhost there, then ask again.", s.laptop())
 }
 
-// pageURL is the address of Nearhost's page, or "" when it has none. It is
-// asked without s.mu held.
-func (s *Server) pageURL() string {
-	if s.opts.PageURL == nil {
-		return ""
+// pages are the addresses of Nearhost's page: local, on this machine, and
+// network, on the network for paired devices. Either is "" when the page
+// isn't served there.
+type pages struct{ local, network string }
+
+// pageURL is where Nearhost's page is, locally and on the network. It is
+// asked without s.mu held. With no local page there is no network link
+// either.
+func (s *Server) pageURL() pages {
+	var p pages
+	if s.opts.PageURL != nil {
+		p.local = s.opts.PageURL()
 	}
-	return s.opts.PageURL()
+	if s.opts.NetworkPageURL != nil && p.local != "" {
+		p.network = s.opts.NetworkPageURL()
+	}
+	return p
 }
 
 // withLink adds to out, the 202 for a request, the link to answer it on
-// Nearhost's page at page, as path under it, when there is a page.
-func withLink(out map[string]any, page, path string) map[string]any {
-	if page != "" {
-		out["approve_url"] = page + path
+// Nearhost's page at page, as path under it, when there is a page: at
+// approve_url, and on a networked core at network_approve_url too.
+func withLink(out map[string]any, page pages, path string) map[string]any {
+	if page.local != "" {
+		out["approve_url"] = page.local + path
+	}
+	if page.network != "" {
+		out["network_approve_url"] = page.network + path
 	}
 	return out
+}
+
+// networkURL is the document address u, on the page, at the page's network
+// address network instead: the same path and query on another origin. It
+// is "" when either is.
+func networkURL(u, network string) string {
+	if u == "" || network == "" {
+		return ""
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	return network + parsed.RequestURI()
 }
 
 // Listen serves the API for origin on a Unix socket at path, creating its

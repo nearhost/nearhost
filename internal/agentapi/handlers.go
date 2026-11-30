@@ -361,7 +361,7 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request) {
 	reviewer.Review(p.Proposal)
 	s.mu.Unlock()
 	out := withLink(map[string]any{"id": p.ID, "expires_at": p.Expires.UTC().Format(time.RFC3339)}, page, "/approve/"+p.ID)
-	if page != "" {
+	if page.local != "" {
 		out["advice"] = "Run nearhost on " + s.laptop() + " to review it."
 	}
 	reply(w, http.StatusAccepted, out)

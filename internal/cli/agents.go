@@ -175,6 +175,9 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 	}
 	sock := agentSocket(home, id)
 	opts := agentapi.Options{Laptop: laptop, Source: src, PageURL: pageURL}
+	if as, ok := src.(*agentSource); ok {
+		opts.NetworkPageURL = as.networkPageURL
+	}
 	var store *grants.Store
 	var docs *shower
 	var note, grantsOff string
@@ -314,6 +317,21 @@ func (s *agentSource) pageURL() string {
 		return ""
 	}
 	return u
+}
+
+// networkPageURL is the address of the attached engine's page on the
+// network, which the agent API links each request to as well, or "" when
+// the core is not networked or has no engine yet. It is given as projects'
+// network addresses are: whenever the core is networked and serves its page.
+func (s *agentSource) networkPageURL() string {
+	eng := s.eng.Load()
+	if eng == nil {
+		return ""
+	}
+	if ns := eng.NetworkState(); ns.On {
+		return ns.URL
+	}
+	return ""
 }
 
 // serverGone is the engine's AgentDone: server's session has gone for good,
