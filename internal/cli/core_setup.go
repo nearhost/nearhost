@@ -122,6 +122,18 @@ func folderOf(ctx context.Context, srv config.Server, files serverFiles, p strin
 	return dir, setup.RemoteParent(home, dir), ctx.Err()
 }
 
+// projectFolder is the folder path means on srv for a project whose saved
+// folder there is saved ("" for a new project): saved itself when path is
+// it, though it be outside home on this machine, since an edit keeps it;
+// otherwise as folderOf has it, so a new folder outside home is refused.
+func projectFolder(ctx context.Context, srv config.Server, files serverFiles, path, saved string) (string, error) {
+	if srv.Name == config.LocalServer && saved != "" && path == saved {
+		return setup.SavedLocalFolder(saved)
+	}
+	dir, _, err := folderOf(ctx, srv, files, path)
+	return dir, err
+}
+
 // Folders lists the folders in path on the server: directories only,
 // hidden ones left out, sorted, at most setup.FolderLimit.
 func (o *coreOps) Folders(ctx context.Context, server, path string) (control.Folders, error) {
@@ -157,16 +169,20 @@ func (o *coreOps) Detect(ctx context.Context, in control.DetectBody) (control.Dr
 		return control.Draft{}, err
 	}
 	var old config.Project
+	saved := ""
 	if in.Project != "" {
 		p, ok := cfg.Project(in.Project)
 		if !ok {
 			return control.Draft{}, report.Errorf(report.ControlNotFound, "there is no project called %q", in.Project)
 		}
 		old = *p
+		if in.Server == old.Server {
+			saved = old.Path
+		}
 	}
 	var d projectDraft
 	err = o.withFiles(ctx, cfg, in.Server, func(srv config.Server, files serverFiles) error {
-		dir, _, err := folderOf(ctx, srv, files, in.Path)
+		dir, err := projectFolder(ctx, srv, files, in.Path, saved)
 		if err != nil {
 			return err
 		}

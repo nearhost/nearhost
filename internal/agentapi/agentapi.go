@@ -718,27 +718,23 @@ func (s *Server) supersedeStale(p *proposal) {
 func (s *Server) end(id string, state State, reason, name string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.proposals[id]
-	if p == nil || p.reload {
-		return false
+	if p := s.proposals[id]; p != nil && !p.reload {
+		return s.endLocked(p, state, reason, name)
 	}
-	s.expireLocked(p)
-	if p.state != StatePending {
-		return false
-	}
-	s.endLocked(p, state, reason, name)
-	return true
+	return false
 }
 
-// endLocked answers p, unless it has already ended.
-func (s *Server) endLocked(p *proposal, state State, reason, name string) {
+// endLocked answers p, unless it has already ended, and reports whether it
+// did.
+func (s *Server) endLocked(p *proposal, state State, reason, name string) bool {
 	s.expireLocked(p)
 	if p.state != StatePending {
-		return
+		return false
 	}
 	p.state, p.reason, p.project, p.ended = state, reason, name, s.opts.Now()
 	close(p.done)
 	s.endedLocked(&p.shown, p.ID)
+	return true
 }
 
 // expireLocked ends a pending proposal whose time has passed.

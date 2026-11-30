@@ -34,6 +34,21 @@ func VisibleFolders(names []string) (folders []string, truncated bool) {
 	return folders, false
 }
 
+// SavedLocalFolder is dir, the saved folder of a project on the core's
+// machine, which an edit of the project keeps: unlike LocalFolder it may be
+// outside home, as `nearhost add` lets a project be. It must still be a
+// folder.
+func SavedLocalFolder(dir string) (string, error) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", FolderProblem(dir, err)
+	}
+	if !info.IsDir() {
+		return "", report.Errorf(report.ControlNotFound, "%s is not a folder", dir)
+	}
+	return dir, nil
+}
+
 // LocalFolder works out the folder p means on the core's machine, whose home
 // folder is home, and the folder above it, which is "" at home. "" and "~"
 // are home, "~/x" and a relative path are under it. A folder outside home,

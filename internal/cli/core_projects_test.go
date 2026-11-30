@@ -153,10 +153,74 @@ func TestCoreEditProjectRenamesAndKeepsWhatItHad(t *testing.T) {
 		t.Error("the engine did not reload after the edit")
 	}
 
-	// enabled is required in the body, so an edit sets it.
+	// An edit keeps Enabled as it is: starting and stopping change it, and
+	// the body's word would undo one made while the form was open.
 	body.Enabled = false
+	if got, err := o.EditProject(context.Background(), "shop", body); err != nil || !got.Enabled {
+		t.Errorf("an edit saying disabled: %+v, %v", got, err)
+	}
+	if err := o.edit(func(cfg *config.Config) error {
+		cfg.Projects[0].Enabled = false // stopped meanwhile
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body.Enabled = true
 	if got, err := o.EditProject(context.Background(), "shop", body); err != nil || got.Enabled {
-		t.Errorf("disabling: %+v, %v", got, err)
+		t.Errorf("an edit saying enabled: %+v, %v", got, err)
+	}
+	if p, _ := loadSaved(t, o.path).Project("shop"); p.Enabled {
+		t.Error("the edit started the project")
+	}
+
+	// It stays on its server.
+	body.Server = "mini"
+	if _, err := o.EditProject(context.Background(), "shop", body); codeIs(err) != report.SetupInvalid || !strings.Contains(err.Error(), "another server") {
+		t.Errorf("moving to mini: %v", err)
+	}
+}
+
+// A project on this machine saved outside home, as `nearhost add` allows,
+// can be detected for an edit and edited in place; pointing it at another
+// folder outside home is still refused, as adding one is.
+func TestCoreEditKeepsASavedFolderOutsideHome(t *testing.T) {
+	o, _ := projectsCore(t, "")
+	outside := t.TempDir() // not under the core's home
+	if err := os.WriteFile(filepath.Join(outside, ".nearhostrc"), []byte("version: 1\nroutes:\n  - port: 3000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.edit(func(cfg *config.Config) error {
+		cfg.Projects = append(cfg.Projects, config.Project{Name: "app", Server: config.LocalServer, Path: outside, Alias: "app.test", Enabled: true,
+			Routes: []config.Route{{Port: 3000, Role: config.RoleWeb}}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := o.Detect(context.Background(), control.DetectBody{Server: config.LocalServer, Path: outside, Project: "app"})
+	if err != nil || d.Path != outside || !d.Nearhostrc.Found {
+		t.Fatalf("Detect for the edit: %+v, %v", d, err)
+	}
+	if _, err := o.Detect(context.Background(), control.DetectBody{Server: config.LocalServer, Path: outside}); codeIs(err) != report.SetupFolderOutsideHome {
+		t.Errorf("Detect for a new project there: %v", err)
+	}
+
+	body := appBody(outside)
+	body.Name, body.Alias = "renamed", "renamed.test"
+	got, err := o.EditProject(context.Background(), "app", body)
+	if err != nil || got.Name != "renamed" || got.Path != outside || got.Alias != "renamed.test" {
+		t.Fatalf("EditProject = %+v, %v", got, err)
+	}
+	if p, _ := loadSaved(t, o.path).Project("renamed"); p.Nearhostrc == nil {
+		t.Errorf("the snapshot was not read: %+v", p)
+	}
+
+	elsewhere := t.TempDir()
+	body.Path = elsewhere
+	if _, err := o.EditProject(context.Background(), "renamed", body); codeIs(err) != report.SetupFolderOutsideHome {
+		t.Errorf("moving it to another folder outside home: %v", err)
+	}
+	if _, err := o.AddProject(context.Background(), appBody(outside)); codeIs(err) != report.SetupFolderOutsideHome {
+		t.Errorf("adding a new project at the folder: %v", err)
 	}
 }
 

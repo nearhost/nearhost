@@ -27,10 +27,15 @@ func (o *coreOps) ProjectSetup(name string) (control.ProjectSetup, error) {
 	if !ok {
 		return control.ProjectSetup{}, report.Errorf(report.ControlNotFound, "there is no project called %q", name)
 	}
+	return projectSetupOf(*p), nil
+}
+
+// projectSetupOf is p as its edit form shows it.
+func projectSetupOf(p config.Project) control.ProjectSetup {
 	return control.ProjectSetup{
 		Name: p.Name, Server: p.Server, Path: p.Path, Alias: p.Alias, Enabled: p.Enabled,
 		Routes: setup.SetupRoutes(p.Routes),
-	}, nil
+	}
 }
 
 // AddProject saves a new project, and applies it.
@@ -58,18 +63,26 @@ var errNeedsApproval = errors.New("not approved")
 // folder's .nearhostrc says: the core reads the file again, and every item
 // that saving approves, over the project being edited, must be in
 // in.Approve, or nothing is saved. The snapshot saved is the one the core
-// read. With in.Proposal, the agent's proposal is accepted under the saved
-// name once the save stands; one no longer waiting is a warning, and the
-// save still stands.
+// read. A new project is enabled as in says; an edit keeps the project's
+// own Enabled (see setup.SaveProject), and its server, and keeps its saved
+// folder even outside home. With in.Proposal, the agent's proposal is
+// accepted under the saved name once the save stands; one no longer
+// waiting is a warning, and the save still stands.
 func (o *coreOps) saveProject(ctx context.Context, in control.ProjectBody, editing string) (control.ProjectSetup, error) {
 	cfg, err := config.Load(o.path)
 	if err != nil {
 		return control.ProjectSetup{}, err
 	}
+	saved := ""
 	if editing != "" {
-		if _, err := setup.EditedProject(cfg, editing); err != nil {
+		old, err := setup.EditedProject(cfg, editing)
+		if err != nil {
 			return control.ProjectSetup{}, err
 		}
+		if err := setup.ServerProblem(old, in.Server); err != nil {
+			return control.ProjectSetup{}, err
+		}
+		saved = old.Path
 	}
 	name, alias := strings.TrimSpace(in.Name), strings.TrimSpace(in.Alias)
 	p := config.Project{
@@ -78,7 +91,7 @@ func (o *coreOps) saveProject(ctx context.Context, in control.ProjectBody, editi
 		Routes: config.WithoutAliasHosts(setup.ConfigRoutes(in.Routes), alias),
 	}
 	err = o.withFiles(ctx, cfg, in.Server, func(srv config.Server, files serverFiles) error {
-		dir, _, err := folderOf(ctx, srv, files, in.Path)
+		dir, err := projectFolder(ctx, srv, files, in.Path, saved)
 		if err != nil {
 			return err
 		}
@@ -101,6 +114,7 @@ func (o *coreOps) saveProject(ctx context.Context, in control.ProjectBody, editi
 	}
 
 	var missing []nearhostrc.Item
+	var stored config.Project
 	err = o.saveConfig(func(cfg *config.Config) error {
 		// What needs approval is worked out against the project as it is
 		// now, under the lock, not as it was when the form opened.
@@ -114,7 +128,12 @@ func (o *coreOps) saveProject(ctx context.Context, in control.ProjectBody, editi
 		if missing = setup.Unapproved(nearhostrc.NeedsApproval(old, p), in.Approve); len(missing) > 0 {
 			return errNeedsApproval
 		}
-		return setup.SaveProject(cfg, p, editing)
+		if err := setup.SaveProject(cfg, p, editing); err != nil {
+			return err
+		}
+		q, _ := cfg.Project(p.Name)
+		stored = *q
+		return nil
 	})
 	if errors.Is(err, errNeedsApproval) {
 		lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
@@ -130,10 +149,9 @@ func (o *coreOps) saveProject(ctx context.Context, in control.ProjectBody, editi
 		return control.ProjectSetup{}, err
 	}
 
-	out, err := o.ProjectSetup(name)
-	if err != nil {
-		return control.ProjectSetup{}, err
-	}
+	// The answer is the project as this save left it: another save may
+	// have changed it since, and this one stood all the same.
+	out := projectSetupOf(stored)
 	if in.Proposal != "" && !o.acceptProposal(in.Proposal, name) {
 		out.Warnings = append(out.Warnings, report.Warnf(report.SetupProposalEnded,
 			"%s was saved, but the agent's proposal was no longer waiting, so the agent was not told.", name).

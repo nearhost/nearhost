@@ -575,14 +575,7 @@ func (f *projectForm) key(k tea.KeyPressMsg) tea.Cmd {
 				was := f.edit.Name
 				return f.w.do(func(context.Context) tea.Msg {
 					return projectSavedMsg{seq, p.Name, b.EditConfig(func(cfg *config.Config) error {
-						// The project stays enabled or disabled as it is
-						// now, whatever was done to it while the form was
-						// open.
-						q := p
-						if old, err := setup.EditedProject(cfg, was); err == nil {
-							q.Enabled = old.Enabled
-						}
-						return setup.SaveProject(cfg, q, was)
+						return setup.SaveProject(cfg, p, was)
 					})}
 				})
 			}

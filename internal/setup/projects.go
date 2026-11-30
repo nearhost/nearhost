@@ -96,12 +96,14 @@ func EditedProject(cfg *config.Config, name string) (config.Project, error) {
 // SaveProject saves p in cfg: a new project when editing is "", or in place
 // of the project called editing, which p may rename. Its name and alias must
 // be free, but for the project's own; an enabled project must not forward a
-// loopback port or serve a host another enabled project has. p is saved as
-// it is, Enabled included: an edit that keeps it sets it from the project
-// being edited. A project being edited that is no longer in cfg is
-// control.not-found, and is not added again. Each refusal is a problem with
-// its code, in the words of the add form: setup.name-taken, setup.invalid,
-// setup.port-clash or setup.host-clash.
+// loopback port or serve a host another enabled project has. A new project
+// is saved enabled or not as p says; an edit keeps the project's Enabled as
+// it is in cfg, since starting and stopping it are what change that, and a
+// form open meanwhile must not undo them. An edit keeps the project on its
+// server: it cannot move to another. A project being edited that is no
+// longer in cfg is control.not-found, and is not added again. Each refusal
+// is a problem with its code, in the words of the add form:
+// setup.name-taken, setup.invalid, setup.port-clash or setup.host-clash.
 func SaveProject(cfg *config.Config, p config.Project, editing string) error {
 	var old config.Project
 	at := -1
@@ -111,6 +113,10 @@ func SaveProject(cfg *config.Config, p config.Project, editing string) error {
 			return err
 		}
 		at = slices.IndexFunc(cfg.Projects, func(q config.Project) bool { return q.Name == editing })
+		if err := ServerProblem(old, p.Server); err != nil {
+			return err
+		}
+		p.Enabled = old.Enabled
 	}
 	var nameErr, aliasErr error
 	if at < 0 || p.Name != old.Name {
@@ -141,6 +147,15 @@ func SaveProject(cfg *config.Config, p config.Project, editing string) error {
 	}
 	if err := cfg.Validate(); err != nil {
 		return invalid(fmt.Errorf("%w; nothing was saved", err))
+	}
+	return nil
+}
+
+// ServerProblem refuses an edit of old that moves it to server: a project
+// stays on its server, as the edit form has it.
+func ServerProblem(old config.Project, server string) error {
+	if server != old.Server {
+		return report.Errorf(report.SetupInvalid, "a project can't move to another server; remove it and add it there")
 	}
 	return nil
 }

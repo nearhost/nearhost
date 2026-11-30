@@ -198,3 +198,38 @@ func TestConfigRoutesIsTheFormsRoutes(t *testing.T) {
 		t.Errorf("round trip = %+v", got)
 	}
 }
+
+// An edit keeps the project enabled or disabled as it is, whatever p says:
+// starting and stopping it change that, not the form. A new project is as
+// p says.
+func TestSaveProjectEditKeepsEnabledAndServer(t *testing.T) {
+	cfg := projectsCfg()
+	p := cfg.Projects[0]
+	p.Enabled = false
+	if err := SaveProject(cfg, p, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cfg.Project("a"); !got.Enabled {
+		t.Error("the edit disabled a")
+	}
+	cfg.Projects[0].Enabled = false // stopped while the form was open
+	p.Enabled = true
+	if err := SaveProject(cfg, p, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cfg.Project("a"); got.Enabled {
+		t.Error("the edit enabled a")
+	}
+	moved := cfg.Projects[0]
+	moved.Server = "mini"
+	if err := SaveProject(cfg, moved, "a"); codeOf(err) != report.SetupInvalid || !strings.Contains(err.Error(), "another server") {
+		t.Errorf("moving a to another server: %v", err)
+	}
+	off := config.Project{Name: "c", Server: config.LocalServer, Path: "/c", Alias: "c.test", Routes: web(3002)}
+	if err := SaveProject(cfg, off, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cfg.Project("c"); got.Enabled {
+		t.Error("a new project saved disabled came out enabled")
+	}
+}
