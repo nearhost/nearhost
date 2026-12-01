@@ -517,8 +517,9 @@ func TestLineWriterSaysMissedWithoutANextLine(t *testing.T) {
 }
 
 // A Yes to a passthrough whose server is not connected says why it could
-// not open, through the whole chain from the core's answer to the agent API, rather than that the request was answered elsewhere.
-func TestPageShowsWhyAPassthroughDidNotOpen(t *testing.T) {
+// not open, through the whole chain from the core's answer to the agent API,
+// rather than that the request was answered elsewhere.
+func TestCoreAnswerSaysWhyAPassthroughDidNotOpen(t *testing.T) {
 	home := agentHome(t)
 	opts := engine.Options{RunDir: filepath.Join(home, "run")}
 	a, note := serveAgents(withGrants(fakeAgents(home), home), &opts, nil, "", 443, agentEnv{})
