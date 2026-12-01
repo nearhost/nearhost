@@ -576,3 +576,46 @@ func TestPairFormKeepsTheTypedNameAfterABadCode(t *testing.T) {
 		t.Errorf("the bad code's form lacks %s:\n%s", want, body)
 	}
 }
+
+// The page secret is for this machine's browsers alone. At /api, the one
+// route behind it, the cookie is refused at the network page host and from a
+// client that is not loopback at nearhost.localhost, for a read and for a
+// write that has the right origin, token and content type. No handler runs.
+func TestAPIRefusesThePageSecretOffThisMachine(t *testing.T) {
+	secret := freshSecret(t)
+	setFakeDevices(t)
+	fake := setFakeAPI(t)
+	token := derivedAPIToken(t, "page")
+	for name, newReq := range map[string]func(method, target string, body io.Reader) *http.Request{
+		"network host":    netRequest,
+		"LAN at the page": func(method, target string, body io.Reader) *http.Request { return lanAtPageHostBody(method, target, body) },
+	} {
+		for _, method := range []string{"GET", "POST"} {
+			var body io.Reader
+			if method == "POST" {
+				body = strings.NewReader("{}")
+			}
+			r := newReq(method, "/api/v1/state", body)
+			r.AddCookie(&http.Cookie{Name: "__Host-nearhost", Value: secret})
+			if method == "POST" {
+				r.Header.Set("Origin", "https://"+r.Host)
+				r.Header.Set("X-Nearhost-CSRF", token)
+				r.Header.Set("Content-Type", "application/json")
+			}
+			w := serveNet(t, netHome(), r)
+			wantProblem(t, name+" "+method, w, http.StatusUnauthorized, "proxy.api-sign-in")
+		}
+	}
+	if calls := fake.called(); len(calls) != 0 {
+		t.Errorf("the API was called: %v", calls)
+	}
+}
+
+func lanAtPageHostBody(method, target string, body io.Reader) *http.Request {
+	r := lanAtPageHost(method, target)
+	if body != nil {
+		r.Body = io.NopCloser(body)
+		r.ContentLength = -1
+	}
+	return r
+}
