@@ -41,6 +41,9 @@ type envProbe struct {
 	// desktop. Only Windows asks.
 	session func() (interactive bool, err error)
 	findSSH func() (string, error)
+	// opensNothing says the core opens no links on its own machine, as it
+	// is networked: the app shows them, so no desktop is needed.
+	opensNothing bool
 }
 
 // systemEnvProbe is the probe of the machine the core runs on.
@@ -116,6 +119,10 @@ func cleanDetail(s string) string {
 
 func envBrowser(ctx context.Context, p envProbe) control.EnvCheck {
 	c := control.EnvCheck{Name: "browser", Level: "ok", Detail: "can open links"}
+	if p.opensNothing {
+		c.Detail = "opens nothing here: links show in the app"
+		return c
+	}
 	switch p.goos {
 	case "darwin":
 		out, err := p.run(ctx, "launchctl", "managername")

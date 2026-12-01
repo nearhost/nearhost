@@ -159,3 +159,40 @@ func TestNetworkPageHostIsReserved(t *testing.T) {
 		})
 	}
 }
+
+func TestOpensLinks(t *testing.T) {
+	tests := []struct {
+		name, yaml string
+		want       bool
+	}{
+		{"no network", "projects: []\n", true},
+		{"networked", "network: {domain: lab.example.dev}\n", false},
+		{"networked, open locally", "network: {domain: lab.example.dev, open_locally: true}\n", true},
+		{"network off", "network: {domain: lab.example.dev, enabled: false}\n", true},
+		{"open_locally false", "network: {domain: lab.example.dev, open_locally: false}\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseNet(t, tc.yaml).OpensLinks(); got != tc.want {
+				t.Errorf("OpensLinks = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenLocallyRoundTrips(t *testing.T) {
+	out, err := Marshal(parseNet(t, "network: {domain: lab.example.dev, open_locally: true}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "open_locally: true") {
+		t.Errorf("saved config lost open_locally:\n%s", out)
+	}
+	out, err = Marshal(parseNet(t, "network: {domain: lab.example.dev}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "open_locally") {
+		t.Errorf("saved config has open_locally unasked:\n%s", out)
+	}
+}

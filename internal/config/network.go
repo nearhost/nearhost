@@ -16,6 +16,9 @@ type Network struct {
 	Certificates string       `yaml:"certificates,omitempty"` // "acme" | "ca"; default "ca"
 	ACME         *NetworkACME `yaml:"acme,omitempty"`
 	Allow        []string     `yaml:"allow,omitempty"` // CIDRs; default DefaultNetworkAllow
+	// OpenLocally keeps a networked core opening links in a browser on its
+	// own machine; by default it opens nothing, as links show in the app.
+	OpenLocally *bool `yaml:"open_locally,omitempty"`
 }
 
 // NetworkACME is how certificates are obtained when Certificates is "acme".
@@ -32,6 +35,13 @@ var DefaultNetworkAllow = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/1
 func (c *Config) NetworkOn() bool {
 	n := c.Network
 	return n != nil && n.Domain != "" && (n.Enabled == nil || *n.Enabled)
+}
+
+// OpensLinks reports whether the core opens links in a browser on its own
+// machine: always, unless it is networked, where the app shows them instead,
+// and network.open_locally says otherwise.
+func (c *Config) OpensLinks() bool {
+	return !c.NetworkOn() || (c.Network.OpenLocally != nil && *c.Network.OpenLocally)
 }
 
 // CertSource is where certificates come from: "acme" or "ca".

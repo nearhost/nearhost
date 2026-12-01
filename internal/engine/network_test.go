@@ -825,3 +825,25 @@ func TestServingAgainAfterNotServing(t *testing.T) {
 		t.Errorf("NetworkState after the project started = %+v, want listening, the failure still reported", st)
 	}
 }
+
+func TestEngineOpensLinksFollowsTheConfig(t *testing.T) {
+	h := newHarness(t, &config.Config{})
+	if !h.eng.OpensLinks() {
+		t.Fatal("a core with no network must open links")
+	}
+	if err := h.eng.Apply(bg, &config.Config{Network: networkSection("ca")}); err != nil {
+		t.Fatal(err)
+	}
+	if h.eng.OpensLinks() {
+		t.Error("a networked core must open nothing")
+	}
+	n := networkSection("ca")
+	yes := true
+	n.OpenLocally = &yes
+	if err := h.eng.Apply(bg, &config.Config{Network: n}); err != nil {
+		t.Fatal(err)
+	}
+	if !h.eng.OpensLinks() {
+		t.Error("open_locally must make a networked core open links")
+	}
+}

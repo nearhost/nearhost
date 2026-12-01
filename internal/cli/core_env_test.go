@@ -281,3 +281,18 @@ func TestCoreEnvironmentProblems(t *testing.T) {
 		}
 	}
 }
+
+// A networked core opens nothing, so its browser check is ok whatever the
+// machine, and asks the machine nothing.
+func TestBrowserCheckOnACoreThatOpensNothing(t *testing.T) {
+	for _, goos := range []string{"darwin", "windows", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			// Every func is nil, so a desktop probe would panic.
+			got := envBrowser(context.Background(), envProbe{goos: goos, opensNothing: true})
+			want := control.EnvCheck{Name: "browser", Level: "ok", Detail: "opens nothing here: links show in the app"}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("envBrowser = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
