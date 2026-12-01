@@ -127,11 +127,17 @@ type fakeNetEngine struct {
 	on       bool
 	rechecks int
 	done     chan struct{}
+	// looked, when set, gets a value each time the state is read, so a test
+	// knows the watch has seen a tick through before it changes the state.
+	looked chan struct{}
 }
 
 func (f *fakeNetEngine) NetworkState() engine.NetworkState {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.looked != nil {
+		f.looked <- struct{}{}
+	}
 	return engine.NetworkState{On: f.on, Listening: f.on}
 }
 
@@ -158,7 +164,9 @@ func TestCoreTurnsListenOnWhenRuleAppears(t *testing.T) {
 		asked++
 		return a
 	}}
-	eng := &fakeNetEngine{done: make(chan struct{})}
+	// The watch reads the state at most once a tick, and once more when the
+	// rule appears; the buffer keeps it from waiting on the test.
+	eng := &fakeNetEngine{done: make(chan struct{}), looked: make(chan struct{}, 4)}
 	var published []string
 	w.publish = func(ev engine.Event) { published = append(published, ev.Message) }
 	tick := make(chan time.Time)
@@ -167,15 +175,32 @@ func TestCoreTurnsListenOnWhenRuleAppears(t *testing.T) {
 		defer close(finished)
 		w.run(context.Background(), eng, tick)
 	}()
-	tick <- time.Time{} // networked mode is off: nothing is asked
+	// A send returns once the watch has the tick, before it reads the state,
+	// so each tick waits for that read: the state must not change under it.
+	step := func(what string) {
+		t.Helper()
+		select {
+		case tick <- time.Time{}:
+		case <-finished:
+			t.Fatalf("the watch stopped before the tick where %s", what)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the watch took no tick where %s", what)
+		}
+		select {
+		case <-eng.looked:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the watch did not look at the network where %s", what)
+		}
+	}
+	step("networked mode is off") // nothing is asked
 	eng.mu.Lock()
 	eng.on = true
 	eng.mu.Unlock()
-	tick <- time.Time{} // asked: not yet
+	step("the rule is not there yet") // asked: not yet
 	if w.Ready() {
 		t.Fatal("ready before the rule appeared")
 	}
-	tick <- time.Time{} // asked: there
+	step("the rule appears") // asked: there
 	select {
 	case <-eng.done:
 	case <-time.After(5 * time.Second):
