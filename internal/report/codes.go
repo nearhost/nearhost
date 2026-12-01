@@ -148,6 +148,7 @@ const (
 	ExportReplacedPending      Code = "export.replaced-pending"
 	HostsCoreNotTold           Code = "hosts.core-not-told"
 	DocumentsOpenFailed        Code = "documents.open-failed"
+	DocumentsOpenInApp         Code = "documents.open-in-app"
 	AgentsUnavailable          Code = "agents.unavailable"
 	AgentsApprovalWaiting      Code = "agents.approval-waiting"
 	AgentsGrantsPruned         Code = "agents.grants-pruned"
@@ -422,6 +423,7 @@ var catalogRows = []catalogRow{
 	{ExportReplacedPending, Info, 0, "The .nearhostrc change that waited for approval was replaced with what is served now."},
 	{HostsCoreNotTold, Warning, 0, "The hosts file is updated, but the running Nearhost could not be told."},
 	{DocumentsOpenFailed, Warning, 0, "A document could not be opened in the browser; its address still works."},
+	{DocumentsOpenInApp, Error, 409, "The core is networked, so it opens nothing in a browser on its own machine."},
 	{AgentsUnavailable, Warning, 0, "Coding agents on a server cannot reach Nearhost."},
 	{AgentsApprovalWaiting, Info, 0, "A coding agent asks for something that waits for approval in the interface."},
 	{AgentsGrantsPruned, Info, 0, "Grants of projects that are gone were removed."},

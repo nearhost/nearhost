@@ -177,8 +177,10 @@ func (s *shower) Show(ctx context.Context, origin, root, doc, requester string) 
 	}
 	tr := s.table.Add(origin, root, requester, doc)
 	url := documents.URLFor(base, tr, doc)
-	if err := s.open(url); err != nil {
-		eng.Events().Publish(browserFailed(url, err))
+	if eng.OpensLinks() {
+		if err := s.open(url); err != nil {
+			eng.Events().Publish(browserFailed(url, err))
+		}
 	}
 	return url, nil
 }
@@ -204,6 +206,14 @@ func (s *shower) openNewest(id string) error {
 	base, err := eng.PageURL()
 	if err != nil {
 		return err
+	}
+	if !eng.OpensLinks() {
+		machine := eng.MachineName()
+		if machine == "" {
+			machine = "this machine"
+		}
+		return report.Errorf(report.DocumentsOpenInApp, "Nearhost on %s doesn't open a browser.", machine).
+			Because("It is networked, so what it would open is in the app instead.")
 	}
 	url := documents.URLFor(base, tr, tr.Docs[0].Path)
 	if err := s.open(url); err != nil {

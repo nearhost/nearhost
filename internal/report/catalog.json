@@ -627,6 +627,12 @@
       "summary": "A document could not be opened in the browser; its address still works."
     },
     {
+      "code": "documents.open-in-app",
+      "level": "error",
+      "status": 409,
+      "summary": "The core is networked, so it opens nothing in a browser on its own machine."
+    },
+    {
       "code": "agents.unavailable",
       "level": "warning",
       "summary": "Coding agents on a server cannot reach Nearhost."

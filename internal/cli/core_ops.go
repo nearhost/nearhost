@@ -392,7 +392,9 @@ func (o *coreOps) PageKeyURL() (string, error) {
 
 // Environment looks at what the core can reach from where it runs.
 func (o *coreOps) Environment(ctx context.Context) ([]control.EnvCheck, error) {
-	return coreEnvironment(ctx, systemEnvProbe()), nil
+	p := systemEnvProbe()
+	p.opensNothing = !o.eng.OpensLinks()
+	return coreEnvironment(ctx, p), nil
 }
 
 // State is what the core serves: the config the engine runs, and the state

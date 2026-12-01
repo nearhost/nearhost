@@ -20,6 +20,7 @@ import (
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/grants"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/tui"
 )
@@ -569,5 +570,74 @@ func TestShowerShowBeforeStartIsNoPage(t *testing.T) {
 	_, err := s.Show(context.Background(), config.LocalServer, "/code/app", "docs/p.md", "claude-code")
 	if !errors.Is(err, agentapi.ErrNoPage) || err.Error() != "Nearhost is still starting; try again" {
 		t.Fatalf("no engine: %v", err)
+	}
+}
+
+// networkedShower is a shower whose engine is networked, so it opens nothing,
+// and that records every call to open.
+func networkedShower(t *testing.T) (*shower, *[]string) {
+	t.Helper()
+	var eng atomic.Pointer[engine.Engine]
+	s := newShower(&eng)
+	t.Cleanup(func() { s.pool.Close() })
+	var opened []string
+	s.open = func(url string) error {
+		opened = append(opened, url)
+		return errors.New("no browser")
+	}
+	cfg := &config.Config{Network: &config.Network{Domain: "lab.example.dev"}}
+	e := engine.New(cfg, engine.Options{HTTPSPort: 8443, WebPort: 6327})
+	if e.OpensLinks() {
+		t.Fatal("a networked engine must open nothing")
+	}
+	eng.Store(e)
+	return s, &opened
+}
+
+func TestShowOnACoreThatOpensNothingOpensNothing(t *testing.T) {
+	s, opened := networkedShower(t)
+	e := s.eng.Load()
+	events, unsubscribe := e.Events().Subscribe(8)
+	defer unsubscribe()
+	url, err := s.Show(context.Background(), config.LocalServer, "/code/app", "docs/p.md", "claude-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := e.PageURL()
+	if !strings.HasPrefix(url, base+"/d/") {
+		t.Errorf("url = %q, want it under %s", url, base)
+	}
+	if len(*opened) != 0 {
+		t.Errorf("opened %v", *opened)
+	}
+	select {
+	case ev := <-events:
+		if ev.Report != nil && ev.Report.Code == report.DocumentsOpenFailed {
+			t.Errorf("published %s", ev.Report.Code)
+		}
+	default:
+	}
+}
+
+func TestOpenNewestOnACoreThatOpensNothing(t *testing.T) {
+	s, opened := networkedShower(t)
+	tr := s.table.Add(config.LocalServer, "/code/app", "claude-code", "docs/p.md")
+	err := s.openNewest(tr.ID)
+	var m *report.Message
+	if !errors.As(err, &m) || m.Code != report.DocumentsOpenInApp {
+		t.Fatalf("openNewest = %v, want %s", err, report.DocumentsOpenInApp)
+	}
+	machine, herr := os.Hostname()
+	if herr != nil {
+		machine = "this machine"
+	}
+	if want := "Nearhost on " + machine + " doesn't open a browser."; m.Title != want {
+		t.Errorf("title = %q, want %q", m.Title, want)
+	}
+	if want := "It is networked, so what it would open is in the app instead."; m.Why != want {
+		t.Errorf("why = %q, want %q", m.Why, want)
+	}
+	if len(*opened) != 0 {
+		t.Errorf("opened %v", *opened)
 	}
 }

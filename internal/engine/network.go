@@ -89,6 +89,24 @@ func (e *Engine) NetworkState() NetworkState {
 	return e.netState
 }
 
+// OpensLinks reports whether the core opens links in a browser on its own
+// machine, as the config it runs says.
+func (e *Engine) OpensLinks() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cfg == nil || e.cfg.OpensLinks()
+}
+
+// MachineName is the name of the machine the core runs on, or "" when it
+// is not known.
+func (e *Engine) MachineName() string {
+	name, err := machineName()
+	if err != nil {
+		return ""
+	}
+	return name
+}
+
 // networkURL is the page's address on the network domain at port.
 func networkURL(domain string, port int) string {
 	u := "https://nearhost." + strings.ToLower(domain)
