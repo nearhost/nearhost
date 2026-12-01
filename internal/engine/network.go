@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -410,8 +411,19 @@ func passthroughLabel(origin string, machine string) string {
 	}) {
 		return "local"
 	}
-	return config.NetworkLabel(name)
+	label := config.NetworkLabel(name)
+	// The label follows p<port>-, so it is cut short with a hash suffix, as
+	// AliasFor cuts a long name, for the whole label to fit in 63.
+	if len(label) > maxPassthroughLabel {
+		sum := fmt.Sprintf("%x", sha256.Sum256([]byte(label)))[:8]
+		label = strings.TrimRight(label[:maxPassthroughLabel-len(sum)-1], "-") + "-" + sum
+	}
+	return label
 }
+
+// maxPassthroughLabel is the longest origin label in a passthrough's name: a
+// DNS label's 63 less the longest p<port>- prefix, p65535-.
+const maxPassthroughLabel = 63 - len("p65535-")
 
 // openPassthroughsLocked lists the passthroughs that are open (not opening or
 // closing), oldest first, so a name clash always goes the same way.
@@ -433,20 +445,18 @@ func (e *Engine) openPassthroughsLocked() []*passthrough {
 
 // passthroughHostLocked is the name p is served at under the network domain,
 // p<remote port>-<origin label>, or "" when the core is not networked or the
-// name is the page's own, is not valid, is in taken (the hosts of every
-// published site and of the passthroughs named before) or is reserved (see
-// reservedHostsLocked). A name given is added to taken.
-func (e *Engine) passthroughHostLocked(p *passthrough, taken, reserved map[string]bool) string {
+// name is the page's own or is not valid. Whether the name is free is the
+// caller's to say (see sitesAndPassthroughHostsLocked).
+func (e *Engine) passthroughHostLocked(p *passthrough) string {
 	if e.netOpts == nil {
 		return ""
 	}
 	domain := strings.ToLower(e.netOpts.Domain)
 	machine, _ := machineName()
 	host := fmt.Sprintf("p%d-%s.%s", p.Remote, passthroughLabel(p.Server, machine), domain)
-	if host == "nearhost."+domain || hostname.Valid(host) != nil || taken[host] || reserved[host] {
+	if host == "nearhost."+domain || hostname.Valid(host) != nil {
 		return ""
 	}
-	taken[host] = true
 	return host
 }
 

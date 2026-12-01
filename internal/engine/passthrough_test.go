@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/hostname"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
@@ -1193,5 +1194,85 @@ func TestLocalPassthroughClosesWhenThePortStops(t *testing.T) {
 	}
 	if ok, _ := passthroughSite(h, fmt.Sprintf("p%d-leto.lab.example.dev", port)); ok {
 		t.Fatal("the site stayed")
+	}
+}
+
+// A second passthrough of the same server and port, as another session may
+// ask for, shares the first's name; the first alone publishes the site, and
+// when it closes the second takes it over.
+func TestPassthroughsOfTheSamePortShareTheName(t *testing.T) {
+	h, _ := namedPassthroughHarness(t, networkSection("ca"))
+	first, err := h.eng.OpenPassthrough(bg, namedSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := namedSpec()
+	spec.ID, spec.Requester = "n2", "codex"
+	second, err := h.eng.OpenPassthrough(bg, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := fmt.Sprintf("https://p5173-hera.lab.example.dev:%d", h.httpsPort)
+	if first.NetworkURL != url || second.NetworkURL != url {
+		t.Fatalf("NetworkURLs %q and %q, want %q", first.NetworkURL, second.NetworkURL, url)
+	}
+	for _, p := range h.eng.Passthroughs("") {
+		if p.NetworkURL != url {
+			t.Fatalf("Passthroughs = %+v", h.eng.Passthroughs(""))
+		}
+	}
+	count := func() (n int, s proxy.Site) {
+		for _, site := range h.eng.Sites() {
+			if slices.Contains(site.Hosts, "p5173-hera.lab.example.dev") {
+				n, s = n+1, site
+			}
+		}
+		return n, s
+	}
+	if n, s := count(); n != 1 || s.Upstream != fmt.Sprintf("127.0.0.1:%d", first.Local) {
+		t.Fatalf("%d sites, %+v", n, s)
+	}
+	if err := h.eng.ClosePassthrough(bg, "n1", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if l := h.eng.Passthroughs(""); len(l) != 1 || l[0].NetworkURL != url {
+		t.Fatalf("Passthroughs = %+v", l)
+	}
+	if n, s := count(); n != 1 || s.Upstream != fmt.Sprintf("127.0.0.1:%d", second.Local) {
+		t.Fatalf("%d sites, %+v", n, s)
+	}
+}
+
+// A long server name is cut, with a hash, so the whole label still fits.
+func TestPassthroughNameOfALongServer(t *testing.T) {
+	long := strings.Repeat("a", 70)
+	label := passthroughLabel(long, "leto")
+	host := "p65535-" + label + "." + testDomain
+	if len("p65535-"+label) > 63 || hostname.Valid(host) != nil {
+		t.Fatalf("label %q (%d) is not valid in %q", label, len("p65535-"+label), host)
+	}
+	if passthroughLabel(long+"b", "leto") == label {
+		t.Fatal("two long names share a label")
+	}
+	cfg := &config.Config{
+		Servers: []config.Server{{Name: long, SSHHost: "hera"}},
+		Network: networkSection("ca"),
+	}
+	h := buildHarness(t, cfg, nil)
+	if err := h.eng.Start(bg); err != nil {
+		t.Fatal(err)
+	}
+	watchProxy(h, false)
+	sess, err := h.eng.ensureSession(cfg.Servers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WaitUntil(t, 5*time.Second, func() bool { return sess.Status() == transport.StatusConnected }, "connected")
+	got, err := h.eng.OpenPassthrough(bg, PassthroughSpec{ID: "n1", Server: long, Requester: "claude-code", Remote: 5173})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NetworkURL == "" {
+		t.Fatal("a long server name gave no network name")
 	}
 }
