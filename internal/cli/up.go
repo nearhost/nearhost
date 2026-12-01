@@ -301,7 +301,9 @@ func disabledClash(cfg *config.Config, names []string) error {
 func upTargets(cfg *config.Config, args []string) ([]string, error) {
 	if len(cfg.Projects) == 0 {
 		return nil, report.Errorf(report.CoreNoProjects, "There are no projects to start.").
-			Step("Add the project in a directory:", "nearhost add <path>")
+			Because("nearhost up starts the projects in the config, and it has none yet.").
+			Step("Add the project in a directory:", "nearhost add <path>").
+			Step("Or start Nearhost in the background and add projects from a paired device:", "nearhost -d")
 	}
 	var names []string
 	seen := map[string]bool{}
