@@ -1,0 +1,47 @@
+name: snyk-code
+# Snyk Code (static analysis) over the repository, with its findings sent to
+# GitHub code scanning, so they show in the Security tab and on pull requests.
+# Snyk's GitHub app watches dependencies and runs its own PR checks; this adds
+# the code findings to GitHub's own list.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  code:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: snyk/actions/setup@11b673cfb4b0dc0d860a1323caa199d54950dcce # master 2026-10-07
+        with:
+          snyk-version: v1.1309.0
+      # A pull request from a fork gets no secrets: it is left to the
+      # maintainers to scan. snyk exits 1 when it finds issues, which go to
+      # code scanning rather than failing here; 2 and 3 mean the scan failed.
+      - id: scan
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+          # The token's own default org is a personal one, without Snyk Code.
+          SNYK_CFG_ORG: nearhost
+        run: |
+          if [ -z "$SNYK_TOKEN" ]; then
+            echo "::notice title=Code not scanned::No SNYK_TOKEN secret here, so Snyk Code did not run."
+            exit 0
+          fi
+          status=0
+          snyk code test --sarif-file-output=snyk-code.sarif || status=$?
+          [ "$status" -le 1 ] || exit "$status"
+          echo "sarif=true" >> "$GITHUB_OUTPUT"
+      - if: steps.scan.outputs.sarif == 'true'
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: snyk-code.sarif
+          category: snyk-code
