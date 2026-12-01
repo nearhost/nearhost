@@ -587,8 +587,10 @@ func TestAPIRefusesThePageSecretOffThisMachine(t *testing.T) {
 	fake := setFakeAPI(t)
 	token := derivedAPIToken(t, "page")
 	for name, newReq := range map[string]func(method, target string, body io.Reader) *http.Request{
-		"network host":    netRequest,
-		"LAN at the page": func(method, target string, body io.Reader) *http.Request { return lanAtPageHostBody(method, target, body) },
+		"network host": netRequest,
+		"LAN at the page": func(method, target string, body io.Reader) *http.Request {
+			return lanAtPageHostBody(method, target, body)
+		},
 	} {
 		for _, method := range []string{"GET", "POST"} {
 			var body io.Reader

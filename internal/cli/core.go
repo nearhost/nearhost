@@ -163,6 +163,13 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	defer stopCore()
 	ctx, again, release := b.notify(base)
 	defer release()
+	// Nearhost's page is the web app. It is set before the engine starts, so
+	// no page host answers without it while the core starts, and cleared only
+	// when the function returns, after the engine has stopped, so none does
+	// while it stops. A module without a build is served as a short page
+	// saying so.
+	proxy.SetApp(webAppFS())
+	defer proxy.SetApp(nil)
 	if err := b.start(eng, ctx); err != nil {
 		if engine.IsAlreadyRunning(err) {
 			return err // its message says how to stop the other
@@ -212,12 +219,10 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		}()
 	}
 
-	// Nearhost's page is the web app, which uses the API the core serves
-	// from this process, never through the control socket. It is put in
-	// place before any link to it is given: an approval's, or the control
-	// API's. It is cleared before the engine stops, with the API it uses
-	// (set once the control server exists, below), and its event streams
-	// end with it.
+	// Nearhost's page, the web app set above, uses the API the core serves
+	// from this process, never through the control socket. The API is
+	// cleared before the engine stops (it is set once the control server
+	// exists, below), and its event streams end with it.
 	closePage := func() {}
 	if eng.WebPort() != 0 {
 		// Devices pair on the page, and the sites of a networked core
@@ -231,13 +236,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 			defer proxy.SetDevices(nil)
 		}
 		ops.devicesErr = err
-		// The web app is the page; the API it uses is the page's. A module
-		// without a build is served as a short page saying so.
-		proxy.SetApp(webAppFS())
-		closePage = sync.OnceFunc(func() {
-			proxy.SetAPI(nil)
-			proxy.SetApp(nil)
-		})
+		closePage = sync.OnceFunc(func() { proxy.SetAPI(nil) })
 	}
 	defer closePage()
 
