@@ -2018,12 +2018,12 @@ func TestStartingADisabledProjectAsksForItsOwnHosts(t *testing.T) {
 }
 
 // Nearhost's page answers on its own port, before any project starts,
-// while one runs and after the last one stops, and names the version the
-// engine was given. localhost on the HTTPS port is not the page's.
+// while one runs and after the last one stops. The engine is given no web
+// app here, so the page is the core's own "built without its web app" page.
+// localhost on the HTTPS port is not the page's.
 func TestPageIsServedOnTheWebPort(t *testing.T) {
 	web := localProject("web", upstream(t, "ok"))
 	h := buildHarness(t, &config.Config{Projects: []config.Project{web}}, func(o *Options) {
-		o.Version = "4.5.6-engine"
 		o.WebPort = testutil.ProxyPort(t)
 	})
 	if err := h.eng.Start(bg); err != nil {
@@ -2031,8 +2031,8 @@ func TestPageIsServedOnTheWebPort(t *testing.T) {
 	}
 	page := func(when string) {
 		t.Helper()
-		if code, body := h.pageEventually(t); code != 200 || !strings.Contains(body, "<title>Nearhost</title>") || !strings.Contains(body, "Nearhost 4.5.6-engine") {
-			t.Fatalf("the page %s: status %d, footer with 4.5.6-engine: %v", when, code, strings.Contains(body, "4.5.6-engine"))
+		if code, body := h.pageEventually(t); code != http.StatusServiceUnavailable || !strings.Contains(body, "This Nearhost was built without its web app.") {
+			t.Fatalf("the page %s: status %d, want 503 with the unbuilt app's page:\n%s", when, code, body)
 		}
 	}
 	page("before any project")
