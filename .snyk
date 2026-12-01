@@ -1,0 +1,9 @@
+# Snyk policy. Test code and its helpers are left out of Snyk Code: they
+# hold fixed passwords, local URLs and fake servers on purpose.
+version: v1.25.0
+exclude:
+  code:
+    - "**/*_test.go"
+    - internal/testutil/**
+    - internal/e2e/**
+    - npm/test/**
