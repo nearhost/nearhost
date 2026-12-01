@@ -406,20 +406,24 @@ func (e *Engine) networkURLLocked(host string) string {
 
 // reapplySites gives the proxy the sites again after a passthrough opened or
 // went, so its name starts or stops answering. It does nothing on a core that
-// is not networked (a passthrough has no site there).
-// A proxy that refuses leaves the previous sites serving; the next apply of
-// any site tries again.
+// has not started or is not networked (a passthrough has no site there). Like
+// a site's removal it uses ApplyIfRunning, so it never takes the proxy back
+// from another engine, as a close during Shutdown might. A proxy that
+// refuses leaves the previous sites serving and the failure is a warning.
 func (e *Engine) reapplySites() {
 	e.applyMu.Lock()
 	defer e.applyMu.Unlock()
 	e.mu.Lock()
-	if e.netOpts == nil {
+	if !e.started || e.netOpts == nil {
 		e.mu.Unlock()
 		return
 	}
 	sites := e.sitesLocked(nil)
 	e.mu.Unlock()
-	_ = e.applySites(sites)
+	if err := e.redactErr(e.refreshSites(sites)); err != nil {
+		e.bus.Publish(Event{Message: "passthrough names: " + err.Error(),
+			Report: report.Warnf(report.NetworkApplyFailed, "the proxy could not apply passthrough names (%v)", err).Wrap(err)})
+	}
 }
 
 // PortFree reports whether no forward holds the local port and 127.0.0.1 can

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
 )
@@ -927,7 +928,7 @@ func TestPassthroughNameGoesWithIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Opening applied the sites with the name.
-	applies := func() int { return strings.Count(strings.Join(ops.list(), ","), "apply") }
+	applies := func() int { return strings.Count(strings.Join(ops.list(), ","), "refresh") }
 	opened := applies()
 	if err := h.eng.ClosePassthrough(bg, "n1", "done"); err != nil {
 		t.Fatal(err)
@@ -946,13 +947,64 @@ func TestPassthroughOpenAppliesSites(t *testing.T) {
 	if _, err := h.eng.OpenPassthrough(bg, namedSpec()); err != nil {
 		t.Fatal(err)
 	}
-	if len(ops.list()) <= before {
-		t.Fatalf("opening did not apply the sites: %v", ops.list())
+	if got := ops.list(); len(got) <= before || got[len(got)-1] != "refresh" {
+		t.Fatalf("opening did not refresh the sites: %v", ops.list())
+	}
+}
+
+func TestPassthroughNeverTakesAProjectHost(t *testing.T) {
+	p := localProjectRoutes("shop", webRoute(upstream(t, "shop"), "shop.test", "p5173-hera."+testDomain))
+	h, _ := namedPassthroughHarness(t, networkSection("ca"), p)
+	if st := h.eng.Status("shop"); st.State != StateStopped {
+		t.Fatalf("shop is %s, want stopped", st.State)
+	}
+	got, err := h.eng.OpenPassthrough(bg, namedSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NetworkURL != "" {
+		t.Fatalf("NetworkURL = %q", got.NetworkURL)
+	}
+}
+
+// A passthrough's site is valid to the proxy and is behind the device guard
+// on a networked core that listens.
+func TestPassthroughSiteIsGatedByPairing(t *testing.T) {
+	h, _ := namedPassthroughHarness(t, networkSection("ca"))
+	if _, err := h.eng.OpenPassthrough(bg, namedSpec()); err != nil {
+		t.Fatal(err)
+	}
+	var pass []proxy.Site
+	for _, s := range h.eng.Sites() {
+		if IsPassthroughSite(s) {
+			pass = append(pass, s)
+		}
+	}
+	if len(pass) != 1 {
+		t.Fatalf("sites %+v", h.eng.Sites())
+	}
+	opts := func(listen bool) proxy.Options {
+		return proxy.Options{StorageRoot: h.storage, HTTPSPort: h.httpsPort, HTTPPort: h.httpPort,
+			Network: &proxy.NetworkOptions{Domain: testDomain, Certificates: "ca", Listen: listen, Allow: config.DefaultNetworkAllow}}
+	}
+	cfg, err := proxy.BuildConfig(pass, opts(true))
+	if err != nil {
+		t.Fatalf("BuildConfig: %v", err)
+	}
+	// The site route and the down route each carry the guard.
+	if n := strings.Count(string(cfg), `"nearhost_device"`); n < 2 {
+		t.Fatalf("the device guard appears %d times in the config for the passthrough host", n)
+	}
+	if !strings.Contains(string(cfg), "p5173-hera."+testDomain) {
+		t.Fatal("the passthrough host is not in the config")
 	}
 }
 
 func TestPassthroughNeverTakesAProjectName(t *testing.T) {
 	h, _ := namedPassthroughHarness(t, networkSection("ca"), localProject("p5173-hera", upstream(t, "p")))
+	if st := h.eng.Status("p5173-hera"); st.State != StateStopped {
+		t.Fatalf("the project is %s, want stopped", st.State)
+	}
 	got, err := h.eng.OpenPassthrough(bg, namedSpec())
 	if err != nil {
 		t.Fatal(err)

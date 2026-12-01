@@ -1009,6 +1009,17 @@ func (e *Engine) sitesAndPassthroughHostsLocked(skip *projectRun) ([]proxy.Site,
 	var hosts map[string]string
 	if e.netOpts != nil {
 		reserved := e.reservedHostsLocked(strings.ToLower(e.netOpts.Domain))
+		// A configured project's own hosts are kept for it too, running or
+		// not.
+		if e.cfg != nil {
+			for _, pr := range e.cfg.Projects {
+				for _, w := range pr.Web() {
+					for _, h := range w.Hosts {
+						reserved[strings.ToLower(h)] = true
+					}
+				}
+			}
+		}
 		for _, p := range e.openPassthroughsLocked() {
 			host := e.passthroughHostLocked(p, taken, reserved)
 			if host == "" {
