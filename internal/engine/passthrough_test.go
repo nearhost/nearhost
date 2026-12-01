@@ -1263,27 +1263,27 @@ func TestPassthroughNameOfALongServer(t *testing.T) {
 	if passthroughLabel(long+"b", "leto") == label {
 		t.Fatal("two long names share a label")
 	}
-	cfg := &config.Config{
-		Servers: []config.Server{{Name: long, SSHHost: "hera"}},
-		Network: networkSection("ca"),
+	// The record of a long server's open passthrough stands in for one opened
+	// over ssh: a connected session to a server of that name would need a
+	// control socket, and a hashed socket name does not fit under macOS's
+	// long temporary directory (see transport.Session.Preflight). Naming
+	// reads only the record.
+	h, _ := namedPassthroughHarness(t, networkSection("ca"))
+	h.eng.mu.Lock()
+	p := &passthrough{Passthrough: Passthrough{PassthroughSpec: PassthroughSpec{ID: "n1", Server: long, Requester: "claude-code", Remote: 5173}, Local: 5173}}
+	p.Opened = h.eng.now()
+	h.eng.passthroughs["n1"] = p
+	h.eng.mu.Unlock()
+	want := fmt.Sprintf("https://p5173-%s.%s:%d", passthroughLabel(long, "leto"), testDomain, h.httpsPort)
+	if l := h.eng.Passthroughs(long); len(l) != 1 || l[0].NetworkURL != want {
+		t.Fatalf("Passthroughs = %+v, want NetworkURL %q", l, want)
 	}
-	h := buildHarness(t, cfg, nil)
-	if err := h.eng.Start(bg); err != nil {
-		t.Fatal(err)
+	if ok, _ := passthroughSite(h, "p5173-"+label+"."+testDomain); !ok {
+		t.Fatalf("no site for the long server's name: %+v", h.eng.Sites())
 	}
-	watchProxy(h, false)
-	sess, err := h.eng.ensureSession(cfg.Servers[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.WaitUntil(t, 5*time.Second, func() bool { return sess.Status() == transport.StatusConnected }, "connected")
-	got, err := h.eng.OpenPassthrough(bg, PassthroughSpec{ID: "n1", Server: long, Requester: "claude-code", Remote: 5173})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.NetworkURL == "" {
-		t.Fatal("a long server name gave no network name")
-	}
+	h.eng.mu.Lock()
+	delete(h.eng.passthroughs, "n1")
+	h.eng.mu.Unlock()
 }
 
 // Turning the network off closes this machine's passthroughs, as a core that
