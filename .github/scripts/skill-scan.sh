@@ -50,8 +50,11 @@ count=$(printf '%s' "$out" | jq '[.scan_path_responses[].skill_risks[]] | length
 }
 
 # One line per finding: skill, risk, score, first file and line cited, all
-# places cited, and the evidence. Locations are relative to the skill's
-# directory, which is named after the skill.
+# places cited, and the evidence, split by the unit separator. A tab would do
+# for jq, but read treats tabs as whitespace and merges empty fields, so a
+# finding that cites no place would shift its evidence into "Cited at".
+# Locations are relative to the skill's directory, which is named after the
+# skill.
 findings=$(printf '%s' "$out" | jq -r '
 	.scan_path_responses[].skill_risks[] as $s
 	| $s.risk_indexes | to_entries[] | select(.value != null)
@@ -60,17 +63,17 @@ findings=$(printf '%s' "$out" | jq -r '
 	   ($l[0].start.path // "SKILL.md"), ($l[0].start.line // 1 | tostring),
 	   ([$l[] | "\(.start.path):\(.start.line // 1)"] | join(", ")),
 	   (.value.evidence | gsub("\\s+"; " "))]
-	| join("\t")')
+	| join("\u001f")')
 if [ -z "$findings" ]; then
 	echo "Snyk Agent Scan: no findings in $count skill(s)."
 	exit 0
 fi
 
-printf '%s\n' "$findings" | while IFS="$(printf '\t')" read -r skill risk score file line places evidence; do
+printf '%s\n' "$findings" | while IFS="$(printf '\037')" read -r skill risk score file line places evidence; do
 	if [ "$gh" = true ]; then
-		echo "::error file=$skills/$skill/$file,line=$line,title=Snyk $risk ($score/1000)::$evidence Cited at: $places"
+		echo "::error file=$skills/$skill/$file,line=$line,title=Snyk $risk ($score/1000)::$evidence${places:+ Cited at: $places}"
 	else
-		echo "$skill: $risk ($score/1000) at $places"
+		echo "$skill: $risk ($score/1000) at ${places:-$file:$line}"
 		echo "  $evidence"
 	fi
 done
