@@ -300,6 +300,7 @@ func pageWithARequest(t *testing.T) (*sandbox, *agent, docAsked) {
 // the page lists it, and Yes there opens the document and ends the agent's
 // wait.
 func TestAnAgentIsAnsweredFromThePage(t *testing.T) {
+	t.Skip("tests the server-rendered page, which the web app replaced; removed with that page")
 	sb, ag, asked := pageWithARequest(t)
 	if want := sb.pageBase() + "/approve/" + asked.id; asked.approveURL != want {
 		t.Errorf("the agent was given %q to answer at, want %q", asked.approveURL, want)
@@ -364,6 +365,7 @@ func TestAnAgentIsAnsweredFromThePage(t *testing.T) {
 // right form token, is refused, and so is one from the page without the
 // token: the request still waits.
 func TestThePageRefusesAForeignPost(t *testing.T) {
+	t.Skip("tests the server-rendered page, which the web app replaced; removed with that page")
 	sb, ag, asked := pageWithARequest(t)
 	browser := sb.signedIn()
 	view := sb.do(browser, http.MethodGet, asked.approveURL, nil, nil)
@@ -397,6 +399,7 @@ func TestThePageRefusesAForeignPost(t *testing.T) {
 // cookie, shows how to get it and nothing of the request, and approves
 // nothing.
 func TestTheLinkWithoutTheCookie(t *testing.T) {
+	t.Skip("tests the server-rendered page, which the web app replaced; removed with that page")
 	sb, ag, asked := pageWithARequest(t)
 	got := sb.do(sb.browser(), http.MethodGet, asked.approveURL, nil, nil)
 	if got.status != http.StatusForbidden || !strings.Contains(got.body, "Open Nearhost&#39;s page from this machine first") {
@@ -416,6 +419,7 @@ func TestTheLinkWithoutTheCookie(t *testing.T) {
 // agent asks for something: it reaches the browser as it is sent, not when
 // the stream ends.
 func TestThePageRefreshesThroughTheProxy(t *testing.T) {
+	t.Skip("tests the server-rendered page, which the web app replaced; removed with that page")
 	sb := newSandbox(t, fmt.Sprintf(localShop, t.TempDir(), testutil.Upstream(t, "shop")))
 	sb.servePage()
 	sb.startCore()
@@ -478,6 +482,7 @@ func TestThePageRefreshesThroughTheProxy(t *testing.T) {
 // A document request shows in the interface's box and on the page alike.
 // Answered on the page, the box closes, and the interface logs no error.
 func TestTheTUIDropsWhatThePageAnswered(t *testing.T) {
+	t.Skip("tests the server-rendered page, which the web app replaced; removed with that page")
 	sb := newSandbox(t, fmt.Sprintf(localShop, t.TempDir(), testutil.Upstream(t, "shop")))
 	sb.servePage()
 	term := sb.start()

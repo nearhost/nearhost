@@ -286,7 +286,7 @@ The source build makes its own CA in `.dev/data`, apart from the installed Nearh
 
 ### The web app
 
-The web app is its own repository, [nearhost/pwa](https://github.com/nearhost/pwa), built in as the Go module `github.com/nearhost/pwa` at a tagged release. Nearhost serves it at its page in place of today's page when the config has `web_app: true` at the top level. To work on both at once, check out the app beside this repository, build it, and point Go at it with a workspace:
+The web app is its own repository, [nearhost/pwa](https://github.com/nearhost/pwa), built in as the Go module `github.com/nearhost/pwa` at a tagged release. The core serves it at its page, `https://nearhost.localhost:<web port>`, on every start; there is no setting for it, and a `web_app` key in an old config is ignored. To work on both at once, check out the app beside this repository, build it, and point Go at it with a workspace:
 
 ```sh
 git clone https://github.com/nearhost/pwa.git ../pwa
@@ -295,7 +295,7 @@ go work init . ../pwa
 make build
 ```
 
-Run `npm run build` in `../pwa` again after each change to the app, then rebuild Nearhost. Without a build there, Nearhost serves today's page and says so when it starts. `go.work` and `go.work.sum` are ignored; delete them to build against the released module again.
+Run `npm run build` in `../pwa` again after each change to the app, then rebuild Nearhost. Without a build there, the page answers with a short 503 saying the app is missing; the API, pairing and documents still work. `go.work` and `go.work.sum` are ignored; delete them to build against the released module again.
 
 ### Test
 
