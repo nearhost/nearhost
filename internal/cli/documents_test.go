@@ -147,7 +147,7 @@ func TestShowerShowOpensBrowser(t *testing.T) {
 		return nil
 	}
 	ctx := context.Background()
-	if _, err := s.Show(ctx, config.LocalServer, "/code/app", "docs/p.md", "claude-code"); err == nil {
+	if _, _, err := s.Show(ctx, config.LocalServer, "/code/app", "docs/p.md", "claude-code"); err == nil {
 		t.Fatal("showed with no engine")
 	}
 	e := engine.New(&config.Config{}, engine.Options{HTTPSPort: 8443, WebPort: 6327})
@@ -156,9 +156,12 @@ func TestShowerShowOpensBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	url, err := s.Show(ctx, config.LocalServer, "/code/app", "docs/my plan.md", "claude-code")
+	url, didOpen, err := s.Show(ctx, config.LocalServer, "/code/app", "docs/my plan.md", "claude-code")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !didOpen {
+		t.Error("Show said it opened nothing, yet it opened the browser")
 	}
 	if !slices.Equal(opened, []string{url}) {
 		t.Fatalf("opened %v, want %s once", opened, url)
@@ -550,7 +553,7 @@ func TestShowerWithoutAWebPortIsNoPage(t *testing.T) {
 	}
 	eng.Store(engine.New(&config.Config{}, engine.Options{HTTPSPort: 8443}))
 	const want = "Nearhost's page isn't served: --web-port is 0"
-	_, err := s.Show(context.Background(), config.LocalServer, "/code/app", "docs/p.md", "claude-code")
+	_, _, err := s.Show(context.Background(), config.LocalServer, "/code/app", "docs/p.md", "claude-code")
 	if !errors.Is(err, agentapi.ErrNoPage) || err.Error() != want {
 		t.Fatalf("Show = %v, want %q marked as no page", err, want)
 	}
@@ -567,7 +570,7 @@ func TestShowerShowBeforeStartIsNoPage(t *testing.T) {
 	var eng atomic.Pointer[engine.Engine]
 	s := newShower(&eng)
 	defer s.pool.Close()
-	_, err := s.Show(context.Background(), config.LocalServer, "/code/app", "docs/p.md", "claude-code")
+	_, _, err := s.Show(context.Background(), config.LocalServer, "/code/app", "docs/p.md", "claude-code")
 	if !errors.Is(err, agentapi.ErrNoPage) || err.Error() != "Nearhost is still starting; try again" {
 		t.Fatalf("no engine: %v", err)
 	}
@@ -599,9 +602,12 @@ func TestShowOnACoreThatOpensNothingOpensNothing(t *testing.T) {
 	e := s.eng.Load()
 	events, unsubscribe := e.Events().Subscribe(8)
 	defer unsubscribe()
-	url, err := s.Show(context.Background(), config.LocalServer, "/code/app", "docs/p.md", "claude-code")
+	url, didOpen, err := s.Show(context.Background(), config.LocalServer, "/code/app", "docs/p.md", "claude-code")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if didOpen {
+		t.Error("Show said it opened, on a core that opens nothing")
 	}
 	base, _ := e.PageURL()
 	if !strings.HasPrefix(url, base+"/d/") {
@@ -610,12 +616,16 @@ func TestShowOnACoreThatOpensNothingOpensNothing(t *testing.T) {
 	if len(*opened) != 0 {
 		t.Errorf("opened %v", *opened)
 	}
-	select {
-	case ev := <-events:
-		if ev.Report != nil && ev.Report.Code == report.DocumentsOpenFailed {
-			t.Errorf("published %s", ev.Report.Code)
+	for {
+		select {
+		case ev := <-events:
+			if ev.Report != nil && ev.Report.Code == report.DocumentsOpenFailed {
+				t.Errorf("published %s", ev.Report.Code)
+			}
+			continue
+		default:
 		}
-	default:
+		break
 	}
 }
 

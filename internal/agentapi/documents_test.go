@@ -25,6 +25,7 @@ type fakeShower struct {
 	gate       chan struct{}
 	resolveErr error
 	showErr    error
+	noOpen     bool                 // Show opened nothing in a browser on the core's machine
 	served     map[[2]string]string // requester, by origin and root
 	shows      []DocRequest         // Origin, Root, Doc and Requester of each Show
 }
@@ -58,7 +59,7 @@ func (f *fakeShower) Served(origin, root string) (string, bool) {
 	return req, ok
 }
 
-func (f *fakeShower) Show(_ context.Context, origin, root, doc, requester string) (string, error) {
+func (f *fakeShower) Show(_ context.Context, origin, root, doc, requester string) (string, bool, error) {
 	f.mu.Lock()
 	f.shows = append(f.shows, DocRequest{Origin: origin, Root: root, Doc: doc, Requester: requester})
 	gate := f.gate
@@ -69,13 +70,13 @@ func (f *fakeShower) Show(_ context.Context, origin, root, doc, requester string
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.showErr != nil {
-		return "", f.showErr
+		return "", false, f.showErr
 	}
 	key := [2]string{origin, root}
 	if _, ok := f.served[key]; !ok {
 		f.served[key] = requester
 	}
-	return "https://localhost:6327/d/tree/" + doc, nil
+	return "https://localhost:6327/d/tree/" + doc, !f.noOpen, nil
 }
 
 func (f *fakeShower) showed() []DocRequest {
@@ -1129,5 +1130,35 @@ func TestDocumentAnsweredWhileShowing(t *testing.T) {
 	close(gate)
 	if err := <-first; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An open document says whether the core opened it in a browser on its
+// machine: when it opened without asking, when it was answered Yes, and
+// when it is read again.
+func TestDocumentSaysWhetherItOpened(t *testing.T) {
+	for _, noOpen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noOpen=%v", noOpen), func(t *testing.T) {
+			e := newDocServer(t, true)
+			e.sh.noOpen = noOpen
+			e.sh.served[[2]string{"apollo", "/srv/app"}] = "claude-code"
+			st, out := e.ask(t, docBody("docs/plan.md", "claude-code", ""))
+			if st != 201 || out["state"] != "open" || out["opened"] != !noOpen {
+				t.Fatalf("opened without asking: %d %v", st, out)
+			}
+			id := out["id"].(string)
+			if _, out := call(t, e.remote, "GET", "/v1/documents/"+id+"?wait=0", ""); out["opened"] != !noOpen {
+				t.Fatalf("read again: %v", out)
+			}
+
+			_, out = e.ask(t, docBody("docs/other.md", "codex", ""))
+			id = out["id"].(string)
+			if err := e.s.AnswerDocument(context.Background(), id, AnswerYes); err != nil {
+				t.Fatal(err)
+			}
+			if _, out := call(t, e.remote, "GET", "/v1/documents/"+id+"?wait=5", ""); out["state"] != "open" || out["opened"] != !noOpen {
+				t.Fatalf("answered yes: %v", out)
+			}
+		})
 	}
 }

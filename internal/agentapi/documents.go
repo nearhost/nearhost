@@ -26,9 +26,11 @@ type Shower interface {
 	// and the requester it was approved for. It must not block.
 	Served(origin, root string) (requester string, ok bool)
 	// Show serves the tree at root on origin, when it isn't already,
-	// opens doc in the laptop's browser and returns its URL. Its error
-	// wraps ErrNoPage when Nearhost's page has no URL to give out.
-	Show(ctx context.Context, origin, root, doc, requester string) (url string, err error)
+	// opens doc in the laptop's browser and returns its URL, and whether it
+	// tried to open it there: a core that opens nothing on its machine
+	// says false. Its error wraps ErrNoPage when Nearhost's page has no
+	// URL to give out.
+	Show(ctx context.Context, origin, root, doc, requester string) (url string, opened bool, err error)
 }
 
 // ErrBadDocument is wrapped by Shower.Resolve's error for a document that
@@ -90,6 +92,9 @@ type docRecord struct {
 	state   State
 	reason  string
 	url     string
+	// inBrowser is whether the core opened the document in a browser on
+	// its machine, as Shower.Show said when it showed it.
+	inBrowser bool
 	// netURL is url at the page's network address, "" when the core is
 	// not networked.
 	netURL string
@@ -170,7 +175,7 @@ func (s *Server) AnswerDocument(ctx context.Context, id string, a Answer) error 
 	granted := r.granted
 	s.mu.Unlock()
 
-	url, err := s.opts.Shower.Show(ctx, r.Origin, r.Root, r.Doc, r.Requester)
+	url, opened, err := s.opts.Shower.Show(ctx, r.Origin, r.Root, r.Doc, r.Requester)
 	netURL := networkURL(url, s.pageURL().network)
 	if err != nil {
 		s.mu.Lock()
@@ -188,7 +193,7 @@ func (s *Server) AnswerDocument(ctx context.Context, id string, a Answer) error 
 
 	s.mu.Lock()
 	r.opening = false
-	s.openDocLocked(r, url, netURL, token)
+	s.openDocLocked(r, url, netURL, token, opened)
 	s.mu.Unlock()
 	if allowErr != nil {
 		return fmt.Errorf("%s is open, but %w", r.Doc, allowNotSaved(allowErr))
@@ -234,14 +239,15 @@ func (s *Server) holdDocsLocked(origin string) {
 }
 
 // openDocLocked records a pending request as open at url, and at netURL on
-// the network. An open record counts as ended when it opened, for sweeping.
-func (s *Server) openDocLocked(r *docRecord, url, netURL, token string) {
+// the network, and whether the core opened it in a browser (inBrowser). An
+// open record counts as ended when it opened, for sweeping.
+func (s *Server) openDocLocked(r *docRecord, url, netURL, token string, inBrowser bool) {
 	if r.state != StatePending {
 		return
 	}
 	s.docOpens++
 	r.state, r.url, r.netURL, r.token, r.ended, r.opened = StateOpen, url, netURL, token, s.opts.Now(), s.docOpens
-	r.granted = ""
+	r.inBrowser, r.granted = inBrowser, ""
 	close(r.done)
 	s.endedLocked(&r.shown, r.ID)
 }
