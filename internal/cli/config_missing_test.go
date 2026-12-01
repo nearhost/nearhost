@@ -115,14 +115,21 @@ func TestUpKeepsTheNoProjectsErrorForAMissingDefaultConfig(t *testing.T) {
 }
 
 // wantNoProjects fails the test unless err is core.no-projects, which says
-// how to add one.
+// why up stops and how to go on: add a project, or start Nearhost in the
+// background and add projects from a paired device.
 func wantNoProjects(t *testing.T, err error) {
 	t.Helper()
 	m := messageIn(t, err)
 	if m.Code != report.CoreNoProjects || m.Title != "There are no projects to start." {
 		t.Fatalf("up failed with %v (%q)", err, m.Code)
 	}
-	wantSteps(t, m, report.Step{Text: "Add the project in a directory:", Command: "nearhost add <path>"})
+	if want := "nearhost up starts the projects in the config, and it has none yet."; m.Why != want {
+		t.Errorf("why %q, want %q", m.Why, want)
+	}
+	wantSteps(t, m,
+		report.Step{Text: "Add the project in a directory:", Command: "nearhost add <path>"},
+		report.Step{Text: "Or start Nearhost in the background and add projects from a paired device:", Command: "nearhost -d"},
+	)
 }
 
 func TestUpKeepsTheNoProjectsErrorForAnExistingEmptyConfig(t *testing.T) {
