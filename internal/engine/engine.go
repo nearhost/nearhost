@@ -324,8 +324,8 @@ type Engine struct {
 	// open the same id again there.
 	afterClose func(id string)
 	// probePass checks that something answers on the local port of a
-	// passthrough. Tests replace it.
-	probePass func(ctx context.Context, local int) bool
+	// passthrough, at host. Tests replace it.
+	probePass func(ctx context.Context, host string, local int) bool
 	// passEvery is how often the loop checks the passthroughs:
 	// passCheckEvery, unless a test that runs the checks itself stops it.
 	passEvery time.Duration

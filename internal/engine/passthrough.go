@@ -390,6 +390,9 @@ func (e *Engine) closePassthrough(ctx context.Context, id, reason string, warn b
 	p.cancelling = false
 	if err != nil {
 		e.mu.Unlock()
+		// It stays closing, which no name is served for, so its name goes
+		// now rather than at the next apply. No caller holds applyMu.
+		e.reapplySites()
 		return fmt.Errorf("cancelling port %d on %s: %w", p.Remote, p.Server, err)
 	}
 	// The port is released with the record, under the same lock, so an open
@@ -407,7 +410,7 @@ func (e *Engine) closePassthrough(ctx context.Context, id, reason string, warn b
 	ev := Event{Server: p.eventServer(), Message: fmt.Sprintf("closed port %d for %s: %s", p.Remote, p.Requester, reason)}
 	if warn {
 		ev.Report = report.Warnf(report.PassthroughClosed, "%s", ev.Message).
-			With("server", p.Server).With("port", p.Remote).With("requester", p.Requester)
+			With("server", ev.Server).With("port", p.Remote).With("requester", p.Requester)
 	}
 	e.bus.Publish(ev)
 	return nil
@@ -523,15 +526,17 @@ const passProbeWait = 2 * time.Second
 const passCloseWait = 10 * time.Second
 
 // probePassthroughPort is the default port check. It dials the local end of
-// a passthrough, by name so either loopback family answers (a dev server on
-// this machine may be on ::1 only), and waits for one byte. Data, or silence until the deadline,
+// a passthrough at host and waits for one byte: 127.0.0.1 for a server's,
+// whose forward listens there exactly, and localhost for this machine's own
+// port, so either loopback family answers (a dev server may be on ::1 only).
+// Data, or silence until the deadline,
 // means something answered: a dev server may say nothing until it is asked.
 // The connection closing first means nothing did, because ssh -L accepts the
 // local connection and closes it when the remote port refuses. A local port
 // that refuses is not answering either.
-func probePassthroughPort(ctx context.Context, local int) bool {
+func probePassthroughPort(ctx context.Context, host string, local int) bool {
 	d := net.Dialer{Timeout: passProbeWait}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort("localhost", strconv.Itoa(local)))
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(local)))
 	if err != nil {
 		return false
 	}
@@ -637,7 +642,11 @@ func (e *Engine) checkPassthroughs(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		answered := e.probePass(ctx, p.Local)
+		host := "127.0.0.1"
+		if p.sess == nil {
+			host = "localhost"
+		}
+		answered := e.probePass(ctx, host, p.Local)
 		if ctx.Err() != nil {
 			return
 		}
