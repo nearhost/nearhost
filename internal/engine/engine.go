@@ -431,7 +431,6 @@ func cloneConfig(cfg *config.Config) *config.Config {
 	out.RegistryPrompt = cloneBool(cfg.RegistryPrompt)
 	out.Notifications = cloneBool(cfg.Notifications)
 	out.KeepRunning = cloneBool(cfg.KeepRunning)
-	out.WebApp = cloneBool(cfg.WebApp)
 	if n := cfg.Network; n != nil {
 		c := *n
 		c.Enabled = cloneBool(n.Enabled)

@@ -252,12 +252,27 @@ func TestAppUnsetServesTodaysPage(t *testing.T) {
 	}
 }
 
-// An app without an index.html is no app.
-func TestAppWithoutIndexIsNone(t *testing.T) {
+// A module without a build gives one short 503 page at every app path, and
+// leaves the server's own paths to the rest of the handler.
+func TestUnbuiltAppPage(t *testing.T) {
 	t.Cleanup(func() { SetApp(nil) })
 	SetApp(fstest.MapFS{".gitkeep": {}})
-	if w := serveHome(t, "1.2.3", "GET", "/"); w.Header().Get("Content-Security-Policy") != homeCSP {
-		t.Errorf("GET / with an unbuilt app: CSP %q, want today's page", w.Header().Get("Content-Security-Policy"))
+	freshSecret(t)
+	for _, target := range []string{"/", "/add/project", "/index.html"} {
+		w := serveHome(t, "1.2.3", "GET", target)
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "This Nearhost was built without its web app.") ||
+			!strings.Contains(w.Body.String(), "npm run build") || w.Header().Get("Content-Security-Policy") != homeCSP {
+			t.Errorf("GET %s with an unbuilt app: %d CSP %q\n%s", target, w.Code, w.Header().Get("Content-Security-Policy"), w.Body.String())
+		}
+	}
+	if w := serveHomeRequest(t, pageRequest("HEAD", "/")); w.Code != http.StatusServiceUnavailable || w.Body.Len() != 0 {
+		t.Errorf("HEAD / with an unbuilt app: %d, %d body bytes", w.Code, w.Body.Len())
+	}
+	for _, target := range []string{"/api/v1/session", "/pair/x", "/d/x"} {
+		w := serveHomeRequest(t, pageRequest("GET", target))
+		if w.Code == http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "built without its web app") {
+			t.Errorf("GET %s with an unbuilt app was the unbuilt page: %d", target, w.Code)
+		}
 	}
 }
 

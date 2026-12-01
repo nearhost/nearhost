@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -38,9 +39,19 @@ const appDocumentsCSS = "documents.css"
 // every config load while the app outlives them all.
 var app atomic.Pointer[webApp]
 
+// unbuiltPage is what the page hosts serve at every app path when the pwa
+// module carries no build.
+const unbuiltPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Nearhost</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem}code{font-family:ui-monospace,monospace}</style></head>
+<body><h1>This Nearhost was built without its web app.</h1>
+<p>Build the app in nearhost/pwa (<code>npm run build</code>) and point the core at it with go.work, as the README says.</p></body></html>
+`
+
 // SetApp sets the web app the page hosts serve, the build of the pwa
-// module, or clears it with nil. An app without an index.html is no app.
-// While one is set, Home serves it, to any browser at the page hosts, for
+// module, or clears it with nil. A module without an index.html is an
+// unbuilt app: the page hosts answer its paths with a short page saying so
+// and the status 503 (see serveApp). While one is set, Home serves it, to any browser at the page hosts, for
 // every GET and HEAD that the shell's /?k= redirect, documents, pairing and
 // the API leave, other than the server's own paths (see appServerPath): a
 // path naming one of its files gets that file, and any other its
@@ -52,7 +63,7 @@ func SetApp(fsys fs.FS) {
 	}
 	index, err := fs.ReadFile(fsys, "index.html")
 	if err != nil {
-		app.Store(nil)
+		app.Store(&webApp{fsys: fsys, csp: homeCSP})
 		return
 	}
 	css, _ := fs.ReadFile(fsys, appDocumentsCSS)
@@ -72,7 +83,7 @@ func (a *webApp) file(p string) ([]byte, bool) {
 		return nil, false
 	}
 	if name == "index.html" {
-		return a.index, true
+		return a.index, a.index != nil
 	}
 	data, err := fs.ReadFile(a.fsys, name)
 	return data, err == nil
@@ -206,6 +217,18 @@ func (h *Home) serveApp(a *webApp, w http.ResponseWriter, r *http.Request) bool 
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		hdr.Set("Allow", "GET, HEAD")
 		refuse(w, r, report.ProxyMethodNotAllowed, http.StatusMethodNotAllowed)
+		return true
+	}
+	if a.index == nil {
+		hdr.Set("Content-Type", "text/html; charset=utf-8")
+		hdr.Set("Content-Length", strconv.Itoa(len(unbuiltPage)))
+		hdr.Set("Content-Security-Policy", homeCSP)
+		hdr.Set("X-Content-Type-Options", "nosniff")
+		hdr.Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		if r.Method != http.MethodHead {
+			io.WriteString(w, unbuiltPage)
+		}
 		return true
 	}
 	body, ok := a.file(r.URL.Path)

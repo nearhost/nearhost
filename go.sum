@@ -330,6 +330,8 @@ github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
 github.com/nearhost/pwa v0.1.0-beta.3 h1:ldDwtmSCpyNHMB+BxeGbI+GbiKrg5RyuLxw+4lwreuM=
 github.com/nearhost/pwa v0.1.0-beta.3/go.mod h1:0VO2mvmXAFfV41tdZLmD/q4z+hBaWu6k95+UXwhium4=
+github.com/nearhost/pwa v0.1.0-beta.4 h1:VViSnsb4Wydq5q/U68l5+zvswyv3IB4XL5wHjwXApfU=
+github.com/nearhost/pwa v0.1.0-beta.4/go.mod h1:0VO2mvmXAFfV41tdZLmD/q4z+hBaWu6k95+UXwhium4=
 github.com/nlnwa/whatwg-url v0.6.2 h1:jU61lU2ig4LANydbEJmA2nPrtCGiKdtgT0rmMd2VZ/Q=
 github.com/nlnwa/whatwg-url v0.6.2/go.mod h1:x0FPXJzzOEieQtsBT/AKvbiBbQ46YlL6Xa7m02M1ECk=
 github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58 h1:onHthvaw9LFnH4t2DcNVpwGmV9E1BkGknEliJkfwQj0=
