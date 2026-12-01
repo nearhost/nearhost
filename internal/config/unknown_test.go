@@ -141,6 +141,7 @@ func fill(v reflect.Value) {
 func TestSavedConfigHasNoUnknownKeys(t *testing.T) {
 	var c Config
 	fill(reflect.ValueOf(&c).Elem())
+	c.WebApp = nil // retired: Load drops it, so it does not round trip
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := Save(path, &c); err != nil {
 		t.Fatal(err)
