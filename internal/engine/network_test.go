@@ -847,3 +847,32 @@ func TestEngineOpensLinksFollowsTheConfig(t *testing.T) {
 		t.Error("open_locally must make a networked core open links")
 	}
 }
+
+// The proxy is told whether the core opens links from the config's
+// network.open_locally.
+func TestNetworkForFollowsOpenLocally(t *testing.T) {
+	yes, no := true, false
+	for _, c := range []struct {
+		name string
+		open *bool
+		want bool
+	}{
+		{"unset", nil, false},
+		{"false", &no, false},
+		{"true", &yes, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, &config.Config{})
+			n := networkSection("ca")
+			n.OpenLocally = c.open
+			cfg := &config.Config{Network: n}
+			opts, _ := h.eng.networkFor(cfg, 7443)
+			if opts == nil {
+				t.Fatal("no network options")
+			}
+			if opts.OpenLocally != c.want || opts.OpenLocally != cfg.OpensLinks() {
+				t.Errorf("OpenLocally = %v, want %v", opts.OpenLocally, c.want)
+			}
+		})
+	}
+}

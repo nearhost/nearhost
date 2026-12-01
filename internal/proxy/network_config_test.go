@@ -423,3 +423,60 @@ func TestNetworkACMEKeepsDeepNamesOnLocalCA(t *testing.T) {
 		t.Errorf("on-demand patterns = %v, want %v", got, want)
 	}
 }
+
+// homeHandlers finds every page handler in a built config and decodes each
+// into a Home, as Caddy would.
+func homeHandlers(t *testing.T, v any, out *[]*Home) {
+	t.Helper()
+	switch x := v.(type) {
+	case map[string]any:
+		if x["handler"] == homeModule {
+			raw, err := json.Marshal(x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := new(Home)
+			if err := json.Unmarshal(raw, h); err != nil {
+				t.Fatal(err)
+			}
+			*out = append(*out, h)
+		}
+		for _, c := range x {
+			homeHandlers(t, c, out)
+		}
+	case []any:
+		for _, c := range x {
+			homeHandlers(t, c, out)
+		}
+	}
+}
+
+// The page learns from the built config whether the core opens links, so a
+// config change reaches the next session read.
+func TestBuiltPageSaysWhetherTheCoreOpensLinks(t *testing.T) {
+	cases := []struct {
+		name string
+		mod  func(*Options)
+		want bool
+	}{
+		{"not networked", func(o *Options) { o.Network = nil }, true},
+		{"networked", func(o *Options) {}, false},
+		{"networked with open_locally", func(o *Options) { o.Network.OpenLocally = true }, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			opts := netOptions(t)
+			c.mod(&opts)
+			var homes []*Home
+			homeHandlers(t, netJSON(t, netSites, opts), &homes)
+			if len(homes) == 0 {
+				t.Fatal("no page handler in the config")
+			}
+			for _, h := range homes {
+				if got := !h.KeepsLinks; got != c.want {
+					t.Errorf("page opens links = %v, want %v", got, c.want)
+				}
+			}
+		})
+	}
+}
