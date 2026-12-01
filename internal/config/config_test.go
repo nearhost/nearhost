@@ -550,8 +550,9 @@ func TestKeepRunningRoundTrip(t *testing.T) {
 	}
 }
 
-// web_app was a setting once; a config that still has it loads, it does
-// nothing, and Save never writes it back.
+// web_app was a setting once; a config that still has it loads, is not
+// reported as holding an unknown key, can be updated, and never has the key
+// written back.
 func TestOldWebAppSettingIsIgnored(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	for _, content := range []string{"web_app: true\n", "web_app: false\n"} {
@@ -562,12 +563,19 @@ func TestOldWebAppSettingIsIgnored(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: %v", content, err)
 		}
-		if err := Save(path, cfg); err != nil {
-			t.Fatal(err)
+		if cfg.WebApp != nil {
+			t.Errorf("%q: Load kept WebApp", content)
+		}
+		unknown, err := UnknownKeys(path)
+		if err != nil || len(unknown) != 0 {
+			t.Errorf("%q: UnknownKeys = %v, %v; want none", content, unknown, err)
+		}
+		if err := Update(path, func(c *Config) error { c.KeepRunning = ptrTo(true); return nil }); err != nil {
+			t.Fatalf("%q: Update refused: %v", content, err)
 		}
 		raw, _ := os.ReadFile(path)
-		if strings.Contains(string(raw), "web_app") {
-			t.Errorf("%q: saved web_app:\n%s", content, raw)
+		if strings.Contains(string(raw), "web_app") || !strings.Contains(string(raw), "keep_running: true") {
+			t.Errorf("%q: saved:\n%s", content, raw)
 		}
 	}
 }

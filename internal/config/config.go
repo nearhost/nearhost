@@ -440,6 +440,10 @@ type Config struct {
 	// Network, when present and enabled, has the core serve its page and
 	// projects to paired devices on the local network under a domain.
 	Network *Network `yaml:"network,omitempty"`
+	// WebApp is unused. It was a setting once, and the field stays only so
+	// that a config that still has web_app loads and saves instead of being
+	// refused as an unknown key. Parse clears it, so it is never written back.
+	WebApp *bool `yaml:"web_app,omitempty"`
 }
 
 // NotificationsOff reports whether the config holds notifications: false.
@@ -541,6 +545,7 @@ func Parse(data []byte) (*Config, error) {
 	if err := yaml.Unmarshal(data, &c); err != nil {
 		return nil, err
 	}
+	c.WebApp = nil
 	return &c, nil
 }
 
