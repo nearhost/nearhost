@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -393,6 +394,60 @@ func (e *Engine) generatedHostsLocked(runs []*projectRun, taken map[string]bool)
 		}
 	}
 	return out
+}
+
+// passthroughLabel is the label that names the origin of a passthrough in its
+// network name: the server's network label, or the machine's for
+// config.LocalServer, and "local" when that gives nothing.
+func passthroughLabel(origin string, machine string) string {
+	name := origin
+	if origin == config.LocalServer {
+		name = machine
+	}
+	// NetworkLabel answers "project" for a name with nothing usable in it.
+	if !strings.ContainsFunc(name, func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+	}) {
+		return "local"
+	}
+	return config.NetworkLabel(name)
+}
+
+// openPassthroughsLocked lists the passthroughs that are open (not opening or
+// closing), oldest first, so a name clash always goes the same way.
+func (e *Engine) openPassthroughsLocked() []*passthrough {
+	var out []*passthrough
+	for _, p := range e.passthroughs {
+		if !p.opening && !p.closing {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b *passthrough) int {
+		if c := a.Opened.Compare(b.Opened); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// passthroughHostLocked is the name p is served at under the network domain,
+// p<remote port>-<origin label>, or "" when the core is not networked or the
+// name is the page's own, is not valid, is in taken (the hosts of every
+// published site and of the passthroughs named before) or is reserved (see
+// reservedHostsLocked). A name given is added to taken.
+func (e *Engine) passthroughHostLocked(p *passthrough, taken, reserved map[string]bool) string {
+	if e.netOpts == nil {
+		return ""
+	}
+	domain := strings.ToLower(e.netOpts.Domain)
+	machine, _ := machineName()
+	host := fmt.Sprintf("p%d-%s.%s", p.Remote, passthroughLabel(p.Server, machine), domain)
+	if host == "nearhost."+domain || hostname.Valid(host) != nil || taken[host] || reserved[host] {
+		return ""
+	}
+	taken[host] = true
+	return host
 }
 
 // reservedHostsLocked are the names under domain that the primaries of the

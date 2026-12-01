@@ -940,6 +940,15 @@ func (e *Engine) Sites() []proxy.Site {
 // leaving out those of skip. A remote project's site is Forwarded: the
 // proxy's gate decides each request (see gate.go).
 func (e *Engine) sitesLocked(skip *projectRun) []proxy.Site {
+	sites, _ := e.sitesAndPassthroughHostsLocked(skip)
+	return sites
+}
+
+// sitesAndPassthroughHostsLocked is sitesLocked, and the network name of each
+// open passthrough that has one, by passthrough id. The names are worked out
+// after the projects', so a project's hosts, generated names and reserved
+// names win.
+func (e *Engine) sitesAndPassthroughHostsLocked(skip *projectRun) ([]proxy.Site, map[string]string) {
 	var sites []proxy.Site
 	// On a networked core, a project with no host under the network domain
 	// is served there too, each web route at a generated name no published
@@ -993,7 +1002,33 @@ func (e *Engine) sitesLocked(skip *projectRun) []proxy.Site {
 			})
 		}
 	}
-	return sites
+	// A passthrough's site is not Forwarded: the project forward gate does
+	// not know passthroughs, and a dropped forward answers as any dead
+	// upstream does. Like every site of a networked core it is behind the
+	// proxy's device guard.
+	var hosts map[string]string
+	if e.netOpts != nil {
+		reserved := e.reservedHostsLocked(strings.ToLower(e.netOpts.Domain))
+		for _, p := range e.openPassthroughsLocked() {
+			host := e.passthroughHostLocked(p, taken, reserved)
+			if host == "" {
+				continue
+			}
+			if hosts == nil {
+				hosts = map[string]string{}
+			}
+			hosts[p.ID] = host
+			project := p.Label
+			if project == "" {
+				project = fmt.Sprintf("port %d", p.Remote)
+			}
+			sites = append(sites, proxy.Site{
+				Alias: passthroughSiteAlias + p.ID, Hosts: []string{host}, Upstream: fmt.Sprintf("127.0.0.1:%d", p.Local),
+				Project: project, Port: p.Remote, Server: p.Server,
+			})
+		}
+	}
+	return sites, hosts
 }
 
 // Status reports a project's state. A running project whose server is not

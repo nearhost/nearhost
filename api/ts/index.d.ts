@@ -1450,6 +1450,8 @@ export interface components {
             Local: number;
             /** Format: date-time */
             Opened: string;
+            /** @description The passthrough's address on the network; empty when the core is not networked or no name was free. */
+            NetworkURL: string;
         };
         /** @description A folder Nearhost serves documents from. Docs is newest first. */
         Tree: {

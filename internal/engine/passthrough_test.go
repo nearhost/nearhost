@@ -861,3 +861,162 @@ func TestOpenPassthroughGivesUpWhenOnlyRoutePortsAreOffered(t *testing.T) {
 		t.Fatal("the failed open left a passthrough or a port behind")
 	}
 }
+
+// namedPassthroughHarness is an engine with a connected server "hera", on
+// cfg's network (none when nil), recording each apply of the sites.
+func namedPassthroughHarness(t *testing.T, network *config.Network, projects ...config.Project) (*harness, *proxyOps) {
+	t.Helper()
+	cfg := &config.Config{
+		Servers:  []config.Server{{Name: "hera", SSHHost: "hera"}},
+		Projects: projects,
+		Network:  network,
+	}
+	h := buildHarness(t, cfg, nil)
+	if err := h.eng.Start(bg); err != nil {
+		t.Fatal(err)
+	}
+	ops := watchProxy(h, false)
+	sess, err := h.eng.ensureSession(cfg.Servers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WaitUntil(t, 5*time.Second, func() bool { return sess.Status() == transport.StatusConnected }, "hera connected")
+	return h, ops
+}
+
+func namedSpec() PassthroughSpec {
+	return PassthroughSpec{ID: "n1", Server: "hera", Requester: "claude-code", Label: "web", Remote: 5173}
+}
+
+func passthroughSite(h *harness, host string) (found bool, site int) {
+	for i, s := range h.eng.Sites() {
+		if slices.Contains(s.Hosts, host) {
+			return true, i
+		}
+	}
+	return false, 0
+}
+
+func TestPassthroughGetsANetworkName(t *testing.T) {
+	h, _ := namedPassthroughHarness(t, networkSection("ca"))
+	got, err := h.eng.OpenPassthrough(bg, namedSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := fmt.Sprintf("https://p5173-hera.lab.example.dev:%d", h.httpsPort)
+	if got.NetworkURL != url {
+		t.Fatalf("opened NetworkURL = %q", got.NetworkURL)
+	}
+	list := h.eng.Passthroughs("")
+	if len(list) != 1 || list[0].NetworkURL != url {
+		t.Fatalf("Passthroughs = %+v", list)
+	}
+	ok, i := passthroughSite(h, "p5173-hera.lab.example.dev")
+	if !ok {
+		t.Fatalf("no site for the name: %+v", h.eng.Sites())
+	}
+	s := h.eng.Sites()[i]
+	if !IsPassthroughSite(s) || s.Alias == "" || s.Upstream != fmt.Sprintf("127.0.0.1:%d", got.Local) || s.Forwarded || s.Server != "hera" || s.Port != 5173 || s.Project != "web" {
+		t.Fatalf("site = %+v", s)
+	}
+}
+
+func TestPassthroughNameGoesWithIt(t *testing.T) {
+	h, ops := namedPassthroughHarness(t, networkSection("ca"))
+	if _, err := h.eng.OpenPassthrough(bg, namedSpec()); err != nil {
+		t.Fatal(err)
+	}
+	// Opening applied the sites with the name.
+	applies := func() int { return strings.Count(strings.Join(ops.list(), ","), "apply") }
+	opened := applies()
+	if err := h.eng.ClosePassthrough(bg, "n1", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := passthroughSite(h, "p5173-hera.lab.example.dev"); ok {
+		t.Fatal("the closed passthrough still has a site")
+	}
+	if applies() <= opened {
+		t.Fatalf("the close did not apply the sites: %v", ops.list())
+	}
+}
+
+func TestPassthroughOpenAppliesSites(t *testing.T) {
+	h, ops := namedPassthroughHarness(t, networkSection("ca"))
+	before := len(ops.list())
+	if _, err := h.eng.OpenPassthrough(bg, namedSpec()); err != nil {
+		t.Fatal(err)
+	}
+	if len(ops.list()) <= before {
+		t.Fatalf("opening did not apply the sites: %v", ops.list())
+	}
+}
+
+func TestPassthroughNeverTakesAProjectName(t *testing.T) {
+	h, _ := namedPassthroughHarness(t, networkSection("ca"), localProject("p5173-hera", upstream(t, "p")))
+	got, err := h.eng.OpenPassthrough(bg, namedSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NetworkURL != "" {
+		t.Fatalf("NetworkURL = %q", got.NetworkURL)
+	}
+	if ok, _ := passthroughSite(h, "p5173-hera.lab.example.dev"); ok {
+		t.Fatal("a site took the project's name")
+	}
+	if l := h.eng.Passthroughs(""); len(l) != 1 || l[0].NetworkURL != "" {
+		t.Fatalf("Passthroughs = %+v", l)
+	}
+}
+
+func TestNoPassthroughNamesWhenNotNetworked(t *testing.T) {
+	h, _ := namedPassthroughHarness(t, nil)
+	got, err := h.eng.OpenPassthrough(bg, namedSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NetworkURL != "" || len(h.eng.Sites()) != 0 {
+		t.Fatalf("NetworkURL %q, sites %+v", got.NetworkURL, h.eng.Sites())
+	}
+}
+
+func TestPassthroughNamesFollowTheNetwork(t *testing.T) {
+	h, _ := namedPassthroughHarness(t, networkSection("ca"))
+	if _, err := h.eng.OpenPassthrough(bg, namedSpec()); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Servers: []config.Server{{Name: "hera", SSHHost: "hera"}}, Network: networkSection("ca")}
+	cfg.Network.Domain = "other.example.dev"
+	if err := h.eng.Apply(bg, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if l := h.eng.Passthroughs(""); len(l) != 1 || l[0].NetworkURL != fmt.Sprintf("https://p5173-hera.other.example.dev:%d", h.httpsPort) {
+		t.Fatalf("Passthroughs = %+v", l)
+	}
+	if ok, _ := passthroughSite(h, "p5173-hera.other.example.dev"); !ok {
+		t.Fatalf("site did not move: %+v", h.eng.Sites())
+	}
+	if ok, _ := passthroughSite(h, "p5173-hera.lab.example.dev"); ok {
+		t.Fatal("the old name still has a site")
+	}
+	cfg.Network = nil
+	if err := h.eng.Apply(bg, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if l := h.eng.Passthroughs(""); len(l) != 1 || l[0].NetworkURL != "" || len(h.eng.Sites()) != 0 {
+		t.Fatalf("Passthroughs = %+v, sites %+v", l, h.eng.Sites())
+	}
+}
+
+func TestPassthroughLabel(t *testing.T) {
+	for _, c := range []struct{ origin, machine, want string }{
+		{"hera", "leto", "hera"},
+		{"My Server", "leto", "my-server"},
+		{config.LocalServer, "leto", "leto"},
+		{config.LocalServer, "", "local"},
+		{config.LocalServer, "!!!", "local"},
+	} {
+		if got := passthroughLabel(c.origin, c.machine); got != c.want {
+			t.Errorf("passthroughLabel(%q, %q) = %q, want %q", c.origin, c.machine, got, c.want)
+		}
+	}
+}
