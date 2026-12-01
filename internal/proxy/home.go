@@ -55,6 +55,10 @@ type Home struct {
 	StorageRoot string `json:"storage_root,omitempty"`
 	// Machine is this machine's name, shown on the pair page.
 	Machine string `json:"machine,omitempty"`
+	// KeepsLinks is set on a networked core that does not open links on its
+	// own machine. It is a negative so a core that is not networked, whose
+	// page is built without it, opens them.
+	KeepsLinks bool `json:"keeps_links,omitempty"`
 }
 
 // CaddyModule implements caddy.Module.

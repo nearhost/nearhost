@@ -133,6 +133,7 @@ func (e *Engine) networkFor(cfg *config.Config, webPort int) (*proxy.NetworkOpti
 		Certificates: n.CertSource(),
 		Allow:        append([]string(nil), n.AllowRanges()...),
 		Listen:       true,
+		OpenLocally:  cfg.OpensLinks(),
 	}
 	if name, err := machineName(); err == nil {
 		opts.Machine = name

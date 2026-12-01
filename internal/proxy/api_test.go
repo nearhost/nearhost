@@ -698,3 +698,31 @@ func TestAPITokenChangesWhenADeviceIsPairedAgain(t *testing.T) {
 		t.Errorf("new token: status %d", w.Code)
 	}
 }
+
+func TestSessionSaysWhetherTheCoreOpensLinks(t *testing.T) {
+	cases := []struct {
+		name string
+		home func() *Home
+		want bool
+	}{
+		{"not networked", func() *Home { return &Home{Version: "1.2.3", WebPort: 7443} }, true},
+		{"networked", func() *Home { h := netHome(); h.KeepsLinks = true; return h }, false},
+		{"networked with open_locally", netHome, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			secret := freshSecret(t)
+			setFakeAPI(t)
+			var w *httptest.ResponseRecorder
+			if h := c.home(); h.NetworkHost == "" {
+				w = serveHomeRequest(t, withCookie("/api/v1/session", secret))
+			} else {
+				setFakeDevices(t)
+				w = serveNet(t, h, withDevice(netRequest("GET", "/api/v1/session", nil), "good-token"))
+			}
+			if got := sessionOf(t, w).OpensLinks; got != c.want {
+				t.Errorf("opensLinks %v, want %v", got, c.want)
+			}
+		})
+	}
+}

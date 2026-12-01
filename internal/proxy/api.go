@@ -188,6 +188,10 @@ type Session struct {
 	Networked bool `json:"networked"`
 	// Machine is this machine's name, empty when unknown.
 	Machine string `json:"machine"`
+	// OpensLinks reports whether the core opens what agents show in a
+	// browser on its own machine. A networked core does not, unless
+	// network.open_locally is set: the app shows those things instead.
+	OpensLinks bool `json:"opensLinks"`
 }
 
 // serveSession answers GET and HEAD with the Session of r, which has
@@ -203,7 +207,7 @@ func (h *Home) serveSession(w http.ResponseWriter, r *http.Request) {
 		report.WriteProblemStatus(w, report.Errorf(report.Unexpected, "The session could not be read: %v", err), http.StatusInternalServerError, nil)
 		return
 	}
-	s := Session{CSRF: token, Networked: h.NetworkHost != "", Machine: h.Machine}
+	s := Session{CSRF: token, Networked: h.NetworkHost != "", Machine: h.Machine, OpensLinks: !h.KeepsLinks}
 	if dev, ok := h.pairedDevice(r); ok {
 		s.Device = dev.Name
 	}
