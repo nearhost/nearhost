@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -728,9 +727,9 @@ func TestApprovalLinesDoNotWaitForTheOutput(t *testing.T) {
 	}
 }
 
-// With its page served, the core takes an answer given on the page: a Yes
-// posted through the proxy, with the page's cookie, origin and token,
-// opens the document the agent asked to show.
+// The core takes an answer given from the page: a Yes posted to the network
+// API through the proxy, as the web app does, with the page's cookie, origin
+// and token, opens the document the agent asked to show.
 func TestCorePageAnswersAnAgent(t *testing.T) {
 	engines := make(chan *engine.Engine, 1)
 	opened := make(chan string, 1)
@@ -759,36 +758,49 @@ func TestCorePageAnswersAnAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var view string
 	testutil.WaitUntil(t, 10*time.Second, func() bool {
-		resp, err := c.Get(keyed + "&next=/approve/" + id)
+		resp, err := c.Get(keyed)
 		if err != nil {
 			return false
 		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		view = string(b)
-		return resp.StatusCode == 200 && strings.Contains(view, "docs/p.md")
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}, "the page to take its key")
+	var session proxy.Session
+	{
+		resp, err := c.Get(base + "/api/v1/session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = json.NewDecoder(resp.Body).Decode(&session)
+		resp.Body.Close()
+		if err != nil || session.CSRF == "" {
+			t.Fatalf("the session has no token: %+v, %v", session, err)
+		}
+	}
+	// The request is known to the core once it answered 202, but the page
+	// may not have it yet; a 404 means try again.
+	var status204 int
+	var body []byte
+	testutil.WaitUntil(t, 10*time.Second, func() bool {
+		req, err := http.NewRequest("POST", base+"/api/v1/documents/requests/"+id+"/answer", strings.NewReader(`{"answer":"yes"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", base)
+		req.Header.Set("X-Nearhost-CSRF", session.CSRF)
+		resp, err := c.Do(req)
+		if err != nil {
+			return false
+		}
+		body, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		status204 = resp.StatusCode
+		return status204 != http.StatusNotFound
 	}, "the approval on the page")
-	m := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`).FindStringSubmatch(view)
-	if m == nil {
-		t.Fatalf("the approval has no token:\n%s", view)
-	}
-	form := url.Values{"csrf": {m[1]}, "answer": {"yes"}}
-	req, err := http.NewRequest("POST", base+"/approve/"+id, strings.NewReader(form.Encode()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Origin", base)
-	resp, err := c.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(b), "Answered: Yes.") {
-		t.Fatalf("POST /approve/%s: %d\n%s", id, resp.StatusCode, b)
+	if status204 != http.StatusNoContent {
+		t.Fatalf("POST /api/v1/documents/requests/%s/answer: %d\n%s", id, status204, body)
 	}
 	doc := getJSON(t, sock, "/v1/documents/"+id+"?wait=1")
 	if doc["state"] != "open" {
