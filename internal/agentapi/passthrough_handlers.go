@@ -184,7 +184,7 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	ctx, cancel := detached(r.Context(), OpenTimeout)
-	local, err := s.opts.Passer.Open(ctx, p)
+	local, netURL, err := s.opts.Passer.Open(ctx, p)
 	cancel()
 	s.mu.Lock()
 	rec.opening = false
@@ -209,7 +209,7 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, failed(report.AgentClosedWhileOpening, closedWhileOpening(rec, closeErr)))
 		return
 	}
-	s.openPassLocked(rec, local, "")
+	s.openPassLocked(rec, local, netURL, "")
 	out := s.viewLocked(rec, false)
 	p.Local = local
 	if s.reviewer != nil {
@@ -294,6 +294,9 @@ func (s *Server) viewLocked(r *passRecord, full bool) map[string]any {
 	}
 	if r.state == StateOpen {
 		out["url"], out["local_port"] = localURL(r.local), r.local
+		if r.netURL != "" {
+			out["network_url"] = r.netURL
+		}
 	}
 	// The token is given once, also to a request its session closed while
 	// Always allow was saved, as the grant stands.

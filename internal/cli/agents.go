@@ -418,21 +418,21 @@ type passer struct {
 }
 
 // Open forwards p.Remote on p.Origin through the engine.
-func (s passer) Open(ctx context.Context, p agentapi.Passthrough) (int, error) {
+func (s passer) Open(ctx context.Context, p agentapi.Passthrough) (int, string, error) {
 	eng := s.eng.Load()
 	if eng == nil {
-		return 0, agentapi.ErrNotConnected
+		return 0, "", agentapi.ErrNotConnected
 	}
 	got, err := eng.OpenPassthrough(ctx, engine.PassthroughSpec{
 		ID: p.ID, Server: p.Origin, Requester: p.Requester, Session: p.Session, Label: p.Label, Remote: p.Remote,
 	})
 	if errors.Is(err, engine.ErrNotConnected) {
-		return 0, fmt.Errorf("%w: %w", agentapi.ErrNotConnected, err)
+		return 0, "", fmt.Errorf("%w: %w", agentapi.ErrNotConnected, err)
 	}
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return got.Local, nil
+	return got.Local, got.NetworkURL, nil
 }
 
 // Close closes the passthrough id, because the agent asked.
@@ -454,7 +454,7 @@ func (s passer) List(origin string) []agentapi.Passthrough {
 	for _, p := range eng.Passthroughs(origin) {
 		out = append(out, agentapi.Passthrough{
 			ID: p.ID, Origin: p.Server, Requester: p.Requester, Session: p.Session, Label: p.Label,
-			Remote: p.Remote, Local: p.Local, Opened: p.Opened,
+			Remote: p.Remote, Local: p.Local, NetworkURL: p.NetworkURL, Opened: p.Opened,
 		})
 	}
 	return out
