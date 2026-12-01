@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/nearhost/nearhost/internal/report"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -942,5 +943,32 @@ func TestBadConfigWarning(t *testing.T) {
 	w = badConfig("/c/config.yaml", errors.New("boom"))
 	if w.Code != report.ConfigInvalid || w.Title != "/c/config.yaml: boom; still serving the last good config" {
 		t.Errorf("plain error %+v", w)
+	}
+}
+
+// The web app is set before the engine starts, so no page host answers with
+// the "built without its web app" page while the core comes up.
+func TestCoreSetsTheAppBeforeTheEngineStarts(t *testing.T) {
+	orig := webAppFS
+	t.Cleanup(func() { webAppFS = orig })
+	var setBeforeStart atomic.Bool
+	var set atomic.Bool
+	webAppFS = func() fs.FS { set.Store(true); return orig() }
+	u := newUpRun(t, &config.Config{Projects: []config.Project{localProject("web", testutil.Upstream(t, "web"), true)}})
+	u.noHosts = true
+	u.adjust = func(b *upBackend) {
+		start := b.start
+		b.start = func(eng *engine.Engine, ctx context.Context) error {
+			setBeforeStart.Store(set.Load())
+			return start(eng, ctx)
+		}
+	}
+	u.start()
+	u.waitFor("Serving until interrupted")
+	if err := u.stop(); err != nil {
+		t.Fatalf("up returned %v; output:\n%s", err, u.out.String())
+	}
+	if !setBeforeStart.Load() {
+		t.Error("the app was not set before the engine started")
 	}
 }

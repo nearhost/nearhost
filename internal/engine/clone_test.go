@@ -27,7 +27,8 @@ func TestCloneConfigCopiesEveryField(t *testing.T) {
 	}
 	orig := reflect.ValueOf(cfg).Elem()
 	for i := 0; i < orig.NumField(); i++ {
-		if orig.Field(i).IsZero() {
+		// WebApp is retired: Load clears it, so there is nothing to copy.
+		if orig.Field(i).IsZero() && orig.Type().Field(i).Name != "WebApp" {
 			t.Fatalf("the test's configuration leaves %s unset; set it so the copy of it is checked", orig.Type().Field(i).Name)
 		}
 	}
@@ -39,6 +40,9 @@ func TestCloneConfigCopiesEveryField(t *testing.T) {
 	copied := reflect.ValueOf(out).Elem()
 	for i := 0; i < orig.NumField(); i++ {
 		name := orig.Type().Field(i).Name
+		if name == "WebApp" {
+			continue
+		}
 		a, b := orig.Field(i), copied.Field(i)
 		switch a.Kind() {
 		case reflect.Pointer:

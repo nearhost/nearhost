@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/nearhost/nearhost/internal/config"
@@ -2017,13 +2018,14 @@ func TestStartingADisabledProjectAsksForItsOwnHosts(t *testing.T) {
 	}
 }
 
-// Nearhost's page answers on its own port, before any project starts,
-// while one runs and after the last one stops. The engine is given no web
-// app here, so the page is the core's own "built without its web app" page.
-// localhost on the HTTPS port is not the page's.
+// Nearhost's page, the web app, answers on its own port, before any project
+// starts, while one runs and after the last one stops. localhost on the HTTPS port is not the page's.
 func TestPageIsServedOnTheWebPort(t *testing.T) {
+	proxy.SetApp(fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Nearhost</title><p>the web app")}})
+	t.Cleanup(func() { proxy.SetApp(nil) })
 	web := localProject("web", upstream(t, "ok"))
 	h := buildHarness(t, &config.Config{Projects: []config.Project{web}}, func(o *Options) {
+		o.Version = "4.5.6-engine"
 		o.WebPort = testutil.ProxyPort(t)
 	})
 	if err := h.eng.Start(bg); err != nil {
@@ -2031,8 +2033,8 @@ func TestPageIsServedOnTheWebPort(t *testing.T) {
 	}
 	page := func(when string) {
 		t.Helper()
-		if code, body := h.pageEventually(t); code != http.StatusServiceUnavailable || !strings.Contains(body, "This Nearhost was built without its web app.") {
-			t.Fatalf("the page %s: status %d, want 503 with the unbuilt app's page:\n%s", when, code, body)
+		if code, body := h.pageEventually(t); code != 200 || !strings.Contains(body, "the web app") {
+			t.Fatalf("the page %s: status %d, body %q, want the web app", when, code, body)
 		}
 	}
 	page("before any project")

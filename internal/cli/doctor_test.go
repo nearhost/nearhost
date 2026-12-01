@@ -936,6 +936,27 @@ func TestDoctorWarnsAboutUnknownConfigKeys(t *testing.T) {
 		"ok    hosts block      2 names\n")
 }
 
+// web_app is no longer a setting, but a config that still has it saves, so
+// doctor does not call it unknown.
+func TestDoctorDoesNotWarnAboutTheOldWebAppKey(t *testing.T) {
+	path := doctorConfig(t)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, "web_app: true\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := healthy()
+	out, err := execute(t, newDoctorCmd(f.backend()), "doctor")
+	if err != nil {
+		t.Fatalf("doctor: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "web_app") || strings.Contains(out, "does not know") {
+		t.Errorf("doctor warned about web_app:\n%s", out)
+	}
+}
+
 // portLine is the report line of the check named name, "" when there is none.
 func portLine(out, name string) string {
 	for _, line := range strings.Split(out, "\n") {
