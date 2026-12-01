@@ -1,8 +1,12 @@
 name: snyk-code
-# Snyk Code (static analysis) over the repository, with its findings sent to
-# GitHub code scanning, so they show in the Security tab and on pull requests.
-# Snyk's GitHub app watches dependencies and runs its own PR checks; this adds
-# the code findings to GitHub's own list.
+# Snyk Code (static analysis) over the repository. Its findings go to GitHub
+# code scanning, so they show in the Security tab and on pull requests.
+#
+# On a pull request the job fails only when the pull request adds a
+# high-severity finding that its base branch does not have, so findings
+# already reviewed and dismissed do not block every pull request. When Snyk
+# cannot be reached the job warns and passes: the check was not available.
+# Pushes to main and the weekly run only report.
 on:
   push:
     branches: [main]
@@ -14,34 +18,67 @@ permissions:
   contents: read
 jobs:
   code:
+    # A pull request from a fork gets no secrets, so it is not scanned.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     permissions:
       contents: read
       security-events: write
+    env:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+      # The nearhost org, where Snyk Code is enabled.
+      SNYK_CFG_ORG: nearhost
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: snyk/actions/setup@11b673cfb4b0dc0d860a1323caa199d54950dcce # master 2026-10-07
         with:
           snyk-version: v1.1309.0
-      # A pull request from a fork gets no secrets: it is left to the
-      # maintainers to scan. snyk exits 1 when it finds issues, which go to
-      # code scanning rather than failing here; 2 and 3 mean the scan failed.
+      # snyk exits 0 with no findings, 1 with findings, 2 when the scan
+      # failed and 3 when there was nothing it could scan.
       - id: scan
-        env:
-          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-          # The token's own default org is a personal one, without Snyk Code.
-          SNYK_CFG_ORG: nearhost
         run: |
           if [ -z "$SNYK_TOKEN" ]; then
-            echo "::notice title=Code not scanned::No SNYK_TOKEN secret here, so Snyk Code did not run."
+            echo "::warning title=Code not scanned::No SNYK_TOKEN secret here, so Snyk Code did not run."
             exit 0
           fi
           status=0
           snyk code test --sarif-file-output=snyk-code.sarif || status=$?
-          [ "$status" -le 1 ] || exit "$status"
-          echo "sarif=true" >> "$GITHUB_OUTPUT"
+          case $status in
+            0|1) echo "sarif=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "::notice title=Code not scanned::Snyk Code found nothing it could scan." ;;
+            *) echo "::warning title=Code not scanned::Snyk Code could not scan this (exit $status), so this check passed without it." ;;
+          esac
       - if: steps.scan.outputs.sarif == 'true'
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: snyk-code.sarif
           category: snyk-code
+      # Scans the base branch too, and fails on each high-severity finding
+      # whose identity the base does not have. The identity holds when lines
+      # move, unlike a finding's line or its other fingerprints.
+      - if: steps.scan.outputs.sarif == 'true' && github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .snyk-base
+      - if: steps.scan.outputs.sarif == 'true' && github.event_name == 'pull_request'
+        run: |
+          status=0
+          (cd .snyk-base && snyk code test --sarif-file-output=../snyk-base.sarif) > /dev/null || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::warning title=Base not scanned::Snyk Code could not scan the base branch (exit $status), so new findings were not checked."
+            exit 0
+          fi
+          jq -r --slurpfile base snyk-base.sarif '
+            ([$base[0].runs[].results[] | .fingerprints.identity]) as $known
+            | .runs[].results[]
+            | select(.level == "error" and (.fingerprints.identity as $i | $known | index($i) | not))
+            | .locations[0].physicalLocation as $p
+            | "::error file=\($p.artifactLocation.uri),line=\($p.region.startLine // 1),title=Snyk Code: \(.ruleId)::\(.message.text | gsub("\\s+"; " "))"
+          ' snyk-code.sarif > new.txt
+          if [ -s new.txt ]; then
+            cat new.txt
+            echo "This pull request adds $(wc -l < new.txt) high-severity Snyk Code finding(s)."
+            exit 1
+          fi
+          echo "No new high-severity Snyk Code findings."
