@@ -1,12 +1,7 @@
 package proxy
 
 import (
-	"bytes"
-	_ "embed"
-	"html/template"
 	"net/http"
-	"strconv"
-	"strings"
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
@@ -34,14 +29,6 @@ func pageHosts() []string {
 // even if a later version of the page forgets.
 const homeCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-//go:embed home/index.html
-var homeHTML string
-
-// homePage is parsed once, at start-up, so a broken page fails every test
-// rather than a request. html/template escapes the version for the HTML
-// text it lands in.
-var homePage = template.Must(template.New("home").Parse(homeHTML))
-
 func init() {
 	caddy.RegisterModule(Home{})
 }
@@ -68,13 +55,6 @@ type Home struct {
 	StorageRoot string `json:"storage_root,omitempty"`
 	// Machine is this machine's name, shown on the pair page.
 	Machine string `json:"machine,omitempty"`
-
-	// page is the page with no documents listed, rendered in Provision.
-	page []byte
-
-	// manifest is the shell's file that depends on the machine, rendered
-	// in Provision (see serveShell).
-	manifest []byte
 }
 
 // CaddyModule implements caddy.Module.
@@ -85,68 +65,22 @@ func (Home) CaddyModule() caddy.ModuleInfo {
 	}
 }
 
-// Provision implements caddy.Provisioner. Without documents the page
-// depends only on the version and the web port, so it is rendered once per
-// config load, not per request.
-func (h *Home) Provision(caddy.Context) error {
-	page, err := h.render(nil, nil, false)
-	if err != nil {
-		return err
-	}
-	h.page = page
-	return h.renderShell()
-}
-
-// render renders the page for r with trees listed under its links. It
-// names the address r was asked at: the network page's at the network host,
-// and nearhost.localhost's everywhere else, and for a nil r.
-func (h *Home) render(r *http.Request, trees []HomeTree, notPaired bool) ([]byte, error) {
-	v := h.Version
-	if v == "" {
-		v = "dev"
-	}
-	addr := "nearhost.localhost:" + strconv.Itoa(h.WebPort)
-	if r != nil && h.atNetworkHost(r) {
-		addr = strings.ToLower(h.NetworkHost)
-		if h.WebPort != 0 {
-			addr += ":" + strconv.Itoa(h.WebPort)
-		}
-	}
-	var buf bytes.Buffer
-	if err := homePage.Execute(&buf, struct {
-		Version string
-		// Address is the page's address, host and port, at the host it
-		// was asked at.
-		Address string
-		Trees   []HomeTree
-		// NotPaired is set for a request at the network host from a
-		// device that is not paired.
-		NotPaired bool
-	}{v, addr, trees, notPaired}); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
+// Provision implements caddy.Provisioner. There is nothing to prepare: the
+// page is the web app (see SetApp).
+func (h *Home) Provision(caddy.Context) error { return nil }
 
 // ServeHTTP implements caddyhttp.MiddlewareHandler. Paths below /d/ go to
 // the documents handler SetDocuments stored, which sets its own headers; a
 // successful answer there at hostname.PageHost also gives the browser the
-// page cookie, as the link proves it was given a document. Paths of the
-// console SetConsole stored go to it through the gate (see serveConsole),
-// after pairing's paths (see servePairing);
-// while none is stored they are not found. Otherwise only / exists, and
-// only GET and HEAD read it. /?k=<secret> gives the cookie for the right
-// secret and sends the browser on to /, or to the approval or change named
-// by next. With the cookie, / is the console's when one is stored, and
-// otherwise lists the documents' trees, rendered per request; any other
-// browser gets the page with no list, which shows nothing of the documents,
-// not even whether any are. The cookie is given and read at
-// hostname.PageHost alone (see setPageCookie): at localhost, /?k= redirects
-// and sets nothing, / never lists, and the console's paths are locked.
-// While a web app is set (see SetApp), it answers every GET and HEAD that
-// the shell, documents, pairing, the API and /?k= leave, other than the
-// server's own paths, and any other method there is not allowed: the
-// console and today's page are not served.
+// page cookie, as the link proves it was given a document. Pairing's paths
+// and the API's go to their own handlers. The web app, set by SetApp, answers
+// every other GET and HEAD at the page hosts, other than the server's own
+// paths, and any other method there is not allowed; with none set, the page
+// hosts say the build has no app (see serveApp). /?k=<secret> gives the
+// cookie for the right secret and sends the browser on to /, or to the
+// approval or change named by next. The cookie is
+// given and read at hostname.PageHost alone (see setPageCookie): at
+// localhost, /?k= redirects and sets nothing.
 func (h *Home) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Handler) error {
 	if h.serveShell(w, r) {
 		return nil
@@ -167,33 +101,20 @@ func (h *Home) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Han
 	if h.servePairing(w, r) {
 		return nil
 	}
-	// Matched escaped, as the console's paths are.
+	// Matched escaped, as the app's server paths are.
 	if isAPIPath(r.URL.EscapedPath()) {
 		h.serveAPI(w, r)
 		return nil
 	}
-	// The web app, while one is set, answers what is left at the page
-	// hosts, before the console: its own routes are the console's.
-	if a := currentApp(); a != nil && h.atShellHost(r) && h.serveApp(a, w, r) {
+	a := currentApp()
+	if a == nil {
+		a = unbuiltApp
+	}
+	if h.atShellHost(r) && h.serveApp(a, w, r) {
 		return nil
 	}
-	con := currentConsole()
 	if r.URL.Path != "/" {
-		// Matched escaped: a %2F in a name stays inside its segment.
-		ok, post := consoleRoute(r.URL.EscapedPath())
-		switch {
-		case !ok || con == nil:
-			refuse(w, r, report.ProxyNotFound, http.StatusNotFound)
-		case r.Method == http.MethodGet || r.Method == http.MethodHead || (post && r.Method == http.MethodPost):
-			h.serveConsole(con, w, r)
-		default:
-			if post {
-				w.Header().Set("Allow", "GET, HEAD, POST")
-			} else {
-				w.Header().Set("Allow", "GET, HEAD")
-			}
-			refuse(w, r, report.ProxyMethodNotAllowed, http.StatusMethodNotAllowed)
-		}
+		refuse(w, r, report.ProxyNotFound, http.StatusNotFound)
 		return nil
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -214,42 +135,8 @@ func (h *Home) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Han
 		w.WriteHeader(http.StatusSeeOther)
 		return nil
 	}
-	// With the cookie, / is the console's when one is set; without, it is
-	// the page as it always was, which shows nothing of the console.
-	if con != nil && h.pageAuthorized(r) {
-		h.serveConsole(con, w, r)
-		return nil
-	}
-	page := h.page
-	if h.atNetworkHost(r) {
-		_, paired := h.pairedDevice(r)
-		var err error
-		if page, err = h.render(r, nil, !paired); err != nil {
-			return err
-		}
-	}
-	if h.pageAuthorized(r) {
-		if trees := homeTrees(); len(trees) > 0 {
-			var err error
-			if page, err = h.render(r, trees, false); err != nil {
-				return err
-			}
-		}
-	}
-	hdr.Set("Content-Type", "text/html; charset=utf-8")
-	hdr.Set("Content-Length", strconv.Itoa(len(page)))
-	hdr.Set("Content-Security-Policy", homeCSP)
-	hdr.Set("X-Content-Type-Options", "nosniff")
-	// The footer names the running version, which changes on upgrade, and
-	// the list depends on the cookie.
-	hdr.Set("Cache-Control", "no-cache")
-	hdr.Set("Vary", "Cookie")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return nil
-	}
-	_, err := w.Write(page)
-	return err
+	refuse(w, r, report.ProxyNotFound, http.StatusNotFound)
+	return nil
 }
 
 // cookieOnSuccess adds the page cookie to a document's response when its

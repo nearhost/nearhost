@@ -177,6 +177,7 @@ func TestPageListensOnLoopbackOnUnix(t *testing.T) {
 // The page answers on 127.0.0.1, and a connection to another of this
 // machine's addresses on its port is refused by the kernel.
 func TestPageRefusesConnectionsOffLoopback(t *testing.T) {
+	setTestApp(t)
 	h := startProxyOpts(t, []Site{{Alias: "a.test", Hosts: []string{"a.test"}, Upstream: addr(named(t, "project"))}}, Options{WebPort: freePort(t)})
 	h.pageAnswers(t, "127.0.0.1")
 	tried := 0
@@ -208,6 +209,7 @@ func TestPageRefusesConnectionsOffLoopback(t *testing.T) {
 // below 1024, it answers on loopback and gives a client on another address
 // nothing: the connection is accepted and dropped.
 func TestWildcardPageDropsClientsOffLoopback(t *testing.T) {
+	setTestApp(t)
 	orig := pageAddrs
 	pageAddrs = netbind.ServeAddrs
 	t.Cleanup(func() { pageAddrs = orig })
@@ -240,6 +242,7 @@ func TestWildcardPageDropsClientsOffLoopback(t *testing.T) {
 // A machine without the IPv6 loopback still serves the page, on 127.0.0.1
 // alone.
 func TestPageWithoutIPv6Loopback(t *testing.T) {
+	setTestApp(t)
 	orig := pageAddrs
 	var asked []string
 	pageAddrs = func(port int) []string {

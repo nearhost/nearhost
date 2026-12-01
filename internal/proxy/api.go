@@ -47,7 +47,7 @@ type apiHandler struct {
 }
 
 // api holds what SetAPI stored last, nil while nothing is set. It is
-// package-level, as console is, because Caddy builds a new Home on every
+// package-level, as app is, because Caddy builds a new Home on every
 // config load while the API outlives them all.
 var api atomic.Pointer[apiHandler]
 

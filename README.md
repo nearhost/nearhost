@@ -320,7 +320,6 @@ make -C ../presets check NEARHOST="$PWD/nearhost"
 | `cmd/nearhost` | The entry point |
 | `internal/cli` | Commands, flags and prompts, and the background Nearhost (`daemon`) |
 | `internal/control` | The background Nearhost's local API and event stream |
-| `internal/page` | Nearhost's page: status and approvals |
 | `internal/service` | The login service (launchd, systemd, Task Scheduler) |
 | `internal/update` | Checking for and installing a newer release |
 | `internal/doctor` | Checks of a project's setup |

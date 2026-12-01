@@ -163,7 +163,7 @@ func servePairForm(w http.ResponseWriter, r *http.Request, f pairForm, status in
 	hdr := w.Header()
 	hdr.Set("Content-Type", "text/html; charset=utf-8")
 	hdr.Set("Content-Length", strconv.Itoa(buf.Len()))
-	hdr.Set("Content-Security-Policy", consoleCSP)
+	hdr.Set("Content-Security-Policy", formCSP)
 	hdr.Set("X-Content-Type-Options", "nosniff")
 	hdr.Set("Cache-Control", "no-store")
 	// The code in the path goes to no other site as a referrer. Not
@@ -195,7 +195,7 @@ func (h *Home) servePairPost(w http.ResponseWriter, r *http.Request, d DeviceAut
 		tooManyTries(w, r)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, consoleFormBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, formBytes)
 	if err := r.ParseForm(); err != nil {
 		forbid(w, r)
 		return

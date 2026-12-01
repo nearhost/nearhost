@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +92,7 @@ type pageReply struct {
 	status int
 	url    string
 	body   string
+	header http.Header
 }
 
 // do asks the page with method for target, which may be a full address or a
@@ -101,21 +101,30 @@ type pageReply struct {
 // address, which may hold the page's key.
 func (s *sandbox) do(c *http.Client, method, target string, form url.Values, header http.Header) pageReply {
 	s.t.Helper()
+	if form == nil {
+		return s.doBody(c, method, target, "", "", header)
+	}
+	return s.doBody(c, method, target, "application/x-www-form-urlencoded", form.Encode(), header)
+}
+
+// doBody is do with a body of the given content type, none when it is "".
+func (s *sandbox) doBody(c *http.Client, method, target, contentType, body string, header http.Header) pageReply {
+	s.t.Helper()
 	if strings.HasPrefix(target, "/") {
 		target = s.pageBase() + target
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), stepWait)
 	defer cancel()
-	var body io.Reader
-	if form != nil {
-		body = strings.NewReader(form.Encode())
+	var in io.Reader
+	if contentType != "" {
+		in = strings.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	req, err := http.NewRequestWithContext(ctx, method, target, in)
 	if err != nil {
 		s.t.Fatalf("a request to the page: %v", withoutURL(err))
 	}
-	if form != nil {
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	for k, v := range header {
 		req.Header[k] = v
@@ -129,7 +138,7 @@ func (s *sandbox) do(c *http.Client, method, target string, form url.Values, hea
 	if err != nil {
 		s.t.Fatalf("read the page's answer: %v", withoutURL(err))
 	}
-	return pageReply{status: res.StatusCode, url: res.Request.URL.String(), body: string(b)}
+	return pageReply{status: res.StatusCode, url: res.Request.URL.String(), body: string(b), header: res.Header}
 }
 
 // withoutURL is err without the address a *url.Error names.
@@ -270,17 +279,49 @@ func (a *agent) wait(id string) <-chan string {
 	return got
 }
 
-// csrfField matches the form token in a form of the page.
-var csrfField = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
-
-// formToken is the form token of the approval view body.
-func formToken(t *testing.T, body string) string {
-	t.Helper()
-	m := csrfField.FindStringSubmatch(body)
-	if m == nil {
-		t.Fatalf("the approval view has no form token:\n%s", body)
+// pageCSRF is the token the page's script sends with a write, as the session
+// gives it to a browser that holds the page's cookie.
+func (s *sandbox) pageCSRF(c *http.Client) string {
+	s.t.Helper()
+	got := s.do(c, http.MethodGet, "/api/v1/session", nil, nil)
+	var session struct {
+		CSRF string `json:"csrf"`
 	}
-	return m[1]
+	if got.status != http.StatusOK || json.Unmarshal([]byte(got.body), &session) != nil || session.CSRF == "" {
+		s.t.Fatalf("the session answered %d with no token", got.status)
+	}
+	return session.CSRF
+}
+
+// pageAnswer posts answer to the document request id through the page's API,
+// as the app does: from the page's own origin, with the token in header
+// X-Nearhost-CSRF. A token or origin that is "" is left out.
+func (s *sandbox) pageAnswer(c *http.Client, id, answer, csrf, origin string) pageReply {
+	s.t.Helper()
+	header := http.Header{}
+	if origin != "" {
+		header.Set("Origin", origin)
+	}
+	if csrf != "" {
+		header.Set("X-Nearhost-CSRF", csrf)
+	}
+	return s.doBody(c, http.MethodPost, "/api/v1/documents/requests/"+id+"/answer", "application/json",
+		fmt.Sprintf(`{"answer":%q}`, answer), header)
+}
+
+// pageWaiting lists the ids of what waits for an answer, as the page's API says.
+func (s *sandbox) pageWaiting(c *http.Client) []string {
+	s.t.Helper()
+	got := s.do(c, http.MethodGet, "/api/v1/status", nil, nil)
+	var st control.Status
+	if got.status != http.StatusOK || json.Unmarshal([]byte(got.body), &st) != nil {
+		s.t.Fatalf("the status answered %d:\n%s", got.status, got.body)
+	}
+	var ids []string
+	for _, a := range st.Approvals {
+		ids = append(ids, a.ID)
+	}
+	return ids
 }
 
 // pageWithARequest starts the core in the background with the page served
@@ -297,10 +338,9 @@ func pageWithARequest(t *testing.T) (*sandbox, *agent, docAsked) {
 
 // An agent's document request, with no interface open, waits for an answer
 // on the page: `nearhost status` lists it with the link the agent was given,
-// the page lists it, and Yes there opens the document and ends the agent's
-// wait.
+// the page's API lists it, and Yes there opens the document and ends the
+// agent's wait.
 func TestAnAgentIsAnsweredFromThePage(t *testing.T) {
-	t.Skip("tests the server-rendered page, which the web app replaced; removed with that page")
 	sb, ag, asked := pageWithARequest(t)
 	if want := sb.pageBase() + "/approve/" + asked.id; asked.approveURL != want {
 		t.Errorf("the agent was given %q to answer at, want %q", asked.approveURL, want)
@@ -317,22 +357,19 @@ func TestAnAgentIsAnsweredFromThePage(t *testing.T) {
 	}
 
 	browser := sb.signedIn()
-	home := sb.do(browser, http.MethodGet, "/", nil, nil)
-	if home.status != http.StatusOK || !strings.Contains(home.body, "Claude Code on this machine wants to show ") ||
-		!strings.Contains(home.body, `href="/approve/`+asked.id+`"`) {
-		t.Fatalf("the page answered %d without the request:\n%s", home.status, home.body)
+	// The link the agent was given is a route of the web app.
+	link := sb.do(browser, http.MethodGet, asked.approveURL, nil, nil)
+	if link.status != http.StatusOK || !strings.HasPrefix(link.header.Get("Content-Type"), "text/html") {
+		t.Fatalf("the approval link answered %d, %s", link.status, link.header.Get("Content-Type"))
 	}
-	view := sb.do(browser, http.MethodGet, asked.approveURL, nil, nil)
-	if view.status != http.StatusOK || !strings.Contains(view.body, "Show a document") || !strings.Contains(view.body, asked.doc) {
-		t.Fatalf("the approval view answered %d:\n%s", view.status, view.body)
+	if ids := sb.pageWaiting(browser); len(ids) != 1 || ids[0] != asked.id {
+		t.Fatalf("the page's API lists %v as waiting, want [%s]", ids, asked.id)
 	}
 
 	waited := ag.wait(asked.id)
-	answered := sb.do(browser, http.MethodPost, asked.approveURL,
-		url.Values{"csrf": {formToken(t, view.body)}, "answer": {"yes"}},
-		http.Header{"Origin": {sb.pageBase()}})
-	if answered.status != http.StatusOK || answered.url != asked.approveURL+"?answered=yes" || !strings.Contains(answered.body, "Answered: Yes.") {
-		t.Fatalf("Yes on the page answered %d at %s:\n%s", answered.status, answered.url, answered.body)
+	answered := sb.pageAnswer(browser, asked.id, "yes", sb.pageCSRF(browser), sb.pageBase())
+	if answered.status != http.StatusNoContent {
+		t.Fatalf("Yes through the page's API answered %d:\n%s", answered.status, answered.body)
 	}
 	select {
 	case state := <-waited:
@@ -352,8 +389,8 @@ func TestAnAgentIsAnsweredFromThePage(t *testing.T) {
 	if code != 0 || strings.Contains(out, "Waiting for your answer:") || strings.Contains(out, asked.id) {
 		t.Errorf("nearhost status after Yes: exit %d, printed:\n%s", code, out)
 	}
-	if home := sb.do(browser, http.MethodGet, "/", nil, nil); !strings.Contains(home.body, "Nothing waits for your answer.") {
-		t.Errorf("the page after Yes:\n%s", home.body)
+	if ids := sb.pageWaiting(browser); len(ids) != 0 {
+		t.Errorf("the page's API lists %v as waiting after Yes", ids)
 	}
 
 	if out, code := sb.nearhost("stop"); code != 0 || out != "Stopped.\n" {
@@ -361,27 +398,25 @@ func TestAnAgentIsAnsweredFromThePage(t *testing.T) {
 	}
 }
 
-// A POST to an approval from another site, with the user's cookie and the
-// right form token, is refused, and so is one from the page without the
-// token: the request still waits.
+// A POST to an answer from another site, with the user's cookie and the
+// right token, is refused, and so is one from the page without the token:
+// the request still waits.
 func TestThePageRefusesAForeignPost(t *testing.T) {
-	t.Skip("tests the server-rendered page, which the web app replaced; removed with that page")
 	sb, ag, asked := pageWithARequest(t)
 	browser := sb.signedIn()
-	view := sb.do(browser, http.MethodGet, asked.approveURL, nil, nil)
-	token := formToken(t, view.body)
+	token := sb.pageCSRF(browser)
 
-	foreign := sb.do(browser, http.MethodPost, asked.approveURL,
-		url.Values{"csrf": {token}, "answer": {"yes"}},
-		http.Header{"Origin": {"https://app.test"}})
+	foreign := sb.pageAnswer(browser, asked.id, "yes", token, "https://app.test")
 	if foreign.status != http.StatusForbidden {
 		t.Errorf("a POST from https://app.test answered %d, want 403:\n%s", foreign.status, foreign.body)
 	}
-	tokenless := sb.do(browser, http.MethodPost, asked.approveURL,
-		url.Values{"answer": {"yes"}},
-		http.Header{"Origin": {sb.pageBase()}})
+	tokenless := sb.pageAnswer(browser, asked.id, "yes", "", sb.pageBase())
 	if tokenless.status != http.StatusForbidden {
-		t.Errorf("a POST without the form token answered %d, want 403:\n%s", tokenless.status, tokenless.body)
+		t.Errorf("a POST without the token answered %d, want 403:\n%s", tokenless.status, tokenless.body)
+	}
+	wrong := sb.pageAnswer(browser, asked.id, "yes", "00"+token, sb.pageBase())
+	if wrong.status != http.StatusForbidden {
+		t.Errorf("a POST with a wrong token answered %d, want 403:\n%s", wrong.status, wrong.body)
 	}
 
 	if state := ag.state(asked.id); state != "pending" {
@@ -390,36 +425,43 @@ func TestThePageRefusesAForeignPost(t *testing.T) {
 	if opened, _ := os.ReadFile(sb.openedPath()); len(opened) != 0 {
 		t.Errorf("the core opened an address after the refused POSTs")
 	}
-	if home := sb.do(browser, http.MethodGet, "/", nil, nil); !strings.Contains(home.body, `href="/approve/`+asked.id+`"`) {
-		t.Errorf("the page no longer lists the request:\n%s", home.body)
+	if ids := sb.pageWaiting(browser); len(ids) != 1 || ids[0] != asked.id {
+		t.Errorf("the page's API lists %v as waiting, want [%s]", ids, asked.id)
 	}
 }
 
 // The link an agent passes on, opened in a browser that never had the page's
-// cookie, shows how to get it and nothing of the request, and approves
-// nothing.
+// cookie, gives the app and nothing of the request: the API behind it is
+// closed to that browser, which can approve nothing.
 func TestTheLinkWithoutTheCookie(t *testing.T) {
-	t.Skip("tests the server-rendered page, which the web app replaced; removed with that page")
 	sb, ag, asked := pageWithARequest(t)
-	got := sb.do(sb.browser(), http.MethodGet, asked.approveURL, nil, nil)
-	if got.status != http.StatusForbidden || !strings.Contains(got.body, "Open Nearhost&#39;s page from this machine first") {
-		t.Errorf("the link without the cookie answered %d:\n%s", got.status, got.body)
-	}
-	for _, detail := range []string{asked.id, asked.doc, "Claude Code", "/approve/", fmt.Sprint(sb.web), fmt.Sprint(sb.https)} {
+	stranger := sb.browser()
+	got := sb.do(stranger, http.MethodGet, asked.approveURL, nil, nil)
+	for _, detail := range []string{asked.id, asked.doc, "Claude Code"} {
 		if strings.Contains(got.body, detail) {
-			t.Errorf("the locked page shows %q:\n%s", detail, got.body)
+			t.Errorf("the link without the cookie shows %q:\n%s", detail, got.body)
 		}
+	}
+	if status := sb.do(stranger, http.MethodGet, "/api/v1/status", nil, nil); status.status != http.StatusUnauthorized {
+		t.Errorf("the status without the cookie answered %d, want 401:\n%s", status.status, status.body)
+	}
+	if session := sb.do(stranger, http.MethodGet, "/api/v1/session", nil, nil); session.status != http.StatusUnauthorized {
+		t.Errorf("the session without the cookie answered %d, want 401", session.status)
+	}
+	// Even with a token it had no way to get, and the page's origin.
+	post := sb.pageAnswer(stranger, asked.id, "yes", "guess", sb.pageBase())
+	if post.status != http.StatusUnauthorized && post.status != http.StatusForbidden {
+		t.Errorf("an answer without the cookie answered %d, want 401 or 403:\n%s", post.status, post.body)
 	}
 	if state := ag.state(asked.id); state != "pending" {
 		t.Errorf("the request is %s after the link was opened, want pending", state)
 	}
 }
 
-// The page's event stream, through the proxy, says the page changed once an
+// The page's event stream, through the proxy, tells of an approval once an
 // agent asks for something: it reaches the browser as it is sent, not when
 // the stream ends.
 func TestThePageRefreshesThroughTheProxy(t *testing.T) {
-	t.Skip("tests the server-rendered page, which the web app replaced; removed with that page")
 	sb := newSandbox(t, fmt.Sprintf(localShop, t.TempDir(), testutil.Upstream(t, "shop")))
 	sb.servePage()
 	sb.startCore()
@@ -429,19 +471,19 @@ func TestThePageRefreshesThroughTheProxy(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), coreWait)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sb.pageBase()+"/events", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sb.pageBase()+"/api/v1/events", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	res, err := browser.Do(req)
 	if err != nil {
-		t.Fatalf("GET /events: %v", withoutURL(err))
+		t.Fatalf("GET /api/v1/events: %v", withoutURL(err))
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
-		t.Fatalf("GET /events answered %d, %s", res.StatusCode, res.Header.Get("Content-Type"))
+		t.Fatalf("GET /api/v1/events answered %d, %s", res.StatusCode, res.Header.Get("Content-Type"))
 	}
-	lines := make(chan string, 16)
+	lines := make(chan string, 64)
 	go func() {
 		defer close(lines)
 		sc := bufio.NewScanner(res.Body)
@@ -449,40 +491,35 @@ func TestThePageRefreshesThroughTheProxy(t *testing.T) {
 			lines <- sc.Text()
 		}
 	}()
-	// The stream says it is connected first: from then on it follows the
-	// core's changes.
-	next := func(within time.Duration) (string, bool) {
-		select {
-		case l, ok := <-lines:
-			return l, ok
-		case <-time.After(within):
-			return "", false
-		}
-	}
-	if l, ok := next(stepWait); !ok || l != ": connected" {
-		t.Fatalf("the event stream began with %q, want : connected", l)
-	}
 
 	asked := ag.askToShow()
 	deadline := time.Now().Add(5 * time.Second)
-	for {
-		l, ok := next(time.Until(deadline))
-		if !ok {
-			t.Fatal("no data: changed through the proxy within 5s of the request")
-		}
-		if l == "data: changed" {
-			break
+	for found := false; !found; {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				t.Fatal("the event stream ended before the request came")
+			}
+			data, isData := strings.CutPrefix(l, "data: ")
+			if !isData {
+				continue
+			}
+			var e control.Envelope
+			if json.Unmarshal([]byte(data), &e) == nil && e.Kind == control.KindApproval && e.Approval != nil && e.Approval.ID == asked.id {
+				found = true
+			}
+		case <-time.After(time.Until(deadline)):
+			t.Fatal("no approval envelope through the proxy within 5s of the request")
 		}
 	}
-	if home := sb.do(browser, http.MethodGet, "/", nil, nil); !strings.Contains(home.body, `href="/approve/`+asked.id+`"`) {
-		t.Errorf("the page, refreshed, does not list the request:\n%s", home.body)
+	if ids := sb.pageWaiting(browser); len(ids) != 1 || ids[0] != asked.id {
+		t.Errorf("the page's API, refreshed, lists %v as waiting, want [%s]", ids, asked.id)
 	}
 }
 
 // A document request shows in the interface's box and on the page alike.
 // Answered on the page, the box closes, and the interface logs no error.
 func TestTheTUIDropsWhatThePageAnswered(t *testing.T) {
-	t.Skip("tests the server-rendered page, which the web app replaced; removed with that page")
 	sb := newSandbox(t, fmt.Sprintf(localShop, t.TempDir(), testutil.Upstream(t, "shop")))
 	sb.servePage()
 	term := sb.start()
@@ -494,12 +531,9 @@ func TestTheTUIDropsWhatThePageAnswered(t *testing.T) {
 	term.waitFor("the request's box", "Show a document", "wants to show")
 
 	browser := sb.signedIn()
-	view := sb.do(browser, http.MethodGet, asked.approveURL, nil, nil)
-	answered := sb.do(browser, http.MethodPost, asked.approveURL,
-		url.Values{"csrf": {formToken(t, view.body)}, "answer": {"yes"}},
-		http.Header{"Origin": {sb.pageBase()}})
-	if answered.status != http.StatusOK || !strings.Contains(answered.body, "Answered: Yes.") {
-		t.Fatalf("Yes on the page answered %d:\n%s", answered.status, answered.body)
+	answered := sb.pageAnswer(browser, asked.id, "yes", sb.pageCSRF(browser), sb.pageBase())
+	if answered.status != http.StatusNoContent {
+		t.Fatalf("Yes through the page's API answered %d:\n%s", answered.status, answered.body)
 	}
 	term.waitGone("the box to close", "Show a document")
 	if state := ag.state(asked.id); state != "open" {

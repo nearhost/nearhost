@@ -3,10 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
-	"html"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,7 +16,6 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/engine"
-	"github.com/nearhost/nearhost/internal/page"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
 )
@@ -520,9 +516,8 @@ func TestLineWriterSaysMissedWithoutANextLine(t *testing.T) {
 	w.close()
 }
 
-// A Yes on the page to a passthrough whose server is not connected shows
-// why it could not open, through the whole chain from the page to the
-// agent API, rather than that the request was answered elsewhere.
+// A Yes to a passthrough whose server is not connected says why it could
+// not open, through the whole chain from the core's answer to the agent API, rather than that the request was answered elsewhere.
 func TestPageShowsWhyAPassthroughDidNotOpen(t *testing.T) {
 	home := agentHome(t)
 	opts := engine.Options{RunDir: filepath.Join(home, "run")}
@@ -537,24 +532,16 @@ func TestPageShowsWhyAPassthroughDidNotOpen(t *testing.T) {
 	q, _, _ := newQueue(t, newFakeClock())
 	q.now = time.Now // the agent API's requests expire by the real clock
 	a.review(q)
-	core := &coreBackend{coreOps: &coreOps{eng: engine.New(&config.Config{}, opts), agents: a, approvals: q}}
+	core := &coreOps{eng: engine.New(&config.Config{}, opts), agents: a, approvals: q}
 	status, out := postPass(t, f, "")
 	if status != 202 {
 		t.Fatalf("passthrough request: %d %v", status, out)
 	}
 	id := out["id"].(string)
 
-	form := url.Values{"answer": {"yes"}}
-	r := httptest.NewRequest(http.MethodPost, "/approve/"+id, strings.NewReader(form.Encode()))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	page.New(page.Options{Core: core}).ServeHTTP(w, r)
-	body := w.Body.String()
-	if w.Code != http.StatusBadGateway || !strings.Contains(body, html.EscapeString(agentapi.ErrNotConnected.Error())) {
-		t.Errorf("a Yes that could not open: %d\n%s", w.Code, body)
-	}
-	if strings.Contains(body, "This request has been answered or has ended.") || strings.Contains(body, "<form") {
-		t.Errorf("a Yes that could not open reads as answered elsewhere, or offers answers:\n%s", body)
+	err := core.AnswerPassthrough(context.Background(), id, "yes")
+	if err == nil || !strings.Contains(err.Error(), agentapi.ErrNotConnected.Error()) {
+		t.Errorf("a Yes that could not open: %v, want the reason it could not", err)
 	}
 	if got := q.Pending(); len(got) != 0 {
 		t.Errorf("the request still waits: %+v", got)

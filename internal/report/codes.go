@@ -167,13 +167,6 @@ const (
 	CoreDockerUnreachable      Code = "core.docker-unreachable"
 	CoreRunDirFailed           Code = "core.run-dir-failed"
 	PageRenderFailed           Code = "page.render-failed"
-	PageRequestEnded           Code = "page.request-ended"
-	PageProposalDeclineOnly    Code = "page.proposal-decline-only"
-	PageAnswerNotOffered       Code = "page.answer-not-offered"
-	PageChangeAnswerInvalid    Code = "page.change-answer-invalid"
-	PageNotOpened              Code = "page.not-opened"
-	PageAnswerFailed           Code = "page.answer-failed"
-	PageChangeChanged          Code = "page.change-changed"
 	ProxyAppNotAnswering       Code = "proxy.app-not-answering"
 	ProxyForwardReconnecting   Code = "proxy.forward-reconnecting"
 	ProxyLocked                Code = "proxy.locked"
@@ -447,13 +440,6 @@ var catalogRows = []catalogRow{
 	{CoreDockerMissing, Info, 0, "docker is not on the PATH of Nearhost in the background; only Docker projects need it."},
 	{CoreDockerUnreachable, Warning, 0, "Docker does not answer Nearhost in the background."},
 	{PageRenderFailed, Error, 500, "Nearhost's page could not be drawn."},
-	{PageRequestEnded, Warning, 409, "The request on the page has been answered or has ended."},
-	{PageProposalDeclineOnly, Error, 400, "A proposal can only be declined on the page; reviewing it needs Nearhost on this machine."},
-	{PageAnswerNotOffered, Error, 400, "The answer sent is not one the request offers."},
-	{PageChangeAnswerInvalid, Error, 400, "The answer sent for a .nearhostrc change is not approve or decline for the change shown."},
-	{PageNotOpened, Error, 502, "The answer ended the request, as what it asked for could not be opened."},
-	{PageAnswerFailed, Error, 502, "The core could not take the answer given on the page."},
-	{PageChangeChanged, Error, 409, "The .nearhostrc change changed again, so the answer was not for the change now waiting."},
 	{ProxyAppNotAnswering, Error, 502, "Nothing answered on the port a project's app listens on."},
 	{ProxyForwardReconnecting, Error, 502, "The forward to a project's server is down while Nearhost reconnects it."},
 	{ProxyLocked, Error, 403, "Nearhost's page must be opened from this machine first, to get its cookie."},
