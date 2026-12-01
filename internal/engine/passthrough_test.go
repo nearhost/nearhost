@@ -18,6 +18,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/hostname"
 	"github.com/nearhost/nearhost/internal/proxy"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
 )
@@ -1274,5 +1275,49 @@ func TestPassthroughNameOfALongServer(t *testing.T) {
 	}
 	if got.NetworkURL == "" {
 		t.Fatal("a long server name gave no network name")
+	}
+}
+
+// Turning the network off closes this machine's passthroughs, as a core that
+// is not networked has none, with a warning. The apply runs on a goroutine
+// so a deadlock fails the test rather than hanging it.
+func TestLocalPassthroughClosesWhenTheNetworkGoes(t *testing.T) {
+	h, _, port := localPassthroughHarness(t, networkSection("ca"))
+	events, cancel := h.eng.bus.Subscribe(64)
+	defer cancel()
+	if _, err := h.eng.OpenPassthrough(bg, localSpec(port)); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Servers: []config.Server{{Name: "hera", SSHHost: "hera"}}}
+	done := make(chan error, 1)
+	go func() { done <- h.eng.Apply(bg, cfg) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("turning the network off did not return: deadlock?")
+	}
+	if l := h.eng.Passthroughs(""); len(l) != 0 {
+		t.Fatalf("still open: %+v", l)
+	}
+	for _, s := range h.eng.Sites() {
+		if IsPassthroughSite(s) {
+			t.Fatalf("a passthrough site stayed: %+v", s)
+		}
+	}
+	for {
+		select {
+		case ev := <-events:
+			if strings.HasPrefix(ev.Message, fmt.Sprintf("closed port %d for claude-code", port)) {
+				if ev.Report == nil || ev.Report.Level != report.Warning || ev.Server != "" {
+					t.Fatalf("event = %+v", ev)
+				}
+				return
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no close event")
+		}
 	}
 }

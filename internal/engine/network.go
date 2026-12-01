@@ -222,23 +222,39 @@ func (e *Engine) rememberTokenLocked(opts *proxy.NetworkOptions) {
 // If the proxy cannot load the new options, it gives it back the ones it
 // had, so what is applied next matches what the proxy serves and the next
 // Apply, even of the same config, tries again; NetworkState says why.
+//
+// Once the core has left the network, this machine's passthroughs close, as
+// a core that is not networked has none. They close after applyMu is let
+// go, as a close applies the sites again under it.
 func (e *Engine) applyNetwork() {
+	closes := e.applyNetworkOptions()
+	if len(closes) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), passCloseWait)
+	defer cancel()
+	e.closePassthroughs(ctx, closes)
+}
+
+// applyNetworkOptions is applyNetwork but for the closes, which it returns:
+// this machine's passthroughs, once the core is no longer networked.
+func (e *Engine) applyNetworkOptions() []passClose {
 	e.applyMu.Lock()
 	defer e.applyMu.Unlock()
 	prev, prevState, changed := e.updateNetwork()
 	if !changed {
-		return
+		return nil
 	}
 	e.mu.Lock()
 	started := e.started
 	sites := e.sitesLocked(nil)
 	e.mu.Unlock()
 	if !started {
-		return
+		return e.offNetworkPassthroughs()
 	}
 	raw := e.applySites(sites)
 	if raw == nil {
-		return
+		return e.offNetworkPassthroughs()
 	}
 	err := e.redactErr(raw)
 	e.mu.Lock()
@@ -267,6 +283,25 @@ func (e *Engine) applyNetwork() {
 	}
 	m := report.Errorf(report.NetworkApplyFailed, "Nearhost could not change how it serves to the network: %s", err).Because("%s", why)
 	e.bus.Publish(Event{Message: m.Title, Report: m})
+	return nil
+}
+
+// offNetworkPassthroughs lists this machine's passthroughs to close, each as
+// a warning, when the core is not networked, and none when it is.
+func (e *Engine) offNetworkPassthroughs() []passClose {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.netOpts != nil {
+		return nil
+	}
+	var out []passClose
+	for id, p := range e.passthroughs {
+		if p.sess == nil {
+			out = append(out, passClose{id, "Nearhost no longer serves to the network", true})
+		}
+	}
+	slices.SortFunc(out, func(a, b passClose) int { return strings.Compare(a.id, b.id) })
+	return out
 }
 
 // servingAgainLocked notes that the proxy loaded the sites with the network
