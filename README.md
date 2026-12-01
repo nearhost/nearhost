@@ -338,6 +338,10 @@ make -C ../presets check NEARHOST="$PWD/nearhost"
 
 Open a pull request against `main`. Titles are [Conventional Commits](https://www.conventionalcommits.org/), pull requests are squash merged, and [release-please](https://github.com/googleapis/release-please) cuts releases from the messages. The full guidance is in [CONTRIBUTING.md](https://github.com/nearhost/.github/blob/main/CONTRIBUTING.md).
 
+## Security
+
+Security scanning is provided by [Snyk](https://snyk.io/) through its open source programme.
+
 ## Licence
 
 [MIT](LICENSE)
