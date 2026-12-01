@@ -20,7 +20,6 @@ import (
 	"github.com/nearhost/nearhost/internal/devices"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
-	"github.com/nearhost/nearhost/internal/page"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 )
@@ -213,12 +212,12 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		}()
 	}
 
-	// Nearhost's page shows the core's status and takes answers while it
-	// is served, from the core in this process, never through the control
-	// socket. It is put in place before any link to it is given: an
-	// approval's, or the control API's. It is cleared before the engine
-	// stops, with the API it serves (set once the control server exists,
-	// below), and its event streams end with it.
+	// Nearhost's page is the web app, which uses the API the core serves
+	// from this process, never through the control socket. It is put in
+	// place before any link to it is given: an approval's, or the control
+	// API's. It is cleared before the engine stops, with the API it uses
+	// (set once the control server exists, below), and its event streams
+	// end with it.
 	closePage := func() {}
 	if eng.WebPort() != 0 {
 		// Devices pair on the page, and the sites of a networked core
@@ -232,19 +231,12 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 			defer proxy.SetDevices(nil)
 		}
 		ops.devicesErr = err
-		pageDone := make(chan struct{})
 		// The web app is the page; the API it uses is the page's. A module
 		// without a build is served as a short page saying so.
 		proxy.SetApp(webAppFS())
-		machine, _ := os.Hostname() // "" when it can't be read: the page names none
-		proxy.SetConsole(page.New(page.Options{
-			Core: core, Machine: machine, Watch: hub.Watch, Trees: ag.pageTrees(), Now: time.Now, Done: pageDone,
-		}))
 		closePage = sync.OnceFunc(func() {
 			proxy.SetAPI(nil)
 			proxy.SetApp(nil)
-			proxy.SetConsole(nil)
-			close(pageDone)
 		})
 	}
 	defer closePage()

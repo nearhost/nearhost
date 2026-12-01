@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -35,6 +36,20 @@ const pageKeyParam = "k"
 // page's own path the browser is sent on to once it has the cookie: an
 // approval or a project's change, opened from a link in another browser.
 const pageNextParam = "next"
+
+// keyNext matches the next parameter of /?k=: the only places the keyed
+// address sends the browser on to, other than /. They are routes of the
+// web app.
+var keyNext = regexp.MustCompile(`^/(approve|change)/[^/?#]+$`)
+
+// keyRedirect is where /?k= sends the browser on to: next when it is an
+// approval or a project's change, otherwise /.
+func keyRedirect(next string) string {
+	if keyNext.MatchString(next) {
+		return next
+	}
+	return "/"
+}
 
 // pageSecretBytes is how many random bytes the secret holds; the file holds
 // them as hex.
@@ -303,7 +318,7 @@ func (h *Home) pairedDevice(r *http.Request) (devices.Device, bool) {
 	return devices.Device{}, false
 }
 
-// pageAuthorized reports whether r may see the page's console and
+// pageAuthorized reports whether r may see the page and
 // documents: it carries the page cookie at hostname.PageHost, or a paired
 // device's cookie at either page host.
 func (h *Home) pageAuthorized(r *http.Request) bool {

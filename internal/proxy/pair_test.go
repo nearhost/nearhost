@@ -241,34 +241,20 @@ func TestPairForm(t *testing.T) {
 	}
 }
 
-func TestPageAcceptsDeviceCookie(t *testing.T) {
+// The app is served at the network host to any browser: it asks the API who
+// it is, and the API's own gate (see TestAPI) decides what it may read.
+func TestNetworkHostServesTheApp(t *testing.T) {
 	freshSecret(t)
 	setFakeDevices(t)
-	fake := setFakeConsole(t)
-	w := serveNet(t, netHome(), withDevice(netRequest("GET", "/", nil), "good-token"))
-	if w.Code != http.StatusOK || w.Body.String() != "console" {
-		t.Errorf("good device at /: %d %q", w.Code, w.Body.String())
-	}
-	w = serveNet(t, netHome(), withDevice(netRequest("GET", "/approve/abc", nil), "good-token"))
-	if w.Code != http.StatusOK || len(fake.called()) != 2 {
-		t.Errorf("good device at /approve/abc: %d, calls %v", w.Code, fake.called())
-	}
-	w = serveNet(t, netHome(), withDevice(netRequest("GET", "/approve/abc", nil), "bad"))
-	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `<a href="/pair">`) {
-		t.Errorf("wrong device: %d, want the not-paired page", w.Code)
-	}
-	w = serveNet(t, netHome(), withDevice(netRequest("GET", "/", nil), "bad"))
-	if w.Body.String() == "console" {
-		t.Error("a wrong device cookie reached the console")
-	}
-	// At localhost the device cookie counts for nothing.
-	r := localhostRequest("GET", "/approve/abc")
-	withDevice(r, "good-token")
-	if w := serveNet(t, netHome(), r); w.Code != http.StatusForbidden {
-		t.Errorf("device cookie at localhost: %d, want 403", w.Code)
-	}
-	if len(fake.called()) != 2 {
-		t.Errorf("console calls %v", fake.called())
+	setTestApp(t)
+	for name, r := range map[string]*http.Request{
+		"good device":  withDevice(netRequest("GET", "/", nil), "good-token"),
+		"wrong device": withDevice(netRequest("GET", "/add/project", nil), "bad"),
+		"no device":    netRequest("GET", "/", nil),
+	} {
+		if w := serveNet(t, netHome(), r); w.Code != http.StatusOK || w.Body.String() != appIndex {
+			t.Errorf("%s: %d %q, want the app's index.html", name, w.Code, w.Body.String())
+		}
 	}
 }
 
@@ -366,13 +352,12 @@ func TestProfileServedForLocalCA(t *testing.T) {
 func TestNetworkHostNeverGivesOrHonoursPageSecret(t *testing.T) {
 	secret := freshSecret(t)
 	setFakeDevices(t)
-	fake := setFakeConsole(t)
 	docs := 0
-	t.Cleanup(func() { SetDocuments(nil, nil) })
+	t.Cleanup(func() { SetDocuments(nil) })
 	SetDocuments(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		docs++
 		w.Write([]byte("doc"))
-	}), nil)
+	}))
 
 	// A document read by a paired device sets no page cookie.
 	w := serveNet(t, netHome(), withDevice(netRequest("GET", "/d/abc123/x", nil), "good-token"))
@@ -403,26 +388,6 @@ func TestNetworkHostNeverGivesOrHonoursPageSecret(t *testing.T) {
 	if sc := w.Header().Values("Set-Cookie"); len(sc) != 0 {
 		t.Errorf("/?k= at the network host set %q", sc)
 	}
-
-	// The page secret alone gets the locked page, not the console.
-	r := netRequest("GET", "/approve/abc", nil)
-	r.AddCookie(&http.Cookie{Name: "__Host-nearhost", Value: secret})
-	if w := serveNet(t, netHome(), r); w.Code != http.StatusForbidden {
-		t.Errorf("page secret at /approve/abc: %d, want 403", w.Code)
-	}
-	r = netRequest("GET", "/", nil)
-	r.AddCookie(&http.Cookie{Name: "__Host-nearhost", Value: secret})
-	if w := serveNet(t, netHome(), r); w.Body.String() == "console" {
-		t.Error("the page secret reached the console at the network host")
-	}
-	if len(fake.called()) != 0 {
-		t.Errorf("console calls %v", fake.called())
-	}
-
-	// At nearhost.localhost the page secret works as before.
-	if w := serveNet(t, netHome(), withCookie("/approve/abc", secret)); w.Code != http.StatusOK {
-		t.Errorf("page secret at the page host: %d, want 200", w.Code)
-	}
 }
 
 // lanAtPageHost is a request at nearhost.localhost from a LAN client, as an
@@ -440,13 +405,12 @@ func lanAtPageHost(method, target string) *http.Request {
 func TestPageHostRefusesClientsOffLoopback(t *testing.T) {
 	secret := freshSecret(t)
 	setFakeDevices(t)
-	fake := setFakeConsole(t)
 	docs := 0
-	t.Cleanup(func() { SetDocuments(nil, nil) })
+	t.Cleanup(func() { SetDocuments(nil) })
 	SetDocuments(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		docs++
 		w.Write([]byte("doc"))
-	}), nil)
+	}))
 	for name, h := range map[string]func() *Home{
 		"networked": netHome,
 		"local":     func() *Home { return &Home{Version: "1.2.3", WebPort: 7443} },
@@ -463,17 +427,9 @@ func TestPageHostRefusesClientsOffLoopback(t *testing.T) {
 		if sc := w.Header().Values("Set-Cookie"); len(sc) != 0 {
 			t.Errorf("%s /?k= from the LAN set %q", name, sc)
 		}
-		r := lanAtPageHost("GET", "/approve/abc")
-		r.AddCookie(&http.Cookie{Name: "__Host-nearhost", Value: secret})
-		if w := serveNet(t, h(), r); w.Code != http.StatusForbidden {
-			t.Errorf("%s page cookie from the LAN at /approve/abc: %d, want 403", name, w.Code)
-		}
 	}
 	if docs != 0 {
 		t.Errorf("%d documents served off loopback", docs)
-	}
-	if len(fake.called()) != 0 {
-		t.Errorf("console calls %v", fake.called())
 	}
 }
 
@@ -483,10 +439,10 @@ func TestPageHostRefusesClientsOffLoopback(t *testing.T) {
 func TestHomeDecidesByItsOwnNetworkHost(t *testing.T) {
 	freshSecret(t)
 	setFakeDevices(t)
-	t.Cleanup(func() { SetDocuments(nil, nil) })
+	t.Cleanup(func() { SetDocuments(nil) })
 	SetDocuments(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("doc"))
-	}), nil)
+	}))
 	old := &Home{Version: "1.2.3", WebPort: 7443, NetworkHost: "nearhost.old.example.dev"}
 	newer := &Home{Version: "1.2.3", WebPort: 7443, NetworkHost: "nearhost.new.example.dev"}
 	for _, h := range []*Home{old, newer} {

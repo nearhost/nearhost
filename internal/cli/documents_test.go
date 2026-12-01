@@ -173,24 +173,6 @@ func TestShowerShowOpensBrowser(t *testing.T) {
 	}
 }
 
-func TestShowerListsTreesForThePage(t *testing.T) {
-	var eng atomic.Pointer[engine.Engine]
-	s := newShower(&eng)
-	defer s.pool.Close()
-	if got := s.homeTrees(); len(got) != 0 {
-		t.Fatalf("empty: %v", got)
-	}
-	tr := s.table.Add("mini", "/code/app", "claude-code", "a.md")
-	s.table.Add("mini", "/code/app", "claude-code", "b/c d.md")
-	got := s.homeTrees()
-	if len(got) != 1 || got[0].Server != "mini" || got[0].Root != "/code/app" || len(got[0].Docs) != 2 {
-		t.Fatalf("trees %#v", got)
-	}
-	if d := got[0].Docs[0]; d.Path != "b/c d.md" || d.URL != "/d/"+tr.ID+"/b/c%20d.md" {
-		t.Fatalf("newest doc %#v", d)
-	}
-}
-
 func TestDocumentsLocalServerIsConfigs(t *testing.T) {
 	if documents.LocalServer != config.LocalServer {
 		t.Fatalf("documents %q, config %q", documents.LocalServer, config.LocalServer)

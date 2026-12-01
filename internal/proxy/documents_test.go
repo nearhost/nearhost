@@ -6,14 +6,14 @@ import (
 )
 
 func TestHomeServesDocuments(t *testing.T) {
-	t.Cleanup(func() { SetDocuments(nil, nil) })
+	t.Cleanup(func() { SetDocuments(nil) })
 	SetDocuments(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/d/abc/x.md" {
 			t.Errorf("handler got path %q, want the full /d/abc/x.md", r.URL.Path)
 		}
 		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts")
 		w.Write([]byte("doc"))
-	}), nil)
+	}))
 	w := serveHome(t, "1.2.3", "GET", "/d/abc/x.md")
 	if w.Code != 200 || w.Body.String() != "doc" {
 		t.Fatalf("GET /d/abc/x.md: status %d, body %q, want 200 doc", w.Code, w.Body.String())
@@ -23,11 +23,8 @@ func TestHomeServesDocuments(t *testing.T) {
 	if csp := w.Header().Values("Content-Security-Policy"); len(csp) != 1 || csp[0] != "sandbox allow-scripts" {
 		t.Errorf("a document's Content-Security-Policy = %q, want only its own", csp)
 	}
-	if w := serveHome(t, "1.2.3", "GET", "/other"); w.Code != 404 {
-		t.Errorf("GET /other: status %d, want 404", w.Code)
-	}
 
-	SetDocuments(nil, nil)
+	SetDocuments(nil)
 	if w := serveHome(t, "1.2.3", "GET", "/d/abc/x.md"); w.Code != 404 {
 		t.Errorf("GET /d/abc/x.md with no handler: status %d, want 404", w.Code)
 	}

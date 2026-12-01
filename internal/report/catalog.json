@@ -726,48 +726,6 @@
       "summary": "Nearhost's page could not be drawn."
     },
     {
-      "code": "page.request-ended",
-      "level": "warning",
-      "status": 409,
-      "summary": "The request on the page has been answered or has ended."
-    },
-    {
-      "code": "page.proposal-decline-only",
-      "level": "error",
-      "status": 400,
-      "summary": "A proposal can only be declined on the page; reviewing it needs Nearhost on this machine."
-    },
-    {
-      "code": "page.answer-not-offered",
-      "level": "error",
-      "status": 400,
-      "summary": "The answer sent is not one the request offers."
-    },
-    {
-      "code": "page.change-answer-invalid",
-      "level": "error",
-      "status": 400,
-      "summary": "The answer sent for a .nearhostrc change is not approve or decline for the change shown."
-    },
-    {
-      "code": "page.not-opened",
-      "level": "error",
-      "status": 502,
-      "summary": "The answer ended the request, as what it asked for could not be opened."
-    },
-    {
-      "code": "page.answer-failed",
-      "level": "error",
-      "status": 502,
-      "summary": "The core could not take the answer given on the page."
-    },
-    {
-      "code": "page.change-changed",
-      "level": "error",
-      "status": 409,
-      "summary": "The .nearhostrc change changed again, so the answer was not for the change now waiting."
-    },
-    {
       "code": "proxy.app-not-answering",
       "level": "error",
       "status": 502,

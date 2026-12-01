@@ -56,11 +56,13 @@ func getAt(t *testing.T, c *http.Client, host string, port int, path string) (in
 	return resp.StatusCode, string(b)
 }
 
-// The page lists the documents only to a browser that was given the cookie,
-// by /?k= or by a document's link, and the proxy's logs never hold the
+// The browser is given the page cookie by /?k= or by a document's link and
+// by nothing else, and not at localhost, and the proxy's logs never hold the
 // secret.
-func TestPageListNeedsCookie(t *testing.T) {
+func TestPageCookieIsGivenByKeyOrDocument(t *testing.T) {
 	secret := freshSecret(t)
+	t.Cleanup(func() { SetApp(nil) })
+	SetApp(testApp())
 	h := startProxyOpts(t, []Site{{Alias: "a.test", Hosts: []string{"a.test"}, Upstream: addr(named(t, "project"))}}, Options{WebPort: freePort(t)})
 	waitUntil(t, 10*time.Second, func() bool {
 		resp, err := h.pageClient(t, h.webPort).Get(fmt.Sprintf("https://%s:%d/", hostname.PageHost, h.webPort))
@@ -70,73 +72,49 @@ func TestPageListNeedsCookie(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode == 200
 	}, "Nearhost's page")
-	t.Cleanup(func() { SetDocuments(nil, nil) })
+	t.Cleanup(func() { SetDocuments(nil) })
 	SetDocuments(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/d/abc123/plan.md" {
 			http.NotFound(w, r)
 			return
 		}
 		io.WriteString(w, "the plan")
-	}), func() []HomeTree {
-		return []HomeTree{{Server: "apollo", Root: "/srv/app", Docs: []HomeDoc{{Path: "plan.md", URL: "/d/abc123/plan.md"}}}}
-	})
+	}))
 
 	port := h.webPort
+	cookies := func(c *http.Client, host string) int {
+		return len(c.Jar.Cookies(&url.URL{Scheme: "https", Host: host}))
+	}
 	c := h.pageClient(t, port)
-	if code, body := get(t, c, port, "/"); code != 200 || strings.Contains(body, "abc123") {
-		t.Fatalf("port %d with no cookie: status %d, list shown: %v", port, code, strings.Contains(body, "abc123"))
+	if code, _ := get(t, c, port, "/"); code != 200 || cookies(c, hostname.PageHost) != 0 {
+		t.Fatalf("port %d with no cookie: status %d, %d cookies", port, code, cookies(c, hostname.PageHost))
 	}
-	if code, body := get(t, c, port, "/?k="+wrongSecret(secret)); code != 200 || strings.Contains(body, "abc123") {
-		t.Fatalf("port %d after a wrong key: status %d, list shown: %v", port, code, strings.Contains(body, "abc123"))
+	if code, _ := get(t, c, port, "/?k="+wrongSecret(secret)); code != 200 || cookies(c, hostname.PageHost) != 0 {
+		t.Fatalf("port %d after a wrong key: status %d, %d cookies", port, code, cookies(c, hostname.PageHost))
 	}
-	if code, body := get(t, c, port, "/?k="+secret); code != 200 || !strings.Contains(body, "/d/abc123/plan.md") {
-		t.Fatalf("port %d after the right key: status %d, list shown: %v", port, code, strings.Contains(body, "abc123"))
-	}
-
-	// A browser that only ever opened a document's link sees the list
-	// too.
-	c = h.pageClient(t, port)
-	if code, _ := get(t, c, port, "/d/nope/plan.md"); code != 404 {
-		t.Fatalf("port %d: an unknown document answered %d", port, code)
-	}
-	if _, body := get(t, c, port, "/"); strings.Contains(body, "abc123") {
-		t.Fatalf("port %d: an unknown document's link gave the list", port)
-	}
-	if code, body := get(t, c, port, "/d/abc123/plan.md"); code != 200 || body != "the plan" {
-		t.Fatalf("port %d: the document answered %d %q", port, code, body)
-	}
-	if _, body := get(t, c, port, "/"); !strings.Contains(body, "/d/abc123/plan.md") {
-		t.Fatalf("port %d: a document's link did not give the list", port)
+	if code, _ := get(t, c, port, "/?k="+secret); code != 200 || cookies(c, hostname.PageHost) != 1 {
+		t.Fatalf("port %d after the right key: status %d, %d cookies", port, code, cookies(c, hostname.PageHost))
 	}
 
-	// At localhost, the page's other host, the browser is given no cookie,
-	// and one it brings is not honoured: the list never shows.
+	// A browser that only ever opened a document's link is given it too.
 	c = h.pageClient(t, port)
-	if code, body := getAt(t, c, "localhost", port, "/?k="+secret); code != 200 || strings.Contains(body, "abc123") {
-		t.Fatalf("localhost after the right key: status %d, list shown: %v", code, strings.Contains(body, "abc123"))
+	if code, _ := get(t, c, port, "/d/nope/plan.md"); code != 404 || cookies(c, hostname.PageHost) != 0 {
+		t.Fatalf("port %d: an unknown document answered %d with %d cookies", port, code, cookies(c, hostname.PageHost))
+	}
+	if code, body := get(t, c, port, "/d/abc123/plan.md"); code != 200 || body != "the plan" || cookies(c, hostname.PageHost) != 1 {
+		t.Fatalf("port %d: the document answered %d %q with %d cookies", port, code, body, cookies(c, hostname.PageHost))
+	}
+
+	// At localhost, the page's other host, the browser is given no cookie.
+	c = h.pageClient(t, port)
+	if code, _ := getAt(t, c, "localhost", port, "/?k="+secret); code != 200 {
+		t.Fatalf("localhost after the right key: status %d", code)
 	}
 	if code, body := getAt(t, c, "localhost", port, "/d/abc123/plan.md"); code != 200 || body != "the plan" {
 		t.Fatalf("localhost: the document answered %d %q", code, body)
 	}
-	if _, body := getAt(t, c, "localhost", port, "/"); strings.Contains(body, "abc123") {
-		t.Fatal("localhost: the list is shown")
-	}
-	if n := len(c.Jar.Cookies(&url.URL{Scheme: "https", Host: "localhost"})); n != 0 {
+	if n := cookies(c, "localhost"); n != 0 {
 		t.Fatalf("localhost gave the browser %d cookies", n)
-	}
-	req, err := http.NewRequest("GET", fmt.Sprintf("https://localhost:%d/", port), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.AddCookie(&http.Cookie{Name: pageCookie, Value: secret})
-	resp, err := c.Do(req)
-	if err != nil {
-		t.Fatalf("GET / at localhost with the cookie: %v", err)
-	}
-	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || strings.Contains(string(b), "abc123") {
-		t.Fatalf("localhost with the right cookie: status %d, list shown: %v", resp.StatusCode, strings.Contains(string(b), "abc123"))
 	}
 
 	h.rec.mu.Lock()

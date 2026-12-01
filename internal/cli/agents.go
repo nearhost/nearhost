@@ -20,7 +20,6 @@ import (
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/grants"
-	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
 	"github.com/nearhost/nearhost/internal/tui"
@@ -640,15 +639,6 @@ func (a *agents) documents(server string) []documents.Tree {
 		return nil
 	}
 	return a.docs.table.List(server)
-}
-
-// pageTrees lists the trees as Nearhost's page lists them, for the page's
-// console; nil when this run serves no documents.
-func (a *agents) pageTrees() func() []proxy.HomeTree {
-	if a == nil || a.docs == nil {
-		return nil
-	}
-	return a.docs.homeTrees
 }
 
 // openDocument opens the newest document of the tree id in the browser.

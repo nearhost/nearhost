@@ -69,7 +69,7 @@ type deviceAuthHandle struct {
 }
 
 // deviceAuth holds what SetDevices stored last, nil while nothing is set.
-// It is package-level, as the console is, because Caddy builds new
+// It is package-level, as the app is, because Caddy builds new
 // handlers on every config load while the devices outlive them all.
 var deviceAuth atomic.Pointer[deviceAuthHandle]
 

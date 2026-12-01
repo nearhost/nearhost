@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -167,67 +166,23 @@ func withCookie(path, value string) *http.Request {
 	return r
 }
 
-// listTrees stores a documents list of one tree for the test.
-func listTrees(t *testing.T) {
-	t.Helper()
-	t.Cleanup(func() { SetDocuments(nil, nil) })
-	SetDocuments(http.NotFoundHandler(), func() []HomeTree {
-		return []HomeTree{{Server: "apollo", Root: "/srv/app", Docs: []HomeDoc{
-			{Path: "docs/plan.md", URL: "/d/abc123/docs/plan.md"},
-		}}}
-	})
+// withCookieMethod is withCookie for method.
+func withCookieMethod(method, path, value string) *http.Request {
+	r := pageRequest(method, path)
+	r.AddCookie(&http.Cookie{Name: "__Host-nearhost", Value: value})
+	return r
 }
 
-// wantNoList fails when body shows anything of the stored list.
-func wantNoList(t *testing.T, what, body, plain string) {
-	t.Helper()
-	for _, leak := range []string{"apollo", "/srv/app", "plan.md", "abc123", "/d/"} {
-		if strings.Contains(body, leak) {
-			t.Errorf("%s: the page shows %q", what, leak)
-		}
-	}
-	if body != plain {
-		t.Errorf("%s: the page differs from the one with no documents:\n%s", what, body)
-	}
-}
-
-func TestHomeListsTreesOnlyWithTheCookie(t *testing.T) {
-	secret := freshSecret(t)
-	plain := serveHome(t, "1.2.3", "GET", "/").Body.String()
-	listTrees(t)
-
-	wantNoList(t, "no cookie", serveHome(t, "1.2.3", "GET", "/").Body.String(), plain)
-	wantNoList(t, "a wrong cookie", serveHomeRequest(t, withCookie("/", wrongSecret(secret))).Body.String(), plain)
-	wantNoList(t, "an empty cookie", serveHomeRequest(t, withCookie("/", "")).Body.String(), plain)
-	short := serveHomeRequest(t, withCookie("/", secret[:32])).Body.String()
-	wantNoList(t, "half the secret", short, plain)
-
-	w := serveHomeRequest(t, withCookie("/", secret))
-	body := w.Body.String()
-	if w.Code != 200 || !strings.Contains(body, `<a href="/d/abc123/docs/plan.md">docs/plan.md</a>`) || !strings.Contains(body, "apollo") {
-		t.Fatalf("with the cookie: status %d, page without the list:\n%s", w.Code, body)
-	}
-	if strings.Contains(body, secret) {
-		t.Error("the page holds the secret")
-	}
-	if w.Header().Get("Set-Cookie") != "" {
-		t.Error("the page sets a cookie on a plain request")
-	}
-	if !strings.Contains(w.Header().Get("Vary"), "Cookie") {
-		t.Errorf("Vary = %q, want Cookie", w.Header().Get("Vary"))
-	}
-
-	// HEAD is the only other way to read /, and it has no body.
-	r := withCookie("/", wrongSecret(secret))
-	r.Method = "HEAD"
-	if w := serveHomeRequest(t, r); w.Body.Len() != 0 || w.Header().Get("Content-Length") != strconv.Itoa(len(plain)) {
-		t.Errorf("HEAD with a wrong cookie: %d body bytes, Content-Length %q, want the plain page's %d", w.Body.Len(), w.Header().Get("Content-Length"), len(plain))
-	}
+// localhostWithCookie is a request at localhost carrying the page cookie
+// with value, as a browser would only if some server there had set one.
+func localhostWithCookie(method, path, value string) *http.Request {
+	r := localhostRequest(method, path)
+	r.AddCookie(&http.Cookie{Name: "__Host-nearhost", Value: value})
+	return r
 }
 
 func TestHomeKeySetsCookieAndRedirects(t *testing.T) {
 	secret := freshSecret(t)
-	listTrees(t)
 	for _, method := range []string{"GET", "HEAD"} {
 		w := serveHomeRequest(t, pageRequest(method, "/?k="+secret))
 		hdr := w.Header()
@@ -240,15 +195,14 @@ func TestHomeKeySetsCookieAndRedirects(t *testing.T) {
 		if hdr.Get("Referrer-Policy") != "no-referrer" || hdr.Get("Cache-Control") != "no-store" {
 			t.Errorf("%s /?k=right: Referrer-Policy %q, Cache-Control %q", method, hdr.Get("Referrer-Policy"), hdr.Get("Cache-Control"))
 		}
-		if body := w.Body.String(); strings.Contains(body, secret) || strings.Contains(body, "apollo") {
-			t.Errorf("%s /?k=right: the redirect's body shows the secret or the list", method)
+		if body := w.Body.String(); strings.Contains(body, secret) {
+			t.Errorf("%s /?k=right: the redirect's body shows the secret", method)
 		}
 	}
 }
 
 func TestHomeWrongKeySetsNothing(t *testing.T) {
 	secret := freshSecret(t)
-	listTrees(t)
 	// The cases are named by number, so a failure prints no part of the
 	// secret.
 	for i, k := range []string{wrongSecret(secret), "", secret[:10], secret + "00", "%00"} {
@@ -263,15 +217,15 @@ func TestHomeWrongKeySetsNothing(t *testing.T) {
 		if hdr.Get("Referrer-Policy") != "no-referrer" || hdr.Get("Cache-Control") != "no-store" {
 			t.Errorf("wrong key %d: Referrer-Policy %q, Cache-Control %q", i, hdr.Get("Referrer-Policy"), hdr.Get("Cache-Control"))
 		}
-		if body := w.Body.String(); strings.Contains(body, secret) || strings.Contains(body, "apollo") {
-			t.Errorf("wrong key %d: the body shows the secret or the list", i)
+		if body := w.Body.String(); strings.Contains(body, secret) {
+			t.Errorf("wrong key %d: the body shows the secret", i)
 		}
 	}
 }
 
 func TestDocumentResponseSetsCookieOnlyOnSuccess(t *testing.T) {
 	secret := freshSecret(t)
-	t.Cleanup(func() { SetDocuments(nil, nil) })
+	t.Cleanup(func() { SetDocuments(nil) })
 	SetDocuments(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/d/abc123/plan.md":
@@ -287,7 +241,7 @@ func TestDocumentResponseSetsCookieOnlyOnSuccess(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}), nil)
+	}))
 	for _, path := range []string{"/d/abc123/plan.md", "/d/abc123/implicit.md"} {
 		w := serveHome(t, "1.2.3", "GET", path)
 		if got := w.Header().Values("Set-Cookie"); w.Code != 200 || len(got) != 1 || got[0] != pageCookieHeader(secret) {
@@ -308,9 +262,6 @@ func TestDocumentResponseSetsCookieOnlyOnSuccess(t *testing.T) {
 // matched without regard to case or port.
 func TestPageCookieOnlyAtNearhostLocalhost(t *testing.T) {
 	secret := freshSecret(t)
-	plain := serveHome(t, "1.2.3", "GET", "/").Body.String()
-	listTrees(t)
-
 	for _, host := range []string{"localhost:6327", "localhost", "LOCALHOST:6327", "a.test:6327"} {
 		r := pageRequest("GET", "/?k="+secret)
 		r.Host = host
@@ -319,9 +270,6 @@ func TestPageCookieOnlyAtNearhostLocalhost(t *testing.T) {
 			t.Errorf("%s /?k=right: status %d, Location %q, %d Set-Cookie values, want 303 to / with no cookie",
 				host, w.Code, w.Header().Get("Location"), len(w.Header().Values("Set-Cookie")))
 		}
-		r = withCookie("/", secret)
-		r.Host = host
-		wantNoList(t, host+" with the right cookie", serveHomeRequest(t, r).Body.String(), plain)
 	}
 	for _, host := range []string{"nearhost.localhost", "NearHost.LocalHost:6327"} {
 		r := pageRequest("GET", "/?k="+secret)
@@ -331,10 +279,10 @@ func TestPageCookieOnlyAtNearhostLocalhost(t *testing.T) {
 		}
 	}
 
-	t.Cleanup(func() { SetDocuments(nil, nil) })
+	t.Cleanup(func() { SetDocuments(nil) })
 	SetDocuments(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("doc"))
-	}), nil)
+	}))
 	r := localhostRequest("GET", "/d/abc123/plan.md")
 	w := serveHomeRequest(t, r)
 	if w.Code != 200 || w.Body.String() != "doc" || len(w.Header().Values("Set-Cookie")) != 0 {

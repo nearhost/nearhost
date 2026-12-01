@@ -212,27 +212,9 @@ func (s *shower) openNewest(id string) error {
 	return nil
 }
 
-// homeTrees are the served trees as Nearhost's page lists them, leaving out
-// any with no documents. Their links are relative to the page, so they work
-// on whichever address it is served at.
-func (s *shower) homeTrees() []proxy.HomeTree {
-	var out []proxy.HomeTree
-	for _, tr := range s.table.List("") {
-		if len(tr.Docs) == 0 {
-			continue
-		}
-		ht := proxy.HomeTree{Server: tr.Server, Root: tr.Root}
-		for _, d := range tr.Docs {
-			ht.Docs = append(ht.Docs, proxy.HomeDoc{Path: d.Path, URL: documents.URLFor("", tr, d.Path)})
-		}
-		out = append(out, ht)
-	}
-	return out
-}
-
-// serve has Nearhost's page serve the trees and list them.
+// serve has Nearhost's page serve the trees.
 func (s *shower) serve() {
-	proxy.SetDocuments(documents.NewHandler(s.table, s.pool.Open), s.homeTrees)
+	proxy.SetDocuments(documents.NewHandler(s.table, s.pool.Open))
 }
 
 // watch drops a server's client from the pool whenever the engine says
@@ -261,7 +243,7 @@ func (s *shower) close() {
 	if stop := s.stop.Load(); stop != nil {
 		(*stop)()
 	}
-	proxy.SetDocuments(nil, nil)
+	proxy.SetDocuments(nil)
 	s.pool.Close()
 }
 

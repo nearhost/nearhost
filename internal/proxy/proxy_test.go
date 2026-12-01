@@ -1232,6 +1232,7 @@ func TestPlainHTTPDropsWhatItDoesNotServe(t *testing.T) {
 // them, only to GET and HEAD at /, and before any project is served. The page is no project's, so its access
 // lines never reach the sink.
 func TestHomePageOnTheWebPort(t *testing.T) {
+	setTestApp(t)
 	for _, name := range []string{"no sites", "a site"} {
 		t.Run(name, func(t *testing.T) {
 			var sites []Site
@@ -1254,15 +1255,13 @@ func TestHomePageOnTheWebPort(t *testing.T) {
 				if cn := resp.TLS.PeerCertificates[0].VerifyHostname(host); cn != nil {
 					t.Errorf("%s: %v", host, cn)
 				}
-				for _, want := range []string{"Run it anywhere.", "https://nearhost.dev", "Nearhost " + testVersion, fmt.Sprintf("this page answers at nearhost.localhost:%d.", h.webPort)} {
-					if !strings.Contains(body, want) {
-						t.Errorf("%s: page does not hold %q", host, want)
-					}
+				if body != appIndex {
+					t.Errorf("%s: the page is %q, want the app's index.html", host, body)
 				}
 			}
 			page := fmt.Sprintf("https://%s:%d", hostname.PageHost, h.webPort)
-			if code, _ := get(t, c, h.webPort, "/nope"); code != 404 {
-				t.Errorf("GET /nope: status %d, want 404", code)
+			if code, _ := get(t, c, h.webPort, "/_app/nope.js"); code != 404 {
+				t.Errorf("GET a missing app file: status %d, want 404", code)
 			}
 			r, err := c.Post(page+"/", "text/plain", strings.NewReader("x"))
 			if err != nil {
@@ -1281,7 +1280,7 @@ func TestHomePageOnTheWebPort(t *testing.T) {
 			h.rec.mu.Lock()
 			defer h.rec.mu.Unlock()
 			for _, l := range h.rec.lines {
-				if strings.Contains(l, "/nope") {
+				if strings.Contains(l, "/_app/nope.js") {
 					t.Errorf("an access line for the page reached the sink: %q", l)
 				}
 			}
@@ -1295,6 +1294,7 @@ func TestHomePageOnTheWebPort(t *testing.T) {
 // port has answered by then, so the certificate for localhost is issued and
 // the drop is not a handshake that came too early.
 func TestHTTPSPortDropsLocalhostNoProjectServes(t *testing.T) {
+	setTestApp(t)
 	for name, sites := range map[string][]Site{
 		"no sites": nil,
 		"a site":   {{Alias: "a.test", Hosts: []string{"a.test"}, Upstream: "127.0.0.1:1"}},
@@ -1321,6 +1321,7 @@ func TestHTTPSPortDropsLocalhostNoProjectServes(t *testing.T) {
 // The web port serves the home page at localhost even while a project
 // serves localhost on the https port, and nothing else.
 func TestWebPortServesHomePageAlways(t *testing.T) {
+	setTestApp(t)
 	h := startProxyOpts(t, []Site{{Alias: "a.test", Hosts: []string{"a.test", "localhost"}, Upstream: addr(named(t, "project"))}}, Options{WebPort: freePort(t)})
 	tr := &http.Transport{
 		TLSClientConfig:   &tls.Config{RootCAs: h.pool, ServerName: "localhost"},
@@ -1341,8 +1342,8 @@ func TestWebPortServesHomePageAlways(t *testing.T) {
 		body = string(b)
 		return resp.StatusCode == 200
 	}, "home page on the web port")
-	if want := fmt.Sprintf("localhost:%d.", h.webPort); !strings.Contains(body, "Run it anywhere.") || !strings.Contains(body, want) {
-		t.Errorf("web port page lacks the home page or %q:\n%s", want, body)
+	if body != appIndex {
+		t.Errorf("web port page is %q, want the app's index.html", body)
 	}
 	if got := h.body(t, "https://localhost/"); got != "project" {
 		t.Errorf("https://localhost/ answered %q, want the project's upstream", got)

@@ -35,7 +35,7 @@ type webApp struct {
 const appDocumentsCSS = "documents.css"
 
 // app holds what SetApp stored last, nil while nothing is set. It is
-// package-level, as the console is, because Caddy builds a new Home on
+// package-level, because Caddy builds a new Home on
 // every config load while the app outlives them all.
 var app atomic.Pointer[webApp]
 
@@ -50,12 +50,13 @@ const unbuiltPage = `<!doctype html>
 
 // SetApp sets the web app the page hosts serve, the build of the pwa
 // module, or clears it with nil. A module without an index.html is an
-// unbuilt app: the page hosts answer its paths with a short page saying so
-// and the status 503 (see serveApp). While one is set, Home serves it, to any browser at the page hosts, for
-// every GET and HEAD that the shell's /?k= redirect, documents, pairing and
-// the API leave, other than the server's own paths (see appServerPath): a
-// path naming one of its files gets that file, and any other its
-// index.html, so the app's own routes load from a link or a reload.
+// unbuilt app, and so is none at all: the page hosts answer its paths with a
+// short page saying so and the status 503 (see serveApp). While one is set,
+// Home serves it, to any browser at the page hosts, for every GET and HEAD
+// that the shell's /?k= redirect, documents, pairing and the API leave,
+// other than the server's own paths (see appServerPath): a path naming one
+// of its files gets that file, and any other its index.html, so the app's
+// own routes load from a link or a reload.
 func SetApp(fsys fs.FS) {
 	if fsys == nil {
 		app.Store(nil)
@@ -70,6 +71,9 @@ func SetApp(fsys fs.FS) {
 	app.Store(&webApp{fsys: fsys, index: index, csp: appCSP(index), documentsCSS: css})
 }
 
+// unbuiltApp answers for the app while none is set.
+var unbuiltApp = &webApp{csp: homeCSP}
+
 // currentApp returns the app set now, nil while there is none.
 func currentApp() *webApp {
 	return app.Load()
@@ -79,7 +83,7 @@ func currentApp() *webApp {
 // one there. A directory is no file.
 func (a *webApp) file(p string) ([]byte, bool) {
 	name := strings.TrimPrefix(p, "/")
-	if name == "" || !fs.ValidPath(name) {
+	if a.fsys == nil || name == "" || !fs.ValidPath(name) {
 		return nil, false
 	}
 	if name == "index.html" {

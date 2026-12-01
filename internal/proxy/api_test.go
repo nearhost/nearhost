@@ -383,14 +383,14 @@ func TestAPIWithoutAHandler(t *testing.T) {
 	wantProblem(t, "cleared", serveHomeRequest(t, withCookie("/api/v1/state", secret)), http.StatusNotFound, "control.no-route")
 }
 
-func TestAPIPathsAreNotConsolePaths(t *testing.T) {
+func TestAPILookalikePathsAreTheApps(t *testing.T) {
 	secret := freshSecret(t)
 	fake := setFakeAPI(t)
-	setFakeConsole(t)
+	setTestApp(t)
 	for _, p := range []string{"/apix", "/api.js", "/apix/v1/state", "/API/v1/state", "/%61pi/v1/state"} {
 		w := serveHomeRequest(t, withCookie(p, secret))
-		if w.Code != http.StatusNotFound {
-			t.Errorf("GET %s: status %d, want the page's 404", p, w.Code)
+		if w.Code != http.StatusOK || w.Body.String() != appIndex {
+			t.Errorf("GET %s: status %d, want the app's index.html", p, w.Code)
 		}
 		if w.Header().Get("Content-Type") == "application/problem+json" {
 			t.Errorf("GET %s: answered as the API", p)
@@ -427,8 +427,8 @@ func TestSessionCarriesTheToken(t *testing.T) {
 	w := serveHomeRequest(t, withCookie("/api/v1/session", secret))
 	wantAPIHeaders(t, "session", w)
 	s := sessionOf(t, w)
-	if s.CSRF == "" || s.CSRF == mustToken(t) {
-		t.Errorf("csrf %q, want a token that is not the form token", s.CSRF)
+	if s.CSRF == "" {
+		t.Errorf("csrf is empty, want a token")
 	}
 	if s.Device != "" || s.Networked {
 		t.Errorf("session %+v, want no device and not networked", s)
@@ -659,7 +659,7 @@ func TestAPITokenIsPerDevice(t *testing.T) {
 	if w := serveNet(t, netHome(), deviceWrite("good-token", a)); w.Code != 200 {
 		t.Errorf("A with A's token: status %d", w.Code)
 	}
-	for what, csrf := range map[string]string{"B's token": b, "the page's token": page, "the form token": mustToken(t)} {
+	for what, csrf := range map[string]string{"B's token": b, "the page's token": page, "a made-up token": "00ff"} {
 		w := serveNet(t, netHome(), deviceWrite("good-token", csrf))
 		wantProblem(t, "A with "+what, w, http.StatusForbidden, "proxy.api-write-refused")
 	}

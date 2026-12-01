@@ -138,10 +138,6 @@ func TestAppServesItsFiles(t *testing.T) {
 	if got := w.Header().Get("Content-Security-Policy"); got != wantAppCSP() {
 		t.Errorf("/service-worker.js CSP %q", got)
 	}
-	// The shell's icons the app has none of are still today's.
-	if w := serveHomeRequest(t, pageRequest("GET", "/icon-192.png")); w.Code != http.StatusOK || w.Body.String() == appIndex {
-		t.Errorf("GET /icon-192.png: %d, want the shell's icon", w.Code)
-	}
 	// The page's old worker is retired, never the old one nor the index.
 	w = serveHomeRequest(t, pageRequest("GET", "/sw.js"))
 	if w.Code != http.StatusOK || w.Body.String() != retiredWorkerJS {
@@ -160,10 +156,10 @@ func TestAppLeavesServerPathsAlone(t *testing.T) {
 	setTestApp(t)
 	secret := freshSecret(t)
 	api := setFakeAPI(t)
-	t.Cleanup(func() { SetDocuments(nil, nil) })
+	t.Cleanup(func() { SetDocuments(nil) })
 	SetDocuments(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("doc"))
-	}), nil)
+	}))
 
 	r := pageRequest("GET", "/api/v1/state")
 	r.AddCookie(&http.Cookie{Name: "__Host-nearhost", Value: secret})
@@ -220,35 +216,6 @@ func TestAppKeepsTheKeyRedirect(t *testing.T) {
 	}
 	if got := w.Header().Get("Set-Cookie"); got != pageCookieHeader(secret) {
 		t.Errorf("/?k=: Set-Cookie %q", got)
-	}
-}
-
-func TestAppWinsOverTheConsole(t *testing.T) {
-	setTestApp(t)
-	secret := freshSecret(t)
-	con := setFakeConsole(t)
-	r := pageRequest("GET", "/")
-	r.AddCookie(&http.Cookie{Name: "__Host-nearhost", Value: secret})
-	if w := serveHomeRequest(t, r); w.Body.String() != appIndex {
-		t.Errorf("GET / with the cookie and a console: %q, want the app", w.Body.String())
-	}
-	if got := con.called(); len(got) != 0 {
-		t.Errorf("the console was sent %v", got)
-	}
-}
-
-func TestAppUnsetServesTodaysPage(t *testing.T) {
-	SetApp(testApp())
-	SetApp(nil)
-	w := serveHome(t, "1.2.3", "GET", "/")
-	if w.Code != http.StatusOK || w.Body.String() == appIndex || w.Header().Get("Content-Security-Policy") != homeCSP {
-		t.Errorf("GET / with no app: %d CSP %q, want today's page", w.Code, w.Header().Get("Content-Security-Policy"))
-	}
-	if w := serveHome(t, "1.2.3", "GET", "/approve/abc"); w.Code != http.StatusNotFound {
-		t.Errorf("GET /approve/abc with no app or console: %d, want 404", w.Code)
-	}
-	if w := serveHome(t, "1.2.3", "GET", "/manifest.webmanifest"); !strings.Contains(w.Body.String(), "Nearhost") {
-		t.Errorf("GET /manifest.webmanifest with no app: %q, want the shell's", w.Body.String())
 	}
 }
 
