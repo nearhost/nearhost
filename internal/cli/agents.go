@@ -429,6 +429,9 @@ func (s passer) Open(ctx context.Context, p agentapi.Passthrough) (int, string, 
 	if errors.Is(err, engine.ErrNotConnected) {
 		return 0, "", fmt.Errorf("%w: %w", agentapi.ErrNotConnected, err)
 	}
+	if errors.Is(err, engine.ErrLocalPassthrough) {
+		return 0, "", fmt.Errorf("%w: %w", agentapi.ErrLocalPassthrough, err)
+	}
 	if err != nil {
 		return 0, "", err
 	}

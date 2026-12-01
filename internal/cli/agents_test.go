@@ -806,6 +806,19 @@ func TestPasserMapsNotConnected(t *testing.T) {
 	}
 }
 
+// A passthrough of this machine's own port on a core that is not networked
+// (it left the network after the handler's check, or before a prompted
+// request was approved) is the agent API's local-passthrough refusal.
+func TestPasserMapsLocalPassthrough(t *testing.T) {
+	var eng atomic.Pointer[engine.Engine]
+	p := passer{eng: &eng}
+	eng.Store(engine.New(&config.Config{}, engine.Options{}))
+	spec := agentapi.Passthrough{ID: "a", Origin: config.LocalServer, Requester: "claude-code", Remote: 5173}
+	if _, _, err := p.Open(context.Background(), spec); !errors.Is(err, agentapi.ErrLocalPassthrough) {
+		t.Fatalf("not networked: %v", err)
+	}
+}
+
 func TestUpHonoursGrants(t *testing.T) {
 	home := agentHome(t)
 	opts := engine.Options{RunDir: filepath.Join(home, "run")}

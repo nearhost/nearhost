@@ -1286,7 +1286,7 @@ func TestLocalOriginPassthroughOnANetworkedCore(t *testing.T) {
 	body := `{"port": 3000, "requester": "claude-code", "token": "tok"}`
 	// Not networked: refused, as before.
 	st, out := call(t, e.local, "POST", "/v1/passthroughs", body)
-	if st != 400 || fmt.Sprint(out["code"]) != "agent.local-passthrough" && !strings.Contains(fmt.Sprint(out), "agent.local-passthrough") {
+	if st != 400 || out["code"] != "agent.local-passthrough" {
 		t.Fatalf("not networked: %d %v", st, out)
 	}
 	if len(e.p.opened()) != 0 {
@@ -1350,5 +1350,18 @@ func TestPassthroughReplyWithoutNetworkURL(t *testing.T) {
 	st, out = e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
 	if _, ok := out["network_url"]; st != 200 || ok {
 		t.Fatalf("asked again: %d %v", st, out)
+	}
+}
+
+// The core may leave the network between the handler's check and the open:
+// the open's refusal is the same 400 as the check's.
+func TestLocalOriginPassthroughRefusedByTheOpen(t *testing.T) {
+	e := newPassServer(t, true)
+	e.g.tokens[[2]string{"local", "claude-code"}] = "tok"
+	e.s.opts.Networked = func() bool { return true }
+	e.p.err = fmt.Errorf("%w: gone", ErrLocalPassthrough)
+	st, out := call(t, e.local, "POST", "/v1/passthroughs", `{"port": 3000, "requester": "claude-code", "token": "tok"}`)
+	if st != 400 || out["code"] != "agent.local-passthrough" {
+		t.Fatalf("%d %v", st, out)
 	}
 }
