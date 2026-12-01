@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -26,8 +27,17 @@ func RequesterName(r string) string {
 	return clean(r)
 }
 
-// where names the request's server in a sentence: "on apollo".
-func (r PassRequest) where() string { return "on " + clean(r.Origin) }
+// where names the request's server in a sentence: "on apollo", or "on this
+// machine" for a passthrough of this machine's own port.
+func (r PassRequest) where() string { return passWhere(r.Origin) }
+
+// passWhere names origin in a sentence, as PassRequest.where does.
+func passWhere(origin string) string {
+	if origin == config.LocalServer {
+		return "on this machine"
+	}
+	return "on " + clean(origin)
+}
 
 // who names the requester and its server: "Claude Code on apollo".
 func (r PassRequest) who() string { return RequesterName(r.Requester) + " " + r.where() }
@@ -146,6 +156,11 @@ func (f *passForm) shows(msg passAnsweredMsg) bool { return msg.seq == f.seq }
 
 func (f *passForm) lines(width int) []string {
 	what := fmt.Sprintf("wants to open port %d on this laptop", f.r.Remote)
+	if f.r.Origin == config.LocalServer {
+		// Nothing comes to this laptop: the port is served to the user's
+		// paired devices at a name of its own.
+		what = fmt.Sprintf("wants to open port %d to your paired devices", f.r.Remote)
+	}
 	if l := clean(f.r.Label); l != "" {
 		what += " (" + l + ")"
 	}
@@ -192,7 +207,7 @@ func (m *Model) gotPass(r PassRequest) tea.Cmd {
 
 // passOpened tells that a passthrough opened without asking.
 func (m *Model) passOpened(msg passOpenedMsg) tea.Cmd {
-	text := fmt.Sprintf("%s on %s opened port %d", RequesterName(msg.requester), clean(msg.origin), msg.remote)
+	text := fmt.Sprintf("%s %s opened port %d", RequesterName(msg.requester), passWhere(msg.origin), msg.remote)
 	m.logs.note(text + ".")
 	return m.showToast(text, false)
 }
