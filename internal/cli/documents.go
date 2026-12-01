@@ -164,25 +164,28 @@ func (s *shower) Served(origin, root string) (string, bool) {
 }
 
 // Show serves the tree at root on origin, when it isn't already, opens doc
-// in the laptop's browser and returns its URL. A browser that fails to open
-// fails nothing, as the agent still gives the user the URL; the log says so.
-func (s *shower) Show(ctx context.Context, origin, root, doc, requester string) (string, error) {
+// in the laptop's browser and returns its URL, and whether it tried to open it
+// there: a core that opens nothing on its machine says false. A browser that
+// fails to open fails nothing, as the agent still gives the user the URL; the
+// log says so.
+func (s *shower) Show(ctx context.Context, origin, root, doc, requester string) (string, bool, error) {
 	eng := s.eng.Load()
 	if eng == nil {
-		return "", noPage{errors.New("Nearhost is still starting; try again")}
+		return "", false, noPage{errors.New("Nearhost is still starting; try again")}
 	}
 	base, err := eng.PageURL()
 	if err != nil {
-		return "", noPage{err}
+		return "", false, noPage{err}
 	}
 	tr := s.table.Add(origin, root, requester, doc)
 	url := documents.URLFor(base, tr, doc)
-	if eng.OpensLinks() {
+	opens := eng.OpensLinks()
+	if opens {
 		if err := s.open(url); err != nil {
 			eng.Events().Publish(browserFailed(url, err))
 		}
 	}
-	return url, nil
+	return url, opens, nil
 }
 
 // browserFailed is the documents.open-failed warning of a document at url

@@ -161,7 +161,9 @@ type NetworkOptions struct {
 	// person pairing knows which Nearhost it is.
 	Machine string
 	// OpenLocally keeps the core opening links in a browser on its own
-	// machine while networked (network.open_locally).
+	// machine while networked (network.open_locally). It holds whether the
+	// core opens links on its own machine, as Config.OpensLinks gives it,
+	// not the raw key.
 	OpenLocally bool
 }
 

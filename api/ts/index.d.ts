@@ -911,7 +911,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Open a served document in the browser. */
+        /**
+         * Open a served document in the browser.
+         * @description Answers 409 with the code `documents.open-in-app` when the core is networked and opens nothing in a browser on its own machine.
+         */
         post: operations["openDocument"];
         delete?: never;
         options?: never;

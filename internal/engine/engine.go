@@ -434,6 +434,7 @@ func cloneConfig(cfg *config.Config) *config.Config {
 	if n := cfg.Network; n != nil {
 		c := *n
 		c.Enabled = cloneBool(n.Enabled)
+		c.OpenLocally = cloneBool(n.OpenLocally)
 		c.Allow = append([]string(nil), n.Allow...)
 		if n.ACME != nil {
 			a := *n.ACME

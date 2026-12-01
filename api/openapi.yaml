@@ -1064,6 +1064,7 @@ paths:
       operationId: openDocument
       tags: [agents]
       summary: Open a served document in the browser.
+      description: Answers 409 with the code `documents.open-in-app` when the core is networked and opens nothing in a browser on its own machine.
       parameters: [{$ref: "#/components/parameters/DocumentsID"}]
       responses:
         "204": {$ref: "#/components/responses/Done"}

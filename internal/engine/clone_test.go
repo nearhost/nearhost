@@ -74,3 +74,13 @@ func TestCloneConfigCopiesEveryField(t *testing.T) {
 		t.Fatalf("the copy changed with the original: %+v", out)
 	}
 }
+
+func TestCloneConfigCopiesNetworkOpenLocally(t *testing.T) {
+	yes := true
+	cfg := &config.Config{Network: &config.Network{OpenLocally: &yes}}
+	out := cloneConfig(cfg)
+	*out.Network.OpenLocally = false
+	if !*cfg.Network.OpenLocally {
+		t.Fatal("network.open_locally is shared with the original: mutating the copy changed it")
+	}
+}
