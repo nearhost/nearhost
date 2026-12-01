@@ -160,6 +160,9 @@ type NetworkOptions struct {
 	// Machine is this machine's name, which the pair page shows so the
 	// person pairing knows which Nearhost it is.
 	Machine string
+	// OpenLocally keeps the core opening links in a browser on its own
+	// machine while networked (network.open_locally).
+	OpenLocally bool
 }
 
 // networkPageHost is the page's host on the network: nearhost.<domain>.
@@ -450,6 +453,9 @@ func pageRoutes(opts Options) []any {
 			h["storage_root"] = opts.StorageRoot
 			if n.Machine != "" {
 				h["machine"] = n.Machine
+			}
+			if !n.OpenLocally {
+				h["keeps_links"] = true
 			}
 		}
 		return h

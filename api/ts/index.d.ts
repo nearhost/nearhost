@@ -1656,6 +1656,8 @@ export interface components {
             networked: boolean;
             /** @description This machine's name; empty when unknown. */
             machine: string;
+            /** @description Whether the core opens what agents show in a browser on its own machine. False on a networked core unless `network.open_locally` is set: the app shows those things instead. */
+            opensLinks: boolean;
         };
         /** @description The change to accept or decline. The Go handler decodes an unnamed struct. */
         ChangeRequest: {

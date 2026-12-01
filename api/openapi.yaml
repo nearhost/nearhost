@@ -2270,12 +2270,13 @@ components:
       description: What the app learns about its session from the page host.
       type: object
       additionalProperties: false
-      required: [csrf, device, networked, machine]
+      required: [csrf, device, networked, machine, opensLinks]
       properties:
         csrf: {type: string, description: "The token a write carries in X-Nearhost-CSRF. It is this device's own and changes if the device is paired again."}
         device: {type: string, description: "The paired device's name; empty for the page cookie."}
         networked: {type: boolean}
         machine: {type: string, description: "This machine's name; empty when unknown."}
+        opensLinks: {type: boolean, description: "Whether the core opens what agents show in a browser on its own machine. False on a networked core unless `network.open_locally` is set: the app shows those things instead."}
 
     # ------------------------------------------------------------ requests
     ChangeRequest:
