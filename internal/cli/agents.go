@@ -197,6 +197,7 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 				store = st
 				opts.ID = id
 				opts.Passer = passer{eng: &as.eng}
+				opts.Networked = func() bool { e := as.eng.Load(); return e != nil && e.Networked() }
 				opts.Grants = passGrants{store}
 				docs = newShower(&as.eng)
 				if b.open != nil {

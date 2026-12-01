@@ -1277,3 +1277,26 @@ func TestPassthroughCapAtTheAnswer(t *testing.T) {
 		t.Fatalf("opened %d", n)
 	}
 }
+
+func TestLocalOriginPassthroughOnANetworkedCore(t *testing.T) {
+	e := newPassServer(t, true)
+	e.g.tokens[[2]string{"local", "claude-code"}] = "tok"
+	body := `{"port": 3000, "requester": "claude-code", "token": "tok"}`
+	// Not networked: refused, as before.
+	st, out := call(t, e.local, "POST", "/v1/passthroughs", body)
+	if st != 400 || fmt.Sprint(out["code"]) != "agent.local-passthrough" && !strings.Contains(fmt.Sprint(out), "agent.local-passthrough") {
+		t.Fatalf("not networked: %d %v", st, out)
+	}
+	if len(e.p.opened()) != 0 {
+		t.Fatalf("opened %v", e.p.opened())
+	}
+	// Networked: it opens at once.
+	e.s.opts.Networked = func() bool { return true }
+	st, out = call(t, e.local, "POST", "/v1/passthroughs", body)
+	if st != 201 || out["url"] != "http://localhost:3000/" {
+		t.Fatalf("networked: %d %v", st, out)
+	}
+	if got := e.p.opened(); len(got) != 1 || got[0].Origin != "local" || got[0].Remote != 3000 {
+		t.Fatalf("opened %v", got)
+	}
+}

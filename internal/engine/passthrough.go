@@ -50,6 +50,8 @@ type Passthrough struct {
 // it opens. Its fields other than Passthrough are guarded by Engine.mu.
 type passthrough struct {
 	Passthrough
+	// sess is nil for a passthrough of this machine's own port (see
+	// openLocalPassthrough): it has no forward, no claimed port and no session.
 	sess transport.Transport
 	// opening is true until the forward is in place. Passthroughs does not
 	// list the passthrough until then.
@@ -83,6 +85,14 @@ type passthrough struct {
 	// failingSince is when the port check began to fail, moved on by any
 	// time away, and zero while the port answers.
 	failingSince time.Time
+}
+
+// eventServer is the server an event about p names: none for this machine.
+func (p *passthrough) eventServer() string {
+	if p.sess == nil {
+		return ""
+	}
+	return p.Server
 }
 
 // passthroughOwnerPrefix starts the owner of a port held by a passthrough. It
@@ -130,7 +140,7 @@ func (e *Engine) ownerTextLocked(owner string) string {
 // Once Shutdown has begun it refuses with an error wrapping errShutDown.
 func (e *Engine) OpenPassthrough(ctx context.Context, spec PassthroughSpec) (Passthrough, error) {
 	if spec.Server == config.LocalServer {
-		return Passthrough{}, errors.New("a passthrough needs a server; this machine is already local")
+		return e.openLocalPassthrough(spec)
 	}
 	e.mu.Lock()
 	if e.closed {
@@ -222,6 +232,44 @@ func (e *Engine) OpenPassthrough(ctx context.Context, spec PassthroughSpec) (Pas
 	// Published under mu, which Publish never blocks on, so no close of this
 	// passthrough can begin, and publish its own event, before this one.
 	e.bus.Publish(Event{Server: spec.Server, Message: fmt.Sprintf("opened port %d for %s on laptop port %d", spec.Remote, spec.Requester, local)})
+	e.mu.Unlock()
+	e.reapplySites()
+	return got, nil
+}
+
+// ErrLocalPassthrough is returned when a passthrough is asked for on this
+// machine and the core is not networked: a passthrough then has nothing to
+// give this machine's port.
+var ErrLocalPassthrough = errors.New("a passthrough needs a server; this machine is already local")
+
+// openLocalPassthrough opens a passthrough of a port on this machine, which a
+// networked core serves at a name of its own. Nothing is forwarded, claimed
+// or relayed: Local is Remote, and the proxy's site reaches the port as a
+// local project's does. It refuses unless the core is networked.
+func (e *Engine) openLocalPassthrough(spec PassthroughSpec) (Passthrough, error) {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return Passthrough{}, fmt.Errorf("opening passthrough %q: %w", spec.ID, errShutDown)
+	}
+	if e.netOpts == nil {
+		e.mu.Unlock()
+		return Passthrough{}, ErrLocalPassthrough
+	}
+	if old, dup := e.passthroughs[spec.ID]; dup {
+		stillClosing := old.closing && !old.opening
+		e.mu.Unlock()
+		if stillClosing {
+			return Passthrough{}, fmt.Errorf("passthrough %q is still closing", spec.ID)
+		}
+		return Passthrough{}, fmt.Errorf("passthrough %q is already open", spec.ID)
+	}
+	p := &passthrough{Passthrough: Passthrough{PassthroughSpec: spec, Local: spec.Remote}}
+	p.Opened = e.now()
+	p.checked = p.Opened
+	e.passthroughs[spec.ID] = p
+	got := e.passthroughWithURLLocked(p)
+	e.bus.Publish(Event{Message: fmt.Sprintf("opened port %d for %s on this machine", spec.Remote, spec.Requester)})
 	e.mu.Unlock()
 	e.reapplySites()
 	return got, nil
@@ -334,7 +382,10 @@ func (e *Engine) closePassthrough(ctx context.Context, id, reason string, warn b
 	e.passOps.Add(1) // under mu and before closed is set, so before Shutdown waits
 	e.mu.Unlock()
 	defer e.passOps.Done()
-	err := p.sess.CancelForward(ctx, p.Local, p.Remote)
+	var err error
+	if p.sess != nil {
+		err = p.sess.CancelForward(ctx, p.Local, p.Remote)
+	}
 	e.mu.Lock()
 	p.cancelling = false
 	if err != nil {
@@ -345,13 +396,15 @@ func (e *Engine) closePassthrough(ctx context.Context, id, reason string, warn b
 	// of the same id that follows can claim the port without this close
 	// then releasing that open's claim and relay.
 	delete(e.passthroughs, id)
-	e.releasePortLocked(p.Local)
+	if p.sess != nil {
+		e.releasePortLocked(p.Local)
+	}
 	e.mu.Unlock()
 	e.reapplySites()
 	if e.afterClose != nil {
 		e.afterClose(id)
 	}
-	ev := Event{Server: p.Server, Message: fmt.Sprintf("closed port %d for %s: %s", p.Remote, p.Requester, reason)}
+	ev := Event{Server: p.eventServer(), Message: fmt.Sprintf("closed port %d for %s: %s", p.Remote, p.Requester, reason)}
 	if warn {
 		ev.Report = report.Warnf(report.PassthroughClosed, "%s", ev.Message).
 			With("server", p.Server).With("port", p.Remote).With("requester", p.Requester)
@@ -426,6 +479,14 @@ func (e *Engine) reapplySites() {
 	}
 }
 
+// Networked reports whether this core is on a network, so it serves a
+// passthrough of this machine's own port at a name of its own.
+func (e *Engine) Networked() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.netOpts != nil
+}
+
 // PortFree reports whether no forward holds the local port and 127.0.0.1 can
 // bind it now.
 func (e *Engine) PortFree(port int) bool {
@@ -462,14 +523,15 @@ const passProbeWait = 2 * time.Second
 const passCloseWait = 10 * time.Second
 
 // probePassthroughPort is the default port check. It dials the local end of
-// a passthrough and waits for one byte. Data, or silence until the deadline,
+// a passthrough, by name so either loopback family answers (a dev server on
+// this machine may be on ::1 only), and waits for one byte. Data, or silence until the deadline,
 // means something answered: a dev server may say nothing until it is asked.
 // The connection closing first means nothing did, because ssh -L accepts the
 // local connection and closes it when the remote port refuses. A local port
 // that refuses is not answering either.
 func probePassthroughPort(ctx context.Context, local int) bool {
 	d := net.Dialer{Timeout: passProbeWait}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(local)))
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort("localhost", strconv.Itoa(local)))
 	if err != nil {
 		return false
 	}
@@ -524,6 +586,12 @@ func (e *Engine) checkPassthroughs(ctx context.Context) {
 			// close of its own, or one that arrived while it opened and
 			// whose undo failed.
 			closes = append(closes, passClose{id, p.closeReason, p.closeWarn})
+			continue
+		}
+		if p.sess == nil {
+			// This machine's own port: nothing carries it, so its port check
+			// alone decides, with the same grace.
+			probes = append(probes, p)
 			continue
 		}
 		if c := e.servers[p.Server]; c == nil || c.sess != p.sess {
@@ -696,7 +764,9 @@ func (e *Engine) releasePassthroughs() {
 	var ports []int
 	for id, p := range e.passthroughs {
 		delete(e.passthroughs, id)
-		ports = append(ports, p.Local)
+		if p.sess != nil {
+			ports = append(ports, p.Local)
+		}
 	}
 	e.mu.Unlock()
 	for _, port := range ports {
