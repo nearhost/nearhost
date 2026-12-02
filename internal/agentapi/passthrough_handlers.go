@@ -88,11 +88,11 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	o := origin(r)
 	switch {
-	case o == config.LocalServer && (s.opts.Networked == nil || !s.opts.Networked()):
-		fail(w, http.StatusBadRequest, s.localPassthrough(req.Port))
-		return
 	case req.Port < 1 || req.Port > 65535:
 		fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadRequest, "port must be between 1 and 65535, not %d", req.Port))
+		return
+	case o == config.LocalServer && (s.opts.Networked == nil || !s.opts.Networked()):
+		fail(w, http.StatusBadRequest, s.localPassthrough(req.Port))
 		return
 	case !validRequester(req.Requester):
 		fail(w, http.StatusBadRequest, badRequester(req.Requester))
