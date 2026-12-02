@@ -144,6 +144,7 @@ jobs:
           private-key: ${{ secrets.NH_APP_PRIVATE_KEY }}
           owner: nearhost
           repositories: landing
+          permission-contents: write # the dispatches API needs contents write
       # The tag reaches the shell through env, not interpolation.
       - name: Start the changelog draft
         env:
