@@ -257,6 +257,36 @@ func TestOpenPassthroughDuplicateIDLeavesFirstAlone(t *testing.T) {
 }
 
 func TestClosePassthroughDuringOpen(t *testing.T) {
+	h, _ := passthroughHarness(t)
+	reached, release := holdOpen(h)
+	port := testutil.FreePort(t)
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.eng.OpenPassthrough(bg, passthroughSpec(port))
+		done <- err
+	}()
+	<-reached
+	if len(h.eng.Passthroughs("")) != 0 {
+		t.Fatal("an opening passthrough is listed")
+	}
+	if err := h.eng.ClosePassthrough(bg, "p1", "done"); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "closed while it opened") {
+		t.Fatalf("open err = %v", err)
+	}
+	if !h.eng.PortFree(port) || len(h.eng.Passthroughs("")) != 0 {
+		t.Fatal("a port or record is still held")
+	}
+	if got := h.forwards("apollo"); len(got) != 0 {
+		t.Fatalf("forwards = %v", got)
+	}
+}
+
+// The same on a networked core: the closed passthrough's site is not in
+// the sites the proxy is given.
+func TestClosePassthroughDuringOpenOnANetworkedCore(t *testing.T) {
 	// Networked, so the passthrough has a name the proxy is given.
 	cfg := &config.Config{Servers: []config.Server{{Name: "apollo", SSHHost: "apollo"}}, Network: networkSection("ca")}
 	h := buildHarness(t, cfg, nil)
@@ -265,10 +295,12 @@ func TestClosePassthroughDuringOpen(t *testing.T) {
 	}
 	var appliedMu sync.Mutex
 	var applied []proxy.Site
+	refreshes := 0
 	refresh := h.eng.refreshSites
 	h.eng.refreshSites = func(sites []proxy.Site) error {
 		appliedMu.Lock()
 		applied = slices.Clone(sites)
+		refreshes++
 		appliedMu.Unlock()
 		return refresh(sites)
 	}
@@ -301,9 +333,15 @@ func TestClosePassthroughDuringOpen(t *testing.T) {
 	if got := h.forwards("apollo"); len(got) != 0 {
 		t.Fatalf("forwards = %v", got)
 	}
+	// Nothing in the close or the failed open gives the proxy the sites, so
+	// give them now, as the next open or close would.
+	h.eng.reapplySites()
 	host := fmt.Sprintf("p%d-apollo.%s", port, testDomain)
 	appliedMu.Lock()
 	defer appliedMu.Unlock()
+	if refreshes == 0 {
+		t.Fatal("the sites were never given to the proxy, so the check below proves nothing")
+	}
 	for _, s := range applied {
 		if slices.Contains(s.Hosts, host) || IsPassthroughSite(s) {
 			t.Fatalf("the proxy still has the closed passthrough's site: %+v", s)
