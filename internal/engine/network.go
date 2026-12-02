@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -221,23 +222,39 @@ func (e *Engine) rememberTokenLocked(opts *proxy.NetworkOptions) {
 // If the proxy cannot load the new options, it gives it back the ones it
 // had, so what is applied next matches what the proxy serves and the next
 // Apply, even of the same config, tries again; NetworkState says why.
+//
+// Once the core has left the network, this machine's passthroughs close, as
+// a core that is not networked has none. They close after applyMu is let
+// go, as a close applies the sites again under it.
 func (e *Engine) applyNetwork() {
+	closes := e.applyNetworkOptions()
+	if len(closes) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), passCloseWait)
+	defer cancel()
+	e.closePassthroughs(ctx, closes)
+}
+
+// applyNetworkOptions is applyNetwork but for the closes, which it returns:
+// this machine's passthroughs, once the core is no longer networked.
+func (e *Engine) applyNetworkOptions() []passClose {
 	e.applyMu.Lock()
 	defer e.applyMu.Unlock()
 	prev, prevState, changed := e.updateNetwork()
 	if !changed {
-		return
+		return nil
 	}
 	e.mu.Lock()
 	started := e.started
 	sites := e.sitesLocked(nil)
 	e.mu.Unlock()
 	if !started {
-		return
+		return e.offNetworkPassthroughs()
 	}
 	raw := e.applySites(sites)
 	if raw == nil {
-		return
+		return e.offNetworkPassthroughs()
 	}
 	err := e.redactErr(raw)
 	e.mu.Lock()
@@ -266,6 +283,25 @@ func (e *Engine) applyNetwork() {
 	}
 	m := report.Errorf(report.NetworkApplyFailed, "Nearhost could not change how it serves to the network: %s", err).Because("%s", why)
 	e.bus.Publish(Event{Message: m.Title, Report: m})
+	return nil
+}
+
+// offNetworkPassthroughs lists this machine's passthroughs to close, each as
+// a warning, when the core is not networked, and none when it is.
+func (e *Engine) offNetworkPassthroughs() []passClose {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.netOpts != nil {
+		return nil
+	}
+	var out []passClose
+	for id, p := range e.passthroughs {
+		if p.sess == nil {
+			out = append(out, passClose{id, "Nearhost no longer serves to the network", true})
+		}
+	}
+	slices.SortFunc(out, func(a, b passClose) int { return strings.Compare(a.id, b.id) })
+	return out
 }
 
 // servingAgainLocked notes that the proxy loaded the sites with the network
@@ -410,8 +446,19 @@ func passthroughLabel(origin string, machine string) string {
 	}) {
 		return "local"
 	}
-	return config.NetworkLabel(name)
+	label := config.NetworkLabel(name)
+	// The label follows p<port>-, so it is cut short with a hash suffix, as
+	// AliasFor cuts a long name, for the whole label to fit in 63.
+	if len(label) > maxPassthroughLabel {
+		sum := fmt.Sprintf("%x", sha256.Sum256([]byte(label)))[:8]
+		label = strings.TrimRight(label[:maxPassthroughLabel-len(sum)-1], "-") + "-" + sum
+	}
+	return label
 }
+
+// maxPassthroughLabel is the longest origin label in a passthrough's name: a
+// DNS label's 63 less the longest p<port>- prefix, p65535-.
+const maxPassthroughLabel = 63 - len("p65535-")
 
 // openPassthroughsLocked lists the passthroughs that are open (not opening or
 // closing), oldest first, so a name clash always goes the same way.
@@ -433,20 +480,18 @@ func (e *Engine) openPassthroughsLocked() []*passthrough {
 
 // passthroughHostLocked is the name p is served at under the network domain,
 // p<remote port>-<origin label>, or "" when the core is not networked or the
-// name is the page's own, is not valid, is in taken (the hosts of every
-// published site and of the passthroughs named before) or is reserved (see
-// reservedHostsLocked). A name given is added to taken.
-func (e *Engine) passthroughHostLocked(p *passthrough, taken, reserved map[string]bool) string {
+// name is the page's own or is not valid. Whether the name is free is the
+// caller's to say (see sitesAndPassthroughHostsLocked).
+func (e *Engine) passthroughHostLocked(p *passthrough) string {
 	if e.netOpts == nil {
 		return ""
 	}
 	domain := strings.ToLower(e.netOpts.Domain)
 	machine, _ := machineName()
 	host := fmt.Sprintf("p%d-%s.%s", p.Remote, passthroughLabel(p.Server, machine), domain)
-	if host == "nearhost."+domain || hostname.Valid(host) != nil || taken[host] || reserved[host] {
+	if host == "nearhost."+domain || hostname.Valid(host) != nil {
 		return ""
 	}
-	taken[host] = true
 	return host
 }
 

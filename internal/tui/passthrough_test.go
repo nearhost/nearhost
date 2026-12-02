@@ -9,6 +9,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/nearhost/nearhost/internal/config"
 )
 
 // passReq is a request from Claude Code on apollo for port 41873.
@@ -56,6 +58,31 @@ func TestPassPromptLabel(t *testing.T) {
 	r.Label = "browser preview"
 	ask(m, r)
 	wantText(t, m, "Claude Code on apollo wants to open port 41873 on this laptop (browser preview).")
+}
+
+// A passthrough of this machine's own port opens it to the user's paired
+// devices, not on this laptop.
+func TestPassPromptLocalOrigin(t *testing.T) {
+	m, _, _ := projectFormModel(t)
+	r := passReq(m)
+	r.Origin, r.Label = config.LocalServer, "web"
+	ask(m, r)
+	wantText(t, m, "Claude Code on this machine wants to open port 41873 to your paired devices (web).")
+	if strings.Contains(logText(m, homeKey), "on local") {
+		t.Fatalf("log:\n%s", logText(m, homeKey))
+	}
+	if !strings.Contains(logText(m, homeKey), "Claude Code on this machine wants to open port 41873.") {
+		t.Fatalf("log:\n%s", logText(m, homeKey))
+	}
+}
+
+func TestOpenedToastLocalOrigin(t *testing.T) {
+	m, _, _ := projectFormModel(t)
+	m.Update(passOpenedMsg{config.LocalServer, "claude-code", 41873})
+	want := "Claude Code on this machine opened port 41873"
+	if !strings.Contains(logText(m, homeKey), want) {
+		t.Fatalf("log:\n%s", logText(m, homeKey))
+	}
 }
 
 func TestPassPromptNoAlwaysForAgent(t *testing.T) {

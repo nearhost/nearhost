@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/hostname"
 	"github.com/nearhost/nearhost/internal/proxy"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
 )
@@ -349,7 +351,7 @@ func endHarness(t *testing.T, sshPath string, sshEnv ...string) (h *harness, at 
 		defer mu.Unlock()
 		return now
 	}
-	h.eng.probePass = func(context.Context, int) bool { return true }
+	h.eng.probePass = func(context.Context, string, int) bool { return true }
 	sess, err := h.eng.ensureSession(cfg.Servers[0])
 	if err != nil {
 		t.Fatal(err)
@@ -367,7 +369,7 @@ func endHarness(t *testing.T, sshPath string, sshEnv ...string) (h *harness, at 
 func probeAnswers(h *harness) func(bool) {
 	var answers atomic.Bool
 	answers.Store(true)
-	h.eng.probePass = func(context.Context, int) bool { return answers.Load() }
+	h.eng.probePass = func(context.Context, string, int) bool { return answers.Load() }
 	return answers.Store
 }
 
@@ -649,7 +651,7 @@ func TestDefaultProbe(t *testing.T) {
 		"refuses": {refuses, false},
 		"closed":  {closed, false},
 	} {
-		if got := probePassthroughPort(bg, tc.port); got != tc.want {
+		if got := probePassthroughPort(bg, "127.0.0.1", tc.port); got != tc.want {
 			t.Errorf("%s: probe = %v, want %v", name, got, tc.want)
 		}
 	}
@@ -1184,6 +1186,9 @@ func TestLocalPassthroughClosesWhenThePortStops(t *testing.T) {
 		select {
 		case ev := <-events:
 			done = ev.Message == want && ev.Server == ""
+			if done && (ev.Report == nil || ev.Report.Data["server"] != "") {
+				t.Fatalf("the warning names another server than the event: %+v", ev.Report)
+			}
 		case <-time.After(10 * time.Second):
 			t.Fatalf("no event %q", want)
 		}
@@ -1193,5 +1198,189 @@ func TestLocalPassthroughClosesWhenThePortStops(t *testing.T) {
 	}
 	if ok, _ := passthroughSite(h, fmt.Sprintf("p%d-leto.lab.example.dev", port)); ok {
 		t.Fatal("the site stayed")
+	}
+	for _, s := range h.eng.Sites() {
+		if IsPassthroughSite(s) {
+			t.Fatalf("a passthrough site stayed: %+v", s)
+		}
+	}
+}
+
+// A second passthrough of the same server and port, as another session may
+// ask for, shares the first's name; the first alone publishes the site, and
+// when it closes the second takes it over.
+func TestPassthroughsOfTheSamePortShareTheName(t *testing.T) {
+	h, _ := namedPassthroughHarness(t, networkSection("ca"))
+	first, err := h.eng.OpenPassthrough(bg, namedSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := namedSpec()
+	spec.ID, spec.Requester = "n2", "codex"
+	second, err := h.eng.OpenPassthrough(bg, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := fmt.Sprintf("https://p5173-hera.lab.example.dev:%d", h.httpsPort)
+	if first.NetworkURL != url || second.NetworkURL != url {
+		t.Fatalf("NetworkURLs %q and %q, want %q", first.NetworkURL, second.NetworkURL, url)
+	}
+	for _, p := range h.eng.Passthroughs("") {
+		if p.NetworkURL != url {
+			t.Fatalf("Passthroughs = %+v", h.eng.Passthroughs(""))
+		}
+	}
+	count := func() (n int, s proxy.Site) {
+		for _, site := range h.eng.Sites() {
+			if slices.Contains(site.Hosts, "p5173-hera.lab.example.dev") {
+				n, s = n+1, site
+			}
+		}
+		return n, s
+	}
+	if n, s := count(); n != 1 || s.Upstream != fmt.Sprintf("127.0.0.1:%d", first.Local) {
+		t.Fatalf("%d sites, %+v", n, s)
+	}
+	if err := h.eng.ClosePassthrough(bg, "n1", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if l := h.eng.Passthroughs(""); len(l) != 1 || l[0].NetworkURL != url {
+		t.Fatalf("Passthroughs = %+v", l)
+	}
+	if n, s := count(); n != 1 || s.Upstream != fmt.Sprintf("127.0.0.1:%d", second.Local) {
+		t.Fatalf("%d sites, %+v", n, s)
+	}
+}
+
+// A long server name is cut, with a hash, so the whole label still fits.
+func TestPassthroughNameOfALongServer(t *testing.T) {
+	long := strings.Repeat("a", 70)
+	label := passthroughLabel(long, "leto")
+	host := "p65535-" + label + "." + testDomain
+	if len("p65535-"+label) > 63 || hostname.Valid(host) != nil {
+		t.Fatalf("label %q (%d) is not valid in %q", label, len("p65535-"+label), host)
+	}
+	if passthroughLabel(long+"b", "leto") == label {
+		t.Fatal("two long names share a label")
+	}
+	// The record of a long server's open passthrough stands in for one opened
+	// over ssh: a connected session to a server of that name would need a
+	// control socket, and a hashed socket name does not fit under macOS's
+	// long temporary directory (see transport.Session.Preflight). Naming
+	// reads only the record.
+	h, _ := namedPassthroughHarness(t, networkSection("ca"))
+	h.eng.mu.Lock()
+	p := &passthrough{Passthrough: Passthrough{PassthroughSpec: PassthroughSpec{ID: "n1", Server: long, Requester: "claude-code", Remote: 5173}, Local: 5173}}
+	p.Opened = h.eng.now()
+	h.eng.passthroughs["n1"] = p
+	h.eng.mu.Unlock()
+	want := fmt.Sprintf("https://p5173-%s.%s:%d", passthroughLabel(long, "leto"), testDomain, h.httpsPort)
+	if l := h.eng.Passthroughs(long); len(l) != 1 || l[0].NetworkURL != want {
+		t.Fatalf("Passthroughs = %+v, want NetworkURL %q", l, want)
+	}
+	if ok, _ := passthroughSite(h, "p5173-"+label+"."+testDomain); !ok {
+		t.Fatalf("no site for the long server's name: %+v", h.eng.Sites())
+	}
+	h.eng.mu.Lock()
+	delete(h.eng.passthroughs, "n1")
+	h.eng.mu.Unlock()
+}
+
+// Turning the network off closes this machine's passthroughs, as a core that
+// is not networked has none, with a warning. The apply runs on a goroutine
+// so a deadlock fails the test rather than hanging it.
+func TestLocalPassthroughClosesWhenTheNetworkGoes(t *testing.T) {
+	h, _, port := localPassthroughHarness(t, networkSection("ca"))
+	events, cancel := h.eng.bus.Subscribe(64)
+	defer cancel()
+	if _, err := h.eng.OpenPassthrough(bg, localSpec(port)); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Servers: []config.Server{{Name: "hera", SSHHost: "hera"}}}
+	done := make(chan error, 1)
+	go func() { done <- h.eng.Apply(bg, cfg) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("turning the network off did not return: deadlock?")
+	}
+	if l := h.eng.Passthroughs(""); len(l) != 0 {
+		t.Fatalf("still open: %+v", l)
+	}
+	for _, s := range h.eng.Sites() {
+		if IsPassthroughSite(s) {
+			t.Fatalf("a passthrough site stayed: %+v", s)
+		}
+	}
+	for {
+		select {
+		case ev := <-events:
+			if strings.HasPrefix(ev.Message, fmt.Sprintf("closed port %d for claude-code", port)) {
+				if ev.Report == nil || ev.Report.Level != report.Warning || ev.Server != "" {
+					t.Fatalf("event = %+v", ev)
+				}
+				return
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no close event")
+		}
+	}
+}
+
+// A server's passthrough is probed at 127.0.0.1, where its forward listens,
+// and this machine's own port by name.
+func TestProbeHostFollowsTheOrigin(t *testing.T) {
+	h, l, port := localPassthroughHarness(t, networkSection("ca"))
+	defer l.Close()
+	var mu sync.Mutex
+	got := map[int]string{}
+	h.eng.probePass = func(_ context.Context, host string, local int) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		got[local] = host
+		return true
+	}
+	server, err := h.eng.OpenPassthrough(bg, namedSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.eng.OpenPassthrough(bg, localSpec(port)); err != nil {
+		t.Fatal(err)
+	}
+	h.eng.checkPassthroughs(bg)
+	mu.Lock()
+	defer mu.Unlock()
+	if got[server.Local] != "127.0.0.1" || got[port] != "localhost" {
+		t.Fatalf("probed %v", got)
+	}
+}
+
+// A close whose cancel fails leaves the record closing, which serves no
+// name, so the name goes at once.
+func TestFailedCloseDropsTheName(t *testing.T) {
+	h, ops := namedPassthroughHarness(t, networkSection("ca"))
+	applies := func() int { return strings.Count(strings.Join(ops.list(), ","), "refresh") }
+	w := h.holdCancels(t, "hera")
+	if _, err := h.eng.OpenPassthrough(bg, namedSpec()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := passthroughSite(h, "p5173-hera.lab.example.dev"); !ok {
+		t.Fatal("no site")
+	}
+	refreshed := applies()
+	w.hold()
+	ctx, cancel := context.WithTimeout(bg, 50*time.Millisecond)
+	defer cancel()
+	if err := h.eng.ClosePassthrough(ctx, "n1", "done"); err == nil {
+		t.Fatal("the close worked though its cancel was held")
+	}
+	if ok, _ := passthroughSite(h, "p5173-hera.lab.example.dev"); ok {
+		t.Fatal("the closing passthrough still has a site")
+	}
+	if applies() <= refreshed {
+		t.Fatal("the failed close did not apply the sites")
 	}
 }

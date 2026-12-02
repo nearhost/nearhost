@@ -324,8 +324,8 @@ type Engine struct {
 	// open the same id again there.
 	afterClose func(id string)
 	// probePass checks that something answers on the local port of a
-	// passthrough. Tests replace it.
-	probePass func(ctx context.Context, local int) bool
+	// passthrough, at host. Tests replace it.
+	probePass func(ctx context.Context, host string, local int) bool
 	// passEvery is how often the loop checks the passthroughs:
 	// passCheckEvery, unless a test that runs the checks itself stops it.
 	passEvery time.Duration
@@ -1020,11 +1020,31 @@ func (e *Engine) sitesAndPassthroughHostsLocked(skip *projectRun) ([]proxy.Site,
 				}
 			}
 		}
+		// owners is the passthrough that publishes each name. Another of the
+		// same server and port, which a second session may ask for, shares
+		// the name without a site of its own; the oldest serves it, and when
+		// it closes the next oldest takes over.
+		owners := map[string]*passthrough{}
 		for _, p := range e.openPassthroughsLocked() {
-			host := e.passthroughHostLocked(p, taken, reserved)
+			host := e.passthroughHostLocked(p)
 			if host == "" {
 				continue
 			}
+			if o := owners[host]; o != nil {
+				if o.Server == p.Server && o.Remote == p.Remote {
+					if hosts == nil {
+						hosts = map[string]string{}
+					}
+					hosts[p.ID] = host
+				}
+				continue
+			}
+			// A name a published site or a project holds is not taken.
+			if taken[host] || reserved[host] {
+				continue
+			}
+			taken[host] = true
+			owners[host] = p
 			if hosts == nil {
 				hosts = map[string]string{}
 			}

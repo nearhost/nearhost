@@ -89,7 +89,7 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 	o := origin(r)
 	switch {
 	case o == config.LocalServer && (s.opts.Networked == nil || !s.opts.Networked()):
-		fail(w, http.StatusBadRequest, report.Errorf(report.AgentLocalPassthrough, "a passthrough forwards a server's port to %s; this socket is the laptop's own", s.laptop()))
+		fail(w, http.StatusBadRequest, s.localPassthrough())
 		return
 	case req.Port < 1 || req.Port > 65535:
 		fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadRequest, "port must be between 1 and 65535, not %d", req.Port))
@@ -193,6 +193,11 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		if errors.Is(err, ErrNotConnected) {
 			s.notConnected(w, o)
+			return
+		}
+		if errors.Is(err, ErrLocalPassthrough) {
+			// The core left the network since the check above.
+			fail(w, http.StatusBadRequest, s.localPassthrough())
 			return
 		}
 		fail(w, http.StatusBadGateway, failed(report.AgentPassthroughFailed, err))
@@ -462,4 +467,10 @@ func (s *Server) closePasses(r *http.Request, recs []*passRecord) error {
 		s.mu.Unlock()
 	}
 	return first
+}
+
+// localPassthrough is the refusal of a passthrough of this machine's own port
+// on a core that is not networked.
+func (s *Server) localPassthrough() *report.Message {
+	return report.Errorf(report.AgentLocalPassthrough, "a passthrough forwards a server's port to %s; this socket is the laptop's own", s.laptop())
 }

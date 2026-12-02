@@ -117,6 +117,11 @@ const (
 // connected.
 var ErrNotConnected = errors.New("the server isn't connected")
 
+// ErrLocalPassthrough is wrapped by Passer.Open's error when a passthrough of
+// this machine's own port is refused because the core is not networked, as
+// it may have stopped being since the request was checked.
+var ErrLocalPassthrough = errors.New("the core is not networked")
+
 // ErrAllowNotSaved is wrapped by AnswerPassthrough's error when the
 // passthrough opened, or was closed again with its session, but saving the
 // Always allow grant failed.
