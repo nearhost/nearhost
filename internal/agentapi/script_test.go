@@ -570,8 +570,11 @@ func TestScriptOnUsesTheAttachedCore(t *testing.T) {
 		s.SetReviewer(rv)
 		env := append([]string{fakeSSH(t, shell, home)}, claudeEnv...)
 		r := shell.run(t, home, env, "passthrough", "3000", "--on", "apollo")
+		// The fake ssh runs the host's side with sh, which on Windows spells
+		// the home folder its own way (/c/Users/...), so only its end is fixed.
 		if r.code != 0 || proposalID.FindStringSubmatch(r.stdout) == nil ||
-			!strings.Contains(r.stderr, "Using Nearhost on artemis: its app is open. NEARHOST_SOCKET="+sockPath(home, "k3f9q2")+"\n") {
+			!strings.HasPrefix(r.stderr, "Using Nearhost on artemis: its app is open. NEARHOST_SOCKET=") ||
+			!strings.HasSuffix(r.stderr, "/.nearhost/k3f9q2.sock\n") {
 			t.Fatalf("%+v", r)
 		}
 		if got := rv.prompts(); len(got) != 1 {
