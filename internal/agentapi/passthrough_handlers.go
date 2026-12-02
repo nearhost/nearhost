@@ -108,6 +108,17 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"state": StateOpen, "via": "project", "url": localURL(req.Port)})
 		return
 	}
+	if o == config.LocalServer {
+		if fwd, ok := s.forwardedBy(req.Port); ok {
+			// The other agent's passthrough: no id or token for this one.
+			out := map[string]any{"state": StateOpen, "via": "passthrough", "url": localURL(req.Port)}
+			if fwd.NetworkURL != "" {
+				out["network_url"] = fwd.NetworkURL
+			}
+			reply(w, http.StatusOK, out)
+			return
+		}
+	}
 
 	allowed := false
 	if req.Token != "" {
@@ -238,6 +249,17 @@ func (s *Server) coveredByProject(origin string, port int) bool {
 		}
 	}
 	return false
+}
+
+// forwardedBy finds the open passthrough of a server whose laptop port is
+// port, if any.
+func (s *Server) forwardedBy(port int) (Passthrough, bool) {
+	for _, p := range s.opts.Passer.List("") {
+		if p.Origin != config.LocalServer && p.Local == port {
+			return p, true
+		}
+	}
+	return Passthrough{}, false
 }
 
 // heldLocked answers a request for a port that already has an open or

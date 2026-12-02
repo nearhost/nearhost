@@ -90,7 +90,7 @@ func (f *fakePasser) List(origin string) []Passthrough {
 	defer f.mu.Unlock()
 	var out []Passthrough
 	for _, p := range f.live {
-		if p.Origin == origin {
+		if origin == "" || p.Origin == origin {
 			out = append(out, p)
 		}
 	}
@@ -1385,5 +1385,44 @@ func TestLocalOriginPassthroughRefusedByTheOpen(t *testing.T) {
 	st, out := call(t, e.local, "POST", "/v1/passthroughs", `{"port": 3000, "requester": "claude-code", "token": "tok"}`)
 	if st != 400 || out["code"] != "agent.local-passthrough" {
 		t.Fatalf("%d %v", st, out)
+	}
+}
+
+func TestLocalRequestForAForwardedPort(t *testing.T) {
+	e := newPassServer(t, true)
+	e.s.opts.Networked = func() bool { return true }
+	e.g.tokens[[2]string{"local", "claude-code"}] = "tok"
+	e.p.mu.Lock()
+	e.p.live["other-agent-id"] = Passthrough{ID: "other-agent-id", Origin: "apollo", Remote: 3000, Local: 8790, NetworkURL: "https://3000-apollo.example.ts.net"}
+	e.p.live["closed-one"] = Passthrough{ID: "closed-one", Origin: "mini", Remote: 1, Local: 8791}
+	e.p.mu.Unlock()
+	body := `{"port": 8790, "requester": "claude-code", "token": "tok"}`
+	st, out := call(t, e.local, "POST", "/v1/passthroughs", body)
+	if st != 200 || out["state"] != "open" || out["via"] != "passthrough" || out["url"] != "http://localhost:8790/" ||
+		out["network_url"] != "https://3000-apollo.example.ts.net" {
+		t.Fatalf("%d %v", st, out)
+	}
+	for _, k := range []string{"id", "token"} {
+		if _, ok := out[k]; ok {
+			t.Fatalf("reply has %q: %v", k, out)
+		}
+	}
+	if len(e.p.opened()) != 0 || len(e.r.prompts()) != 0 {
+		t.Fatal("a second passthrough was made")
+	}
+	// Without a network name, no network_url key.
+	e.p.mu.Lock()
+	p := e.p.live["other-agent-id"]
+	p.NetworkURL = ""
+	e.p.live["other-agent-id"] = p
+	e.p.mu.Unlock()
+	st, out = call(t, e.local, "POST", "/v1/passthroughs", body)
+	if _, ok := out["network_url"]; st != 200 || ok || out["via"] != "passthrough" {
+		t.Fatalf("no name: %d %v", st, out)
+	}
+	// A port nobody forwards still opens its own.
+	st, _ = call(t, e.local, "POST", "/v1/passthroughs", `{"port": 3000, "requester": "claude-code", "token": "tok"}`)
+	if st != 201 {
+		t.Fatalf("other port: %d", st)
 	}
 }

@@ -35,7 +35,7 @@ type Passer interface {
 	Open(ctx context.Context, p Passthrough) (local int, networkURL string, err error)
 	// Close closes the passthrough with the given ID.
 	Close(ctx context.Context, id string) error
-	// List is origin's open passthroughs. It must not block on the network.
+	// List is origin's open passthroughs, or every server's when origin is "". It must not block on the network.
 	List(origin string) []Passthrough
 	// Free reports whether port is free on the laptop.
 	Free(port int) bool

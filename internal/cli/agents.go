@@ -447,7 +447,7 @@ func (s passer) Close(ctx context.Context, id string) error {
 	return eng.ClosePassthrough(ctx, id, "the agent closed it")
 }
 
-// List is origin's open passthroughs.
+// List is origin's open passthroughs, or every server's when origin is "".
 func (s passer) List(origin string) []agentapi.Passthrough {
 	eng := s.eng.Load()
 	if eng == nil {
