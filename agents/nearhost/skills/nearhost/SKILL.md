@@ -94,7 +94,7 @@ When the user picks "Always allow" in Nearhost, the script keeps the token it is
 - **Exit status 2 and the script printed `curl is needed`**: this machine has no curl, so nothing was asked of Nearhost. Tell the user to install curl. Do not run `nearhost add` instead.
 - **Exit status 3**: Nearhost on the laptop has no page or window to ask in. Tell the user to open `nearhost` there, then try again.
 - **Exit status 4**: Nearhost answers from more than one machine and no app is open on any. Show the user the choices the script printed as options to pick from, then set `NEARHOST_SOCKET` to the chosen one, as the script printed it, for every later run in this session. With `--on`, the script cannot choose: pass on what it printed and ask the user which laptop to use.
-- **The script says `Using Nearhost on <machine>`**: Nearhost answers from more than one machine and the script used the one whose app is open. Mention which one to the user once.
+- **The script prints a `Using Nearhost on <machine>` line**: Nearhost answers from more than one machine and the script used the one whose app is open. Mention once which Nearhost it used, and set `NEARHOST_SOCKET` to the path at the end of that line for every later run in this session, as with a chosen one, so a later `wait` reaches the same Nearhost. After `--on`, the path is on that host, so do not set it here.
 - **Exit status 5**: this skill and Nearhost speak different versions of the API, or this Nearhost is too old for `doctor` or `reload`. Pass on which one to update.
 - **Exit status 8 from `wait`**: the change of `.nearhostrc` that waited no longer does, as a newer one replaced it or the file changed back. Run `reload .` again.
 - **Exit status 1**: Nearhost refused. Pass on its `error`.

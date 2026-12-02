@@ -187,28 +187,32 @@ function Test-Flag([string]$Name, [string]$Text) {
 # with an app open wins, or the first of several; with none open, it exits
 # 4 with the choices. It sorts as nearhost.sh does, by ordinal.
 function Select-Core($Cores) {
-	$keys = [string[]]@($Cores | ForEach-Object {
-		$kind = if ($_.Forwarded) { '0' } else { '1' }
-		"$kind`t$($_.Machine)`t$($_.Sock)"
-	})
-	$sorted = [object[]]@($Cores)
-	[Array]::Sort($keys, $sorted, [StringComparer]::Ordinal)
+	# A List sorted with an explicit Comparison leaves no overload for
+	# Windows PowerShell 5.1 and PowerShell 7 to resolve differently.
+	$list = New-Object 'System.Collections.Generic.List[object]'
+	foreach ($c in $Cores) {
+		$kind = if ($c.Forwarded) { '0' } else { '1' }
+		$list.Add([pscustomobject]@{ Key = "$kind`t$($c.Machine)`t$($c.Sock)"; Core = $c })
+	}
+	$list.Sort([System.Comparison[object]] { param($x, $y) [string]::CompareOrdinal($x.Key, $y.Key) })
+	$sorted = @($list | ForEach-Object { $_.Core })
 	$open = @($sorted | Where-Object { $_.Attached })
 	if ($open.Count -gt 0) {
 		$choice = $open[0]
 		$script:Sock = $choice.Sock
 		$script:Hello = $choice.Hello
+		# The socket ends the line, so the agent can keep this Nearhost for
+		# later runs, such as a wait, should the app close in between.
 		if ($open.Count -eq 1) {
-			[Console]::Error.Write("Using Nearhost on $($choice.Machine): its app is open.`n")
+			[Console]::Error.Write("Using Nearhost on $($choice.Machine): its app is open. NEARHOST_SOCKET=$($choice.Sock)`n")
 		} else {
 			$apps = if ($open.Count -gt 2) { 'several' } else { 'both' }
 			$laptop = if ($choice.Forwarded) { ', the laptop' } else { '' }
-			[Console]::Error.Write("Using Nearhost on $($choice.Machine)${laptop}: apps are open on $apps.`n")
+			[Console]::Error.Write("Using Nearhost on $($choice.Machine)${laptop}: apps are open on ${apps}. NEARHOST_SOCKET=$($choice.Sock)`n")
 		}
 		return
 	}
 	$either = if ($sorted.Count -gt 2) { 'any' } else { 'either' }
-	$dash = [char]0x2014
 	$text = "Nearhost answers here from $($sorted.Count) machines, and no app or interface is open on $either. Ask the user where to open it:`n"
 	$i = 0
 	foreach ($c in $sorted) {
@@ -220,7 +224,7 @@ function Select-Core($Cores) {
 		} else {
 			$how = 'this machine'
 		}
-		$text += "$i. $($c.Machine) $dash ${how}: NEARHOST_SOCKET=$($c.Sock)`n"
+		$text += "$i. $($c.Machine) (${how}): NEARHOST_SOCKET=$($c.Sock)`n"
 	}
 	[Console]::Error.Write($text)
 	if ($script:Soft) {

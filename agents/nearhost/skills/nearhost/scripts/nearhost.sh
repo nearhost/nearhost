@@ -172,18 +172,21 @@ pick_core() {
 	opened=$(printf '%s\n' "$cores" | awk -F "$tab" '$3 == 1 { n++ } END { print n + 0 }')
 	if [ "$opened" -gt 0 ]; then
 		choice=$(printf '%s\n' "$cores" | awk -F "$tab" '$3 == 1 { print; exit }')
+		kind=$(printf '%s\n' "$choice" | cut -f1)
 		machine=$(printf '%s\n' "$choice" | cut -f2)
 		num=$(printf '%s\n' "$choice" | cut -f5)
 		SOCK=$(printf '%s\n' "$choice" | cut -f6-)
 		eval "HELLO=\$hello_$num"
+		# The socket ends the line, so the agent can keep this Nearhost for
+		# later runs, such as a wait, should the app close in between.
 		if [ "$opened" -eq 1 ]; then
-			printf 'Using Nearhost on %s: its app is open.\n' "$machine" >&2
+			printf 'Using Nearhost on %s: its app is open. NEARHOST_SOCKET=%s\n' "$machine" "$SOCK" >&2
 		else
 			apps=both
 			[ "$opened" -gt 2 ] && apps=several
 			laptop=""
-			[ "${choice%%"$tab"*}" = 0 ] && laptop=", the laptop"
-			printf 'Using Nearhost on %s%s: apps are open on %s.\n' "$machine" "$laptop" "$apps" >&2
+			[ "$kind" = 0 ] && laptop=", the laptop"
+			printf 'Using Nearhost on %s%s: apps are open on %s. NEARHOST_SOCKET=%s\n' "$machine" "$laptop" "$apps" "$SOCK" >&2
 		fi
 		return
 	fi
@@ -206,7 +209,7 @@ pick_core() {
 				how = "this machine, networked, for a paired device such as an iPad"
 			else
 				how = "this machine"
-			printf "%d. %s \342\200\224 %s: NEARHOST_SOCKET=%s\n", NR, $2, how, path
+			printf "%d. %s (%s): NEARHOST_SOCKET=%s\n", NR, $2, how, path
 		}' >&2
 	fi
 	[ -n "${SOFT:-}" ] && exit 0
