@@ -157,7 +157,7 @@ no_token() {
 # so NAME there does not count.
 flag() {
 	case $2 in
-	*[{,]\"$1\":true[,}]*) echo 1 ;;
+	*"{\"$1\":true,"* | *"{\"$1\":true}"* | *",\"$1\":true,"* | *",\"$1\":true}"*) echo 1 ;;
 	*) echo 0 ;;
 	esac
 }
