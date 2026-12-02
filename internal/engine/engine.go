@@ -1033,9 +1033,15 @@ func (e *Engine) sitesAndPassthroughHostsLocked(skip *projectRun) ([]proxy.Site,
 			if project == "" {
 				project = fmt.Sprintf("port %d", p.Remote)
 			}
+			// A forward listens on 127.0.0.1 exactly; this machine's own port
+			// may be on either loopback family, so it is dialled by name.
+			upstream, server := "127.0.0.1", p.Server
+			if p.sess == nil {
+				upstream, server = "localhost", ""
+			}
 			sites = append(sites, proxy.Site{
-				Alias: passthroughSiteAlias + p.ID, Hosts: []string{host}, Upstream: fmt.Sprintf("127.0.0.1:%d", p.Local),
-				Project: project, Port: p.Remote, Server: p.Server,
+				Alias: passthroughSiteAlias + p.ID, Hosts: []string{host}, Upstream: fmt.Sprintf("%s:%d", upstream, p.Local),
+				Project: project, Port: p.Remote, Server: server,
 			})
 		}
 	}

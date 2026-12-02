@@ -88,7 +88,7 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	o := origin(r)
 	switch {
-	case o == config.LocalServer:
+	case o == config.LocalServer && (s.opts.Networked == nil || !s.opts.Networked()):
 		fail(w, http.StatusBadRequest, report.Errorf(report.AgentLocalPassthrough, "a passthrough forwards a server's port to %s; this socket is the laptop's own", s.laptop()))
 		return
 	case req.Port < 1 || req.Port > 65535:
@@ -124,7 +124,8 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	taken := false
 	if !allowed {
-		taken = !s.opts.Passer.Free(req.Port)
+		// The port of this machine is in use by the dev server itself.
+		taken = o != config.LocalServer && !s.opts.Passer.Free(req.Port)
 	}
 	snap := s.live(o)
 	page := s.pageURL()

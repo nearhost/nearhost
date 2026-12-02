@@ -212,6 +212,10 @@ type Options struct {
 	// ID is this install's id, reported by GET /v1 with passthroughs or
 	// documents so a tool keeps its tokens for each laptop apart.
 	ID string
+	// Networked reports whether the core is on a network, where a passthrough
+	// of this machine's own port is served at a name of its own; without it,
+	// or while it says false, the laptop's own socket cannot ask for one.
+	Networked func() bool
 	// Passer opens the forwards behind passthroughs. Passthroughs need it
 	// and Grants; without both there are none.
 	Passer Passer

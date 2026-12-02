@@ -1072,3 +1072,126 @@ func TestPassthroughLabel(t *testing.T) {
 		}
 	}
 }
+
+// localPassthroughHarness is a networked engine on machine "leto" with a
+// listener on a free port, which stands for a dev server on this machine.
+func localPassthroughHarness(t *testing.T, network *config.Network) (*harness, net.Listener, int) {
+	t.Helper()
+	old := machineName
+	machineName = func() (string, error) { return "leto", nil }
+	t.Cleanup(func() { machineName = old })
+	h, _ := namedPassthroughHarness(t, network)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	return h, l, l.Addr().(*net.TCPAddr).Port
+}
+
+func localSpec(port int) PassthroughSpec {
+	return PassthroughSpec{ID: "l1", Server: config.LocalServer, Requester: "claude-code", Label: "web", Remote: port}
+}
+
+func TestLocalPassthroughOnANetworkedCore(t *testing.T) {
+	h, _, port := localPassthroughHarness(t, networkSection("ca"))
+	got, err := h.eng.OpenPassthrough(bg, localSpec(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Local != port {
+		t.Fatalf("Local = %d, want %d", got.Local, port)
+	}
+	url := fmt.Sprintf("https://p%d-leto.lab.example.dev:%d", port, h.httpsPort)
+	if got.NetworkURL != url {
+		t.Fatalf("NetworkURL = %q, want %q", got.NetworkURL, url)
+	}
+	ok, i := passthroughSite(h, fmt.Sprintf("p%d-leto.lab.example.dev", port))
+	if !ok {
+		t.Fatalf("no site: %+v", h.eng.Sites())
+	}
+	if s := h.eng.Sites()[i]; !IsPassthroughSite(s) || s.Upstream != fmt.Sprintf("localhost:%d", port) || s.Forwarded {
+		t.Fatalf("site = %+v", s)
+	}
+	if f := h.forwards("hera"); len(f) != 0 {
+		t.Fatalf("a forward was asked: %v", f)
+	}
+	if list := h.eng.Passthroughs(config.LocalServer); len(list) != 1 || list[0].Local != port {
+		t.Fatalf("Passthroughs = %+v", list)
+	}
+	// The same id is a duplicate, as for a server's.
+	if _, err := h.eng.OpenPassthrough(bg, localSpec(port)); err == nil {
+		t.Fatal("a duplicate was accepted")
+	}
+	if err := h.eng.ClosePassthrough(bg, "l1", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.eng.Passthroughs("")) != 0 {
+		t.Fatal("still open")
+	}
+	if ok, _ := passthroughSite(h, fmt.Sprintf("p%d-leto.lab.example.dev", port)); ok {
+		t.Fatal("the site stayed")
+	}
+	// The listener's port was never the engine's to free or claim.
+	h.eng.mu.Lock()
+	_, held := h.eng.ports[port]
+	h.eng.mu.Unlock()
+	if held {
+		t.Fatal("the engine claimed the port")
+	}
+}
+
+func TestLocalPassthroughRefusedWhenNotNetworked(t *testing.T) {
+	h, _, port := localPassthroughHarness(t, nil)
+	if _, err := h.eng.OpenPassthrough(bg, localSpec(port)); err == nil {
+		t.Fatal("accepted without a network")
+	}
+	if len(h.eng.Passthroughs("")) != 0 {
+		t.Fatal("something was recorded")
+	}
+	h.eng.mu.Lock()
+	n := len(h.eng.passthroughs)
+	h.eng.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d records", n)
+	}
+}
+
+func TestLocalPassthroughClosesWhenThePortStops(t *testing.T) {
+	h, l, port := localPassthroughHarness(t, networkSection("ca"))
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	h.eng.now = func() time.Time { return at }
+	events, cancel := h.eng.bus.Subscribe(64)
+	defer cancel()
+	if _, err := h.eng.OpenPassthrough(bg, localSpec(port)); err != nil {
+		t.Fatal(err)
+	}
+	h.eng.checkPassthroughs(bg)
+	if len(h.eng.Passthroughs("")) != 1 {
+		t.Fatal("closed while the port answered")
+	}
+	l.Close()
+	h.eng.checkPassthroughs(bg)
+	at = at.Add(passFailFor - time.Second)
+	h.eng.checkPassthroughs(bg)
+	if len(h.eng.Passthroughs("")) != 1 {
+		t.Fatal("closed inside the grace")
+	}
+	at = at.Add(time.Second)
+	h.eng.checkPassthroughs(bg)
+	want := fmt.Sprintf("closed port %d for claude-code: nothing answered on port %d for 5 minutes", port, port)
+	for done := false; !done; {
+		select {
+		case ev := <-events:
+			done = ev.Message == want && ev.Server == ""
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no event %q", want)
+		}
+	}
+	if len(h.eng.Passthroughs("")) != 0 {
+		t.Fatal("still open")
+	}
+	if ok, _ := passthroughSite(h, fmt.Sprintf("p%d-leto.lab.example.dev", port)); ok {
+		t.Fatal("the site stayed")
+	}
+}
