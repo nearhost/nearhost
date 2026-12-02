@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
 )
@@ -38,6 +39,10 @@ type Passthrough struct {
 	PassthroughSpec
 	Local  int       // the port on this machine that reaches Remote
 	Opened time.Time // when it was opened
+	// NetworkURL is its address on the network, such as
+	// https://p5173-hera.lab.example.dev; empty when the core is not
+	// networked or no name was free.
+	NetworkURL string
 }
 
 // passthrough is a passthrough with the session that carries it. It is
@@ -83,6 +88,16 @@ type passthrough struct {
 // passthroughOwnerPrefix starts the owner of a port held by a passthrough. It
 // begins with a NUL byte, which no project name can contain.
 const passthroughOwnerPrefix = "\x00passthrough:"
+
+// passthroughSiteAlias starts the alias of the site of a passthrough, so no
+// project's site can be mistaken for it, nor it for one, though its Project
+// is what the passthrough serves and may be a project's name.
+const passthroughSiteAlias = "passthrough:"
+
+// IsPassthroughSite reports whether s is the site of a passthrough.
+func IsPassthroughSite(s proxy.Site) bool {
+	return strings.HasPrefix(s.Alias, passthroughSiteAlias)
+}
 
 // passthroughOwner is the owner recorded in Engine.ports for the passthrough
 // with the given id.
@@ -203,11 +218,12 @@ func (e *Engine) OpenPassthrough(ctx context.Context, spec PassthroughSpec) (Pas
 	p.opening = false
 	p.Opened = e.now()
 	p.checked = p.Opened
-	got := p.Passthrough
+	got := e.passthroughWithURLLocked(p)
 	// Published under mu, which Publish never blocks on, so no close of this
 	// passthrough can begin, and publish its own event, before this one.
 	e.bus.Publish(Event{Server: spec.Server, Message: fmt.Sprintf("opened port %d for %s on laptop port %d", spec.Remote, spec.Requester, local)})
 	e.mu.Unlock()
+	e.reapplySites()
 	return got, nil
 }
 
@@ -331,6 +347,7 @@ func (e *Engine) closePassthrough(ctx context.Context, id, reason string, warn b
 	delete(e.passthroughs, id)
 	e.releasePortLocked(p.Local)
 	e.mu.Unlock()
+	e.reapplySites()
 	if e.afterClose != nil {
 		e.afterClose(id)
 	}
@@ -349,9 +366,12 @@ func (e *Engine) closePassthrough(ctx context.Context, id, reason string, warn b
 func (e *Engine) Passthroughs(server string) []Passthrough {
 	e.mu.Lock()
 	var out []Passthrough
+	_, hosts := e.sitesAndPassthroughHostsLocked(nil)
 	for _, p := range e.passthroughs {
 		if !p.opening && !p.closing && (server == "" || p.Server == server) {
-			out = append(out, p.Passthrough)
+			got := p.Passthrough
+			got.NetworkURL = e.networkURLLocked(hosts[p.ID])
+			out = append(out, got)
 		}
 	}
 	e.mu.Unlock()
@@ -362,6 +382,48 @@ func (e *Engine) Passthroughs(server string) []Passthrough {
 		return strings.Compare(a.ID, b.ID)
 	})
 	return out
+}
+
+// passthroughWithURLLocked is p's passthrough with its network name, if it
+// has one.
+func (e *Engine) passthroughWithURLLocked(p *passthrough) Passthrough {
+	_, hosts := e.sitesAndPassthroughHostsLocked(nil)
+	got := p.Passthrough
+	got.NetworkURL = e.networkURLLocked(hosts[p.ID])
+	return got
+}
+
+// networkURLLocked is the https address of host on this core, "" for no host.
+func (e *Engine) networkURLLocked(host string) string {
+	if host == "" {
+		return ""
+	}
+	if port := e.opts.HTTPSPort; port != 0 && port != 443 {
+		return "https://" + host + ":" + strconv.Itoa(port)
+	}
+	return "https://" + host
+}
+
+// reapplySites gives the proxy the sites again after a passthrough opened or
+// went, so its name starts or stops answering. It does nothing on a core that
+// has not started or is not networked (a passthrough has no site there). Like
+// a site's removal it uses ApplyIfRunning, so it never takes the proxy back
+// from another engine, as a close during Shutdown might. A proxy that
+// refuses leaves the previous sites serving and the failure is a warning.
+func (e *Engine) reapplySites() {
+	e.applyMu.Lock()
+	defer e.applyMu.Unlock()
+	e.mu.Lock()
+	if !e.started || e.netOpts == nil {
+		e.mu.Unlock()
+		return
+	}
+	sites := e.sitesLocked(nil)
+	e.mu.Unlock()
+	if err := e.redactErr(e.refreshSites(sites)); err != nil {
+		e.bus.Publish(Event{Message: "passthrough names: " + err.Error(),
+			Report: report.Warnf(report.NetworkApplyFailed, "the proxy could not apply passthrough names (%v)", err).Wrap(err)})
+	}
 }
 
 // PortFree reports whether no forward holds the local port and 127.0.0.1 can

@@ -79,6 +79,16 @@ func watchProxy(h *harness, through bool) *proxyOps {
 		}
 		return nil
 	}
+	refresh := h.eng.refreshSites
+	h.eng.refreshSites = func(sites []proxy.Site) error {
+		r.mu.Lock()
+		r.ops = append(r.ops, "refresh")
+		r.mu.Unlock()
+		if through {
+			return refresh(sites)
+		}
+		return nil
+	}
 	return r
 }
 

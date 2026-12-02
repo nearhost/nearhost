@@ -1954,7 +1954,7 @@ components:
       description: An open passthrough, with the Go field names.
       type: object
       additionalProperties: false
-      required: [ID, Server, Requester, Session, Label, Remote, Local, Opened]
+      required: [ID, Server, Requester, Session, Label, Remote, Local, Opened, NetworkURL]
       properties:
         ID: {type: string}
         Server: {type: string}
@@ -1970,6 +1970,9 @@ components:
           type: integer
           description: The port on this machine that reaches Remote.
         Opened: {type: string, format: date-time}
+        NetworkURL:
+          type: string
+          description: The passthrough's address on the network; empty when the core is not networked or no name was free.
 
     Tree:
       description: A folder Nearhost serves documents from. Docs is newest first.

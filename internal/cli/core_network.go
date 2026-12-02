@@ -159,7 +159,7 @@ func networkSiteURL(ns engine.NetworkState, sites []proxy.Site, project string, 
 	}
 	domain := strings.TrimPrefix(page.Hostname(), "nearhost.")
 	for _, s := range sites {
-		if s.Project != project || s.Port != port {
+		if s.Project != project || s.Port != port || engine.IsPassthroughSite(s) {
 			continue
 		}
 		for _, h := range s.Hosts {

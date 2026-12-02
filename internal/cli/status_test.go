@@ -516,3 +516,13 @@ func TestNetworkSiteURLsReadSitesOnlyWhenOn(t *testing.T) {
 		t.Errorf("on: sites read %d times, want once", calls)
 	}
 }
+
+// A passthrough's site may be named like a project and share its port; it is
+// never taken for the project's site.
+func TestNetworkSiteURLIgnoresPassthroughSites(t *testing.T) {
+	ns := engine.NetworkState{On: true, URL: "https://nearhost.lab.dev:9444"}
+	sites := []proxy.Site{{Alias: "passthrough:p1", Project: "web", Port: 5173, Hosts: []string{"p5173-hera.lab.dev"}}}
+	if got := networkSiteURL(ns, sites, "web", 5173, 443); got != "" {
+		t.Errorf("got %q for a stopped project", got)
+	}
+}
