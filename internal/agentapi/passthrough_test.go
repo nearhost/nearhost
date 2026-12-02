@@ -25,6 +25,7 @@ type fakePasser struct {
 	closes   []string
 	taken    map[int]bool
 	local    int
+	netURL   string // the network URL Open gives, "" for none
 	err      error
 	block    chan struct{}
 	started  chan struct{}
@@ -38,7 +39,7 @@ type fakePasser struct {
 	onOpen func()
 }
 
-func (f *fakePasser) Open(ctx context.Context, p Passthrough) (int, error) {
+func (f *fakePasser) Open(ctx context.Context, p Passthrough) (int, string, error) {
 	f.mu.Lock()
 	block, started, hook := f.block, f.started, f.onOpen
 	f.mu.Unlock()
@@ -55,15 +56,16 @@ func (f *fakePasser) Open(ctx context.Context, p Passthrough) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
-		return 0, f.err
+		return 0, "", f.err
 	}
+	p.NetworkURL = f.netURL
 	p.Local = p.Remote
 	if f.taken[p.Remote] && f.local != 0 {
 		p.Local = f.local
 	}
 	f.live[p.ID] = p
 	f.opens = append(f.opens, p)
-	return p.Local, nil
+	return p.Local, p.NetworkURL, nil
 }
 
 func (f *fakePasser) Close(ctx context.Context, id string) error {
@@ -1298,5 +1300,55 @@ func TestLocalOriginPassthroughOnANetworkedCore(t *testing.T) {
 	}
 	if got := e.p.opened(); len(got) != 1 || got[0].Origin != "local" || got[0].Remote != 3000 {
 		t.Fatalf("opened %v", got)
+	}
+}
+
+func TestPassthroughReplyHasTheNetworkURL(t *testing.T) {
+	e := newPassServer(t, true)
+	e.p.netURL = "https://3000-apollo.example.ts.net"
+	e.g.tokens[[2]string{"apollo", "claude-code"}] = "good"
+	st, out := e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
+	if st != 201 || out["network_url"] != e.p.netURL || out["url"] == nil {
+		t.Fatalf("opened by token: %d %v", st, out)
+	}
+	// Asking again for the same port, after the name changed, gives the new one.
+	e.p.mu.Lock()
+	for id, p := range e.p.live {
+		p.NetworkURL = "https://renamed.example.ts.net"
+		e.p.live[id] = p
+	}
+	e.p.mu.Unlock()
+	st, out = e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
+	if st != 200 || out["network_url"] != "https://renamed.example.ts.net" {
+		t.Fatalf("asked again: %d %v", st, out)
+	}
+	// Opened on a Yes, then read by GET.
+	st, out = e.ask(t, `{"port": 3001, "requester": "claude-code"}`)
+	if st != 202 {
+		t.Fatalf("%d %v", st, out)
+	}
+	id, _ := out["id"].(string)
+	if err := e.s.AnswerPassthrough(context.Background(), id, AnswerYes); err != nil {
+		t.Fatal(err)
+	}
+	st, out = call(t, e.remote, "GET", "/v1/passthroughs/"+id+"?wait=1", "")
+	if st != 200 || out["state"] != "open" || out["network_url"] != e.p.netURL {
+		t.Fatalf("GET after yes: %d %v", st, out)
+	}
+}
+
+func TestPassthroughReplyWithoutNetworkURL(t *testing.T) {
+	e := newPassServer(t, true)
+	e.g.tokens[[2]string{"apollo", "claude-code"}] = "good"
+	st, out := e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
+	if st != 201 || out["url"] == nil {
+		t.Fatalf("%d %v", st, out)
+	}
+	if _, ok := out["network_url"]; ok {
+		t.Fatalf("network_url on a core that is not networked: %v", out)
+	}
+	st, out = e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
+	if _, ok := out["network_url"]; st != 200 || ok {
+		t.Fatalf("asked again: %d %v", st, out)
 	}
 }

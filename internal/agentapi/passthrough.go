@@ -20,15 +20,19 @@ type Passthrough struct {
 	Remote    int    // the port on the server
 	Local     int    // the port on the laptop
 	Opened    time.Time
+	// NetworkURL is the passthrough at the core's network address, "" when
+	// the core is not networked or no name was free.
+	NetworkURL string
 }
 
 // Passer opens and closes the forwards behind passthroughs. The engine
 // answers it, adapted by the caller, so agentapi needs neither.
 type Passer interface {
 	// Open forwards p.Remote on p.Origin to the laptop and returns the
-	// laptop port. It returns an error wrapping ErrNotConnected when the
-	// server isn't connected.
-	Open(ctx context.Context, p Passthrough) (local int, err error)
+	// laptop port, and the network address when the core is networked and a
+	// name was free, else "". It returns an error wrapping ErrNotConnected
+	// when the server isn't connected.
+	Open(ctx context.Context, p Passthrough) (local int, networkURL string, err error)
 	// Close closes the passthrough with the given ID.
 	Close(ctx context.Context, id string) error
 	// List is origin's open passthroughs. It must not block on the network.
@@ -167,6 +171,8 @@ type passRecord struct {
 	state   State
 	reason  string
 	local   int
+	// netURL is the passthrough at the core's network address, "" for none.
+	netURL string
 	// token is the Always allow token, until the agent has read it.
 	token string
 	// held is set when a No to another of its origin's requests ended it.
@@ -182,7 +188,7 @@ type passRecord struct {
 func (r *passRecord) passthrough(opened time.Time) Passthrough {
 	return Passthrough{
 		ID: r.ID, Origin: r.Origin, Requester: r.Requester, Session: r.Session, Label: r.Label,
-		Remote: r.Remote, Local: r.local, Opened: opened,
+		Remote: r.Remote, Local: r.local, NetworkURL: r.netURL, Opened: opened,
 	}
 }
 
@@ -246,7 +252,7 @@ func (s *Server) AnswerPassthrough(ctx context.Context, id string, a Answer) err
 	p := r.passthrough(s.opts.Now())
 	s.mu.Unlock()
 
-	local, err := s.opts.Passer.Open(ctx, p)
+	local, netURL, err := s.opts.Passer.Open(ctx, p)
 	s.mu.Lock()
 	if err != nil {
 		r.opening = false
@@ -283,7 +289,7 @@ func (s *Server) AnswerPassthrough(ctx context.Context, id string, a Answer) err
 		}
 		return passEnded{err}
 	}
-	s.openPassLocked(r, local, token)
+	s.openPassLocked(r, local, netURL, token)
 	s.mu.Unlock()
 	if allowErr != nil {
 		return fmt.Errorf("port %d is open, but %w", r.Remote, allowNotSaved(allowErr))
@@ -374,12 +380,12 @@ func (s *Server) holdPassesLocked(origin string) {
 }
 
 // openPassLocked records a pending request as open on laptop port local.
-func (s *Server) openPassLocked(r *passRecord, local int, token string) {
+func (s *Server) openPassLocked(r *passRecord, local int, netURL, token string) {
 	if r.state != StatePending {
 		return
 	}
 	s.passGen++
-	r.state, r.local, r.token, r.gen = StateOpen, local, token, s.passGen
+	r.state, r.local, r.netURL, r.token, r.gen = StateOpen, local, netURL, token, s.passGen
 	close(r.done)
 	s.endedLocked(&r.shown, r.ID)
 }
@@ -419,6 +425,8 @@ type snapshot struct {
 	origin string
 	gen    uint64
 	live   map[string]bool
+	// net is each open passthrough's network URL, as it is now.
+	net map[string]string
 }
 
 // live asks the Passer which of origin's passthroughs are open. The Passer
@@ -428,9 +436,10 @@ func (s *Server) live(origin string) snapshot {
 	s.mu.Lock()
 	gen := s.passGen
 	s.mu.Unlock()
-	snap := snapshot{origin: origin, gen: gen, live: map[string]bool{}}
+	snap := snapshot{origin: origin, gen: gen, live: map[string]bool{}, net: map[string]string{}}
 	for _, p := range s.opts.Passer.List(origin) {
 		snap.live[p.ID] = true
+		snap.net[p.ID] = p.NetworkURL
 	}
 	return snap
 }
@@ -440,8 +449,14 @@ func (s *Server) live(origin string) snapshot {
 // yet, and is left alone.
 func (s *Server) syncLocked(snap snapshot) {
 	for _, r := range s.passes {
-		if r.Origin == snap.origin && r.state == StateOpen && r.gen <= snap.gen && !snap.live[r.ID] {
-			s.closePassLocked(r)
+		if r.Origin != snap.origin || r.state != StateOpen || r.gen > snap.gen {
+			continue
 		}
+		if !snap.live[r.ID] {
+			s.closePassLocked(r)
+			continue
+		}
+		// The network name can change while it is open, as the domain does.
+		r.netURL = snap.net[r.ID]
 	}
 }

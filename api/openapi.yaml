@@ -2132,7 +2132,7 @@ components:
       description: A passthrough opened without asking, with the Go field names.
       type: object
       additionalProperties: false
-      required: [ID, Origin, Requester, Session, Label, Remote, Local, Opened]
+      required: [ID, Origin, Requester, Session, Label, Remote, Local, Opened, NetworkURL]
       properties:
         ID: {type: string}
         Origin: {type: string}
@@ -2142,6 +2142,9 @@ components:
         Remote: {type: integer}
         Local: {type: integer}
         Opened: {type: string, format: date-time}
+        NetworkURL:
+          type: string
+          description: The passthrough's address on the network; empty when the core is not networked or no name was free.
 
     Shown:
       description: A document opened in the browser without asking. Doc is relative to its tree's root.

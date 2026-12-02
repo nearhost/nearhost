@@ -793,12 +793,12 @@ func TestPasserMapsNotConnected(t *testing.T) {
 	var eng atomic.Pointer[engine.Engine]
 	p := passer{eng: &eng}
 	spec := agentapi.Passthrough{ID: "a", Origin: "mini", Requester: "claude-code", Remote: 5173}
-	if _, err := p.Open(context.Background(), spec); !errors.Is(err, agentapi.ErrNotConnected) {
+	if _, _, err := p.Open(context.Background(), spec); !errors.Is(err, agentapi.ErrNotConnected) {
 		t.Fatalf("no engine: %v", err)
 	}
 	cfg := &config.Config{Servers: []config.Server{{Name: "mini", SSHHost: "mini"}}}
 	eng.Store(engine.New(cfg, engine.Options{}))
-	if _, err := p.Open(context.Background(), spec); !errors.Is(err, agentapi.ErrNotConnected) {
+	if _, _, err := p.Open(context.Background(), spec); !errors.Is(err, agentapi.ErrNotConnected) {
 		t.Fatalf("no session: %v", err)
 	}
 	if got := p.List("mini"); len(got) != 0 {
