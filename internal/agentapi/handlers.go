@@ -468,6 +468,14 @@ func (s *Server) laptop() string {
 	return s.opts.Laptop
 }
 
+// hostName names the machine the core runs on.
+func (s *Server) hostName() string {
+	if s.opts.Machine == "" {
+		return "this machine"
+	}
+	return s.opts.Machine
+}
+
 // plainName reports whether a proposed name could be shown in the form: at
 // most 64 printable characters on one line. The form checks the rest.
 func plainName(name string) bool {

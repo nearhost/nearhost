@@ -47,7 +47,7 @@ func newErrEnv(t *testing.T, review bool) *errEnv {
 		dg:     newFakeDocGrants(),
 	}
 	e.s = New(Options{
-		ID: "laptop-id", Laptop: "dev@laptop", Source: fakeSource{"mini": mini, "apollo": apollo},
+		ID: "laptop-id", Laptop: "dev@laptop", Machine: "devbox", Source: fakeSource{"mini": mini, "apollo": apollo},
 		Doctor: e.doc, Reload: e.rel, Passer: e.pass, Grants: e.grants, Shower: e.sh, DocGrants: e.dg, Now: e.c.Now,
 	})
 	if review {
@@ -221,7 +221,7 @@ func errorCases() []errCase {
 
 		// passthrough_handlers.go
 		{name: "passthrough of the laptop", run: post("local", "/v1/passthroughs", `{"port": 3000, "requester": "claude-code"}`), status: 400,
-			text: "a passthrough forwards a server's port to dev@laptop; this socket is the laptop's own"},
+			text: "Nearhost on devbox is not networked, so it gives no passthrough for its own ports; use http://localhost:3000/ as it is."},
 		{name: "passthrough port", run: post("apollo", "/v1/passthroughs", `{"port": 0, "requester": "claude-code"}`), status: 400,
 			text: "port must be between 1 and 65535, not 0"},
 		{name: "passthrough requester", run: post("apollo", "/v1/passthroughs", `{"port": 3000, "requester": "Bad"}`), status: 400,

@@ -647,6 +647,9 @@ func TestOpenNewestOnACoreThatOpensNothing(t *testing.T) {
 	if want := "It is networked, so what it would open is in the app instead."; m.Why != want {
 		t.Errorf("why = %q, want %q", m.Why, want)
 	}
+	if len(m.Fix) != 1 || !strings.Contains(m.Fix[0].Text, "https://nearhost.lab.example.dev") {
+		t.Errorf("fix = %+v, want a step naming the network page", m.Fix)
+	}
 	if len(*opened) != 0 {
 		t.Errorf("opened %v", *opened)
 	}

@@ -487,7 +487,7 @@ var catalogRows = []catalogRow{
 	{AgentReloadFailed, Error, 502, "Nearhost could not read a project's .nearhostrc again for an agent."},
 	{AgentNearhostrcUnread, Error, 422, "A project's .nearhostrc could not be taken into account when an agent asked to reload it."},
 	{AgentRequestGone, Error, 404, "The proposal, passthrough or document request an agent asked about is not known; it may have ended long ago."},
-	{AgentLocalPassthrough, Error, 400, "A passthrough was asked for on the laptop's own socket, and passthroughs forward a server's port."},
+	{AgentLocalPassthrough, Error, 400, "A passthrough of this machine's own port was asked for on a core that is not networked."},
 	{AgentGrantsFailed, Error, 500, "Nearhost could not read the grants that let an agent's requests open without asking."},
 	{AgentTokenRevoked, Error, 401, "The token an agent sent was revoked or never existed."},
 	{AgentTooManyPassthroughs, Error, 429, "The agent's server has as many passthroughs open as it may."},

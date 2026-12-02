@@ -173,7 +173,8 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 		laptop = b.laptop()
 	}
 	sock := agentSocket(home, id)
-	opts := agentapi.Options{Laptop: laptop, Source: src, PageURL: pageURL}
+	host, _ := os.Hostname()
+	opts := agentapi.Options{Laptop: laptop, Machine: host, Source: src, PageURL: pageURL}
 	if as, ok := src.(*agentSource); ok {
 		opts.NetworkPageURL = as.networkPageURL
 	}

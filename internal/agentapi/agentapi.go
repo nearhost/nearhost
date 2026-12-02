@@ -204,7 +204,10 @@ var ErrInUse = errors.New("another process is serving on the socket")
 type Options struct {
 	// Laptop names this machine to agents, as user@host.
 	Laptop string
-	Source Source
+	// Machine is this machine's host name, for messages that name the
+	// machine the core runs on; "" reads as "this machine".
+	Machine string
+	Source  Source
 	// Doctor answers GET /v1/doctor; nil means no doctor.
 	Doctor Doctor
 	// Reload answers POST /v1/projects/reload; nil means no reload.
