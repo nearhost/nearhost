@@ -972,3 +972,30 @@ func TestCoreSetsTheAppBeforeTheEngineStarts(t *testing.T) {
 		t.Error("the app was not set before the engine started")
 	}
 }
+
+// The agent API's hello says a client is attached while one follows the
+// core's stream, and the machine it runs on.
+func TestCoreHelloSaysWhileAClientIsAttached(t *testing.T) {
+	u, sock := agentUp(t, func(u *upRun) { u.webPort = 0 })
+	hello := func() map[string]any { return getJSON(t, sock, "/v1") }
+	if out := hello(); out["attached"] != false || out["networked"] != false {
+		t.Fatalf("before any client: %v", out)
+	}
+	if host, _ := os.Hostname(); hello()["machine"] != host {
+		t.Fatalf("machine %v, want %q", hello()["machine"], host)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	_, streamErr, err := u.control().Events(ctx, u.hubSeq(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WaitUntil(t, 5*time.Second, func() bool { return hello()["attached"] == true }, "hello to say a client is attached")
+	cancel()
+	if err := streamErr(); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WaitUntil(t, 5*time.Second, func() bool { return hello()["attached"] == false }, "hello to say no client is attached")
+	if err := u.stop(); err != nil {
+		t.Fatalf("up returned %v; output:\n%s", err, u.out.String())
+	}
+}

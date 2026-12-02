@@ -57,7 +57,9 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	out := map[string]any{
 		"api": Version, "origin": origin(r), "laptop": s.opts.Laptop, "interface": review,
-		"capabilities": s.capabilities(),
+		"capabilities": s.capabilities(), "machine": s.hostName(),
+		"attached":  s.opts.Attached != nil && s.opts.Attached(),
+		"networked": s.opts.Networked != nil && s.opts.Networked(),
 	}
 	if s.passing() || s.documenting() {
 		out["id"] = s.opts.ID

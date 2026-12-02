@@ -140,6 +140,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// engine publishes an event once its state has changed, so a client
 	// that fetches the state on an event finds the change in it.
 	hub := control.NewHub()
+	ag.follow(hub)
 	// What the agents ask waits in the queue, which streams it to the
 	// clients.
 	queue := newApprovals(hub, time.Now)

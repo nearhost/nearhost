@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1449,5 +1450,64 @@ func TestProjectCallsNameNetworkAndDevicePaths(t *testing.T) {
 	}
 	if msg := badPath("mini", "path", "srv/app"); msg != `path must be absolute, not "srv/app"` {
 		t.Errorf("badPath(mini, srv/app) = %q", msg)
+	}
+}
+
+// helloWith serves a hello with opts and returns the reply.
+func helloWith(t *testing.T, opts Options) map[string]any {
+	t.Helper()
+	opts.Laptop = "dev@laptop"
+	opts.Source = fakeSource{"mini": mini}
+	s := New(opts)
+	sock := filepath.Join(shortDir(t), "local.sock")
+	if err := s.Listen("local", sock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	_, out := call(t, sock, "GET", "/v1", "")
+	return out
+}
+
+func TestHelloSaysWhetherAnInterfaceIsAttachedAndWhetherTheCoreIsNetworked(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name                string
+		attached, networked func() bool
+		wantAtt, wantNet    bool
+	}{
+		{"unset", nil, nil, false, false},
+		{"false", func() bool { return off }, func() bool { return off }, false, false},
+		{"true", func() bool { return on }, func() bool { return on }, true, true},
+	} {
+		out := helloWith(t, Options{Attached: tc.attached, Networked: tc.networked})
+		if out["attached"] != tc.wantAtt || out["networked"] != tc.wantNet {
+			t.Errorf("%s: attached %v networked %v, want %v %v", tc.name, out["attached"], out["networked"], tc.wantAtt, tc.wantNet)
+		}
+	}
+}
+
+func TestHelloAsksAttachedOnEachRequest(t *testing.T) {
+	var yes atomic.Bool
+	s := New(Options{Laptop: "dev@laptop", Source: fakeSource{"mini": mini}, Attached: yes.Load})
+	sock := filepath.Join(shortDir(t), "local.sock")
+	if err := s.Listen("local", sock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if _, out := call(t, sock, "GET", "/v1", ""); out["attached"] != false {
+		t.Fatalf("%v", out)
+	}
+	yes.Store(true)
+	if _, out := call(t, sock, "GET", "/v1", ""); out["attached"] != true {
+		t.Fatalf("%v", out)
+	}
+}
+
+func TestHelloNamesTheMachine(t *testing.T) {
+	if out := helloWith(t, Options{Machine: "devbox"}); out["machine"] != "devbox" {
+		t.Errorf("machine %v", out["machine"])
+	}
+	if out := helloWith(t, Options{}); out["machine"] != "this machine" {
+		t.Errorf("machine %v", out["machine"])
 	}
 }
