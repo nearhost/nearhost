@@ -125,3 +125,32 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
       - run: node npm/publish.mjs
+
+  # Asks nearhost/landing to draft this release's notes for the changelog page
+  # on nearhost.dev. Its workflow opens a pull request with the draft for
+  # review. A failure here leaves the publish as it is; run the landing
+  # workflow by hand with the version instead.
+  changelog:
+    needs: npm
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Mint App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.NH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NH_APP_PRIVATE_KEY }}
+          owner: nearhost
+          repositories: landing
+          permission-contents: write # the dispatches API needs contents write
+      # The tag reaches the shell through env, not interpolation.
+      - name: Start the changelog draft
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: >-
+          gh api repos/nearhost/landing/dispatches
+          -f event_type=nearhost-release
+          -f "client_payload[version]=${TAG#v}"
