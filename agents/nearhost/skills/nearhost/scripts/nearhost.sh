@@ -4,6 +4,7 @@
 # forwards to each server it is connected to. It needs only sh and curl.
 #
 #   nearhost.sh socket                                  find Nearhost
+#   nearhost.sh use <socket>                            use that Nearhost for this session
 #   nearhost.sh status [--all] [path]                   the project holding path
 #   nearhost.sh propose [--web N] [--name X] [path]     ask to add the project
 #   nearhost.sh wait <id>                               wait up to 50s for the answer
@@ -163,22 +164,28 @@ flag() {
 }
 
 # pick_core chooses among the Nearhosts in cores, found by find_socket,
-# most likely first: the laptop's, forwarded over SSH, then by machine. The
-# one with an app open wins, or the first of several; with none open, it
-# exits 4 with the choices.
+# most likely first: the laptop's, forwarded over SSH, then by machine, and
+# sets ORDER to their numbers in that order. The one with an app open wins,
+# or the first of several; with none open, it exits 4 with the choices, but
+# for a follow-up by id (FOLLOW set), which takes the first: follow_id then
+# looks for the id on each.
 pick_core() {
 	tab=$(printf '\t')
 	cores=$(printf '%s' "$cores" | LC_ALL=C sort -t "$tab" -k1,1 -k2,2 -k6)
+	ORDER=$(printf '%s\n' "$cores" | cut -f5 | tr '\n' ' ')
 	opened=$(printf '%s\n' "$cores" | awk -F "$tab" '$3 == 1 { n++ } END { print n + 0 }')
+	if [ "$opened" -eq 0 ] && [ -n "${FOLLOW:-}" ]; then
+		num=$(printf '%s\n' "$cores" | sed -n '1p' | cut -f5)
+		eval "SOCK=\$sock_$num HELLO=\$hello_$num"
+		return
+	fi
 	if [ "$opened" -gt 0 ]; then
 		choice=$(printf '%s\n' "$cores" | awk -F "$tab" '$3 == 1 { print; exit }')
 		kind=$(printf '%s\n' "$choice" | cut -f1)
 		machine=$(printf '%s\n' "$choice" | cut -f2)
 		num=$(printf '%s\n' "$choice" | cut -f5)
-		SOCK=$(printf '%s\n' "$choice" | cut -f6-)
-		eval "HELLO=\$hello_$num"
-		# The socket ends the line, so the agent can keep this Nearhost for
-		# later runs, such as a wait, should the app close in between.
+		eval "SOCK=\$sock_$num HELLO=\$hello_$num"
+		# The socket ends the line, to tell it from another of the same name.
 		if [ "$opened" -eq 1 ]; then
 			printf 'Using Nearhost on %s: its app is open. NEARHOST_SOCKET=%s\n' "$machine" "$SOCK" >&2
 		else
@@ -190,35 +197,70 @@ pick_core() {
 		fi
 		return
 	fi
+	either=either
+	[ "$found" -gt 2 ] && either=any
 	if [ -n "${REMOTE:-}" ]; then
-		# NEARHOST_SOCKET set on the agent's machine does not cross SSH.
+		# The agent cannot choose one here: NEARHOST_SOCKET and use stay on
+		# its own machine. An app opened on one makes the choice.
 		here=$(hostname 2>/dev/null | cut -d. -f1)
-		printf 'Nearhost answers on %s from %s laptops, and --on cannot choose between them. Ask the user which laptop to use, and to drop %s in Nearhost on the others:\n%s' \
-			"${here:-this server}" "$found" "${here:-this server}" "$names" >&2
+		printf "Nearhost answers on %s from %s machines, and --on cannot choose between them: no app or interface is open on %s. Ask the user to open Nearhost's app or page on the one to use, then ask again.\n" \
+			"${here:-this server}" "$found" "$either" >&2
 	else
-		either=either
-		[ "$found" -gt 2 ] && either=any
-		printf 'Nearhost answers here from %s machines, and no app or interface is open on %s. Ask the user where to open it:\n' "$found" "$either" >&2
-		printf '%s\n' "$cores" | awk -F "$tab" '{
-			path = $6
-			for (i = 7; i <= NF; i++)
-				path = path FS $i
-			if ($1 == 0)
-				how = "the laptop, over SSH"
-			else if ($4 == 1)
-				how = "this machine, networked, for a paired device such as an iPad"
-			else
-				how = "this machine"
-			printf "%d. %s (%s): NEARHOST_SOCKET=%s\n", NR, $2, how, path
-		}' >&2
+		printf 'Nearhost answers here from %s machines, and no app or interface is open on %s. Ask the user which to use:\n' "$found" "$either" >&2
 	fi
+	printf '%s\n' "$cores" | REMOTE=${REMOTE:-} awk -F "$tab" '{
+		path = $6
+		for (i = 7; i <= NF; i++)
+			path = path FS $i
+		if ($1 == 0)
+			how = "the laptop, over SSH"
+		else if ($4 == 1)
+			how = "this machine, networked, for a paired device such as an iPad"
+		else
+			how = "this machine"
+		if (ENVIRON["REMOTE"] != "")
+			printf "%d. %s (%s)\n", NR, $2, how
+		else
+			printf "%d. %s (%s): NEARHOST_SOCKET=%s\n", NR, $2, how, path
+	}' >&2
 	[ -n "${SOFT:-}" ] && exit 0
 	exit 4
 }
 
-# find_socket sets SOCK and HELLO, the answer to GET /v1, or exits.
+# chosen_file prints where use keeps the Nearhost chosen for the agent's
+# session, or fails without a session. Run by --on, there is none here.
+chosen_file() {
+	[ -z "${REMOTE:-}" ] || return 1
+	cf_sid=$(session)
+	plain_word "$cf_sid" || return 1
+	printf '%s/chosen/%s' "$(state_dir)" "$cf_sid"
+}
+
+# use_chosen sets SOCK and HELLO to the Nearhost chosen for this session
+# while it answers. One that no longer does is forgotten, saying so, and it
+# fails, as it does with none chosen.
+use_chosen() {
+	cf=$(chosen_file) || return 1
+	[ -f "$cf" ] || return 1
+	chosen=""
+	IFS= read -r chosen <"$cf" || :
+	if [ -n "$chosen" ] && call "$chosen" 2 http://nearhost/v1 && [ "$STATUS" = 200 ]; then
+		SOCK=$chosen
+		HELLO=$BODY
+		return 0
+	fi
+	rm -f "$cf"
+	printf 'The Nearhost chosen for this session no longer answers on %s, so the script looks for Nearhost again.\n' "$chosen" >&2
+	return 1
+}
+
+# find_socket sets SOCK and HELLO, the answer to GET /v1, or exits. It
+# takes NEARHOST_SOCKET, then the Nearhost chosen for this session with use,
+# then the one Nearhost that answers in ~/.nearhost, or picks among several.
+# Each that answers is numbered: sock_<n> and hello_<n>, in ORDER.
 find_socket() {
 	command -v curl >/dev/null 2>&1 || die 2 "curl is needed to reach Nearhost and is not installed here. Install curl, then run this again."
+	ORDER=""
 	if [ -n "${NEARHOST_SOCKET:-}" ]; then
 		if ! call "$NEARHOST_SOCKET" 2 http://nearhost/v1; then
 			die 2 "Nothing answers on NEARHOST_SOCKET ($NEARHOST_SOCKET). Unset it to look in ~/.nearhost."
@@ -227,14 +269,15 @@ find_socket() {
 		[ "$STATUS" = 200 ] || die 2 "Nothing answers on NEARHOST_SOCKET ($NEARHOST_SOCKET). Unset it to look in ~/.nearhost."
 		SOCK=$NEARHOST_SOCKET
 		HELLO=$BODY
+	elif use_chosen; then
+		:
 	else
 		found=0
-		names=""
 		# cores holds a line for each Nearhost that answers: forwarded (0,
-		# the laptop's, over SSH) or this machine's own (1), its machine,
-		# whether an app is open on it, whether it is networked, its number
-		# and its socket, which comes last as it may hold any character.
-		# Its hello is in hello_<number>.
+		# the laptop's, over SSH) or this machine's own (1), its machine up
+		# to the first dot, whether an app is open on it, whether it is
+		# networked, its number and its socket, which comes last as it may
+		# hold any character.
 		cores=""
 		# denied holds the answer of a socket that wants a token this
 		# machine lacks. It is the one to report only when no other
@@ -250,15 +293,14 @@ find_socket() {
 			fi
 			[ "$STATUS" = 200 ] || continue
 			found=$((found + 1))
-			names="$names  $(field laptop "$BODY")
-"
 			SOCK=$s
 			HELLO=$BODY
-			eval "hello_$found=\$BODY"
+			eval "sock_$found=\$s hello_$found=\$BODY"
 			kind=0
 			[ "$(field origin "$BODY")" = local ] && kind=1
 			machine=$(text_field machine "$BODY")
 			[ -n "$machine" ] || machine=$(text_field laptop "$BODY")
+			machine=${machine%%.*}
 			cores="$cores$kind	${machine:-?}	$(flag attached "$BODY")	$(flag networked "$BODY")	$found	$s
 "
 		done
@@ -270,7 +312,7 @@ find_socket() {
 			fi
 			no_nearhost
 			;;
-		1) ;;
+		1) ORDER=1 ;;
 		*) pick_core ;;
 		esac
 	fi
@@ -282,6 +324,41 @@ find_socket() {
 		fi
 		die 5 "Nearhost on $laptop speaks API ${api:-?} and this skill speaks $API: update Nearhost on $laptop."
 	fi
+}
+
+# several succeeds for a follow-up by id (FOLLOW set) with more than one
+# Nearhost answering, which follow_id looks for the id on in turn.
+several() {
+	[ -n "${FOLLOW:-}" ] || return 1
+	case $ORDER in
+	*[0-9]" "*[0-9]*) return 0 ;;
+	esac
+	return 1
+}
+
+# follow_id SECONDS CURL-ARGS... makes a call on an id, such as a wait: on
+# the Nearhost find_socket took, then, while the answer is a 404, as from
+# one that does not know the id, on each other that answered, in ORDER. It
+# leaves SOCK and HELLO on the one that knew it, or STATUS and BODY as the
+# first answered. It fails when the first does not answer.
+follow_id() {
+	call "$SOCK" "$@" || return 1
+	[ "$STATUS" = 404 ] || return 0
+	fi_status=$STATUS
+	fi_body=$BODY
+	fi_sock=""
+	for fi_n in $ORDER; do
+		eval "fi_sock=\$sock_$fi_n"
+		[ "$fi_sock" = "$SOCK" ] && continue
+		call "$fi_sock" "$@" || continue
+		if [ "$STATUS" != 404 ]; then
+			SOCK=$fi_sock
+			eval "HELLO=\$hello_$fi_n"
+			return 0
+		fi
+	done
+	STATUS=$fi_status
+	BODY=$fi_body
 }
 
 # need CAP exits 5 unless this Nearhost lists CAP in its capabilities. An
@@ -615,6 +692,31 @@ close_socket() {
 	call "$1" 1 -X DELETE "http://nearhost/v1/passthroughs?session=$2" && [ "$STATUS" = 204 ]
 }
 
+# close_all SESSION closes SESSION's passthroughs on every Nearhost that
+# answers in ~/.nearhost, or on NEARHOST_SOCKET's alone when it is set, and
+# fails unless each accepts it. One that wants a token this machine lacks,
+# or lacks the call (404), has none of them.
+close_all() {
+	command -v curl >/dev/null 2>&1 || return 1
+	ca_rc=0
+	if [ -n "${NEARHOST_SOCKET:-}" ]; then
+		set -- "$1" "$NEARHOST_SOCKET"
+	else
+		set -- "$1" "$HOME"/.nearhost/*.sock
+	fi
+	ca_sid=$1
+	shift
+	for ca_s in "$@"; do
+		[ -S "$ca_s" ] || continue
+		call "$ca_s" 1 -X DELETE "http://nearhost/v1/passthroughs?session=$ca_sid" || continue
+		case $STATUS in
+		204 | 401 | 404) ;;
+		*) ca_rc=1 ;;
+		esac
+	done
+	return "$ca_rc"
+}
+
 # runnable PATH prints PATH as this shell runs it. One from a drive letter,
 # as nearhost.ps1 writes C:\Windows\System32\OpenSSH\ssh.exe, has no / for
 # Git Bash, which runs the hook on Windows, so Git Bash would look for it on
@@ -688,6 +790,16 @@ close_session() {
 		plan="$plan $job"
 		[ "$job" = - ] || running="$running $job"
 	done <"$marker"
+	# Every other Nearhost that answers here is told too, as a passthrough
+	# the marker missed may be on any. Their answers change nothing kept.
+	extra=""
+	for s in "$HOME"/.nearhost/*.sock; do
+		[ -S "$s" ] || continue
+		grep -Fqx -- "$s" "$marker" 2>/dev/null && continue
+		(close_socket "$s" "$1") </dev/null >/dev/null 2>&1 &
+		extra="$extra $!"
+	done
+	running="$running$extra"
 	if [ -n "$running" ]; then
 		# The hook has 3 seconds. A sleep that takes no fraction fails at
 		# once, and the cut-off falls back to 2 seconds.
@@ -722,6 +834,9 @@ close_session() {
 		keep="$keep$line
 "
 	done <"$marker"
+	for job in $extra; do
+		wait "$job"
+	done
 	if [ -n "$running" ]; then
 		kill "$watchdog" 2>/dev/null
 		# dash reports a watchdog ended before its trap was set.
@@ -738,17 +853,20 @@ close_session() {
 # port asked for, for the way to forward it by hand.
 pass_find() {
 	find_socket
+	REQUESTER=$(requester)
+	SESSION=$(session)
 	case $(printf '%s' "$HELLO" | sed -n 's/.*"capabilities":\[\([^]]*\)\].*/\1/p') in
 	*\"passthrough\"*) ;;
 	*)
+		# A follow-up by id among several Nearhosts looks for the id on
+		# each, so the one it took first may lack passthroughs.
+		several && return 0
 		host=$(hostname 2>/dev/null | cut -d. -f1)
 		by_hand=""
 		[ -n "$PORT" ] && by_hand=" Meanwhile, forward it yourself: ssh -N -L $PORT:localhost:$PORT ${host:-<server>}"
 		die 5 "Nearhost on $(field laptop "$HELLO") is too old for passthrough; update it there.$by_hand"
 		;;
 	esac
-	REQUESTER=$(requester)
-	SESSION=$(session)
 }
 
 # pass_post POSTS the request, with the stored token. A token Nearhost no
@@ -793,7 +911,7 @@ refused() {
 # doc_find finds Nearhost and checks that it shows documents.
 doc_find() {
 	find_socket
-	need documents
+	several || need documents
 	REQUESTER=$(requester)
 	SESSION=$(session)
 }
@@ -852,6 +970,18 @@ fi
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 case $cmd in
+use)
+	[ $# -eq 1 ] && [ -n "$1" ] || die 1 "use needs the socket of the Nearhost to use, as a NEARHOST_SOCKET= choice printed it"
+	cf=$(chosen_file) || die 1 "use needs an agent session to remember the choice in, and there is none here: set NEARHOST_SOCKET=$1 on each run instead."
+	command -v curl >/dev/null 2>&1 || die 2 "curl is needed to reach Nearhost and is not installed here. Install curl, then run this again."
+	call "$1" 2 http://nearhost/v1 && [ "$STATUS" = 200 ] || die 2 "Nothing answers on $1: run the command again to see the choices."
+	machine=$(text_field machine "$BODY")
+	[ -n "$machine" ] || machine=$(text_field laptop "$BODY")
+	machine=${machine%%.*}
+	private_dir "$(state_dir)" "$(state_dir)/chosen" || die 1 "Could not keep the choice in $(state_dir)/chosen."
+	private_file "$cf" "$1" || die 1 "Could not keep the choice in $cf."
+	printf 'Using Nearhost on %s for the rest of this session.\n' "${machine:-?}"
+	;;
 socket)
 	find_socket
 	printf '%s\n%s\n' "$SOCK" "$HELLO"
@@ -910,8 +1040,9 @@ wait)
 	case $id in
 	'' | *[!0-9a-f]*) die 1 "wait needs the id propose printed" ;;
 	esac
+	FOLLOW=1
 	find_socket
-	call "$SOCK" 60 "http://nearhost/v1/proposals/$id?wait=50" || die 2 "Nearhost stopped answering: it may have quit."
+	follow_id 60 "http://nearhost/v1/proposals/$id?wait=50" || die 2 "Nearhost stopped answering: it may have quit."
 	printf '%s\n' "$BODY"
 	[ "$STATUS" = 200 ] || exit 1
 	case $(field state "$BODY") in
@@ -1037,8 +1168,9 @@ passthrough-wait)
 	esac
 	[ -z "$on" ] || run_on "$on" passthrough-wait "$id"
 	PORT=""
+	FOLLOW=1
 	pass_find
-	call "$SOCK" 60 "http://nearhost/v1/passthroughs/$id?wait=50" || die 2 "Nearhost stopped answering: it may have quit."
+	follow_id 60 "http://nearhost/v1/passthroughs/$id?wait=50" || die 2 "Nearhost stopped answering: it may have quit."
 	[ "$STATUS" = 200 ] || {
 		printf '%s\n' "$BODY"
 		exit 1
@@ -1073,13 +1205,10 @@ passthrough-close)
 		if [ -n "$REMOTE" ]; then
 			# Run by --on from the agent's machine, which keeps the marker:
 			# the exit status says whether the close needs trying again.
-			# No Nearhost here means there is nothing left to close.
-			SOFT=""
-			NONE_OK=1
-			find_socket
-			call "$SOCK" 1 -X DELETE "http://nearhost/v1/passthroughs?session=$sid" || exit 1
-			[ "$STATUS" = 204 ] || exit 1
-			exit 0
+			# It goes to every Nearhost here, as the passthroughs may be on
+			# any; none answering means there is nothing left to close.
+			close_all "$sid"
+			exit
 		fi
 		close_session "$sid"
 		exit 0
@@ -1105,8 +1234,9 @@ passthrough-close)
 	'' | *[!0-9a-f]*) die 1 "usage: passthrough-close --session <id> | <id> [--on host]" ;;
 	esac
 	[ -z "$on" ] || run_on "$on" passthrough-close "$id"
+	FOLLOW=1
 	find_socket
-	call "$SOCK" 20 -X DELETE "http://nearhost/v1/passthroughs/$id" || exit 0
+	follow_id 20 -X DELETE "http://nearhost/v1/passthroughs/$id" || exit 0
 	[ "$STATUS" = 204 ] || printf '%s\n' "$BODY"
 	exit 0
 	;;
@@ -1171,8 +1301,9 @@ open-wait)
 	case $id in
 	'' | *[!0-9a-f]*) die 1 "open-wait needs the id open printed" ;;
 	esac
+	FOLLOW=1
 	doc_find
-	call "$SOCK" 60 "http://nearhost/v1/documents/$id?wait=50" || die 2 "Nearhost stopped answering: it may have quit."
+	follow_id 60 "http://nearhost/v1/documents/$id?wait=50" || die 2 "Nearhost stopped answering: it may have quit."
 	[ "$STATUS" = 200 ] || {
 		printf '%s\n' "$BODY"
 		exit 1
@@ -1192,6 +1323,6 @@ open-wait)
 	esac
 	;;
 *)
-	die 1 "usage: nearhost.sh socket | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id>"
+	die 1 "usage: nearhost.sh socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id>"
 	;;
 esac
