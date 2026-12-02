@@ -17,8 +17,8 @@
 #   nearhost.sh open-wait <id>                          wait up to 50s for the answer
 #
 # It prints the API's JSON. Exit status: 0 done, 1 refused or failed,
-# 2 no Nearhost reachable, no curl to reach it with or no token it accepts, 3 Nearhost has no page or window to ask the user in, 4 several
-# laptops answer, 5 API mismatch or a call this Nearhost lacks, 6 declined
+# 2 no Nearhost reachable, no curl to reach it with or no token it accepts, 3 Nearhost has no page or window to ask the user in, 4 Nearhost
+# answers from several machines and no app is open on any, so the user chooses, 5 API mismatch or a call this Nearhost lacks, 6 declined
 # by the user, or refused as the user declined one moments ago, 7 expired, 8 superseded: the change waited on no longer waits.
 # passthrough-close always exits 0: it runs when a session ends.
 #
@@ -152,6 +152,67 @@ no_token() {
 	die 2 "${msg:-this request has no valid Nearhost token: update the Nearhost skill on this machine}"
 }
 
+# flag NAME JSON prints 1 when JSON's top-level NAME is true, else 0, as
+# for an older Nearhost without NAME. Within a string, a quote is escaped,
+# so NAME there does not count.
+flag() {
+	case $2 in
+	*[{,]\"$1\":true[,}]*) echo 1 ;;
+	*) echo 0 ;;
+	esac
+}
+
+# pick_core chooses among the Nearhosts in cores, found by find_socket,
+# most likely first: the laptop's, forwarded over SSH, then by machine. The
+# one with an app open wins, or the first of several; with none open, it
+# exits 4 with the choices.
+pick_core() {
+	tab=$(printf '\t')
+	cores=$(printf '%s' "$cores" | LC_ALL=C sort -t "$tab" -k1,1 -k2,2 -k6)
+	opened=$(printf '%s\n' "$cores" | awk -F "$tab" '$3 == 1 { n++ } END { print n + 0 }')
+	if [ "$opened" -gt 0 ]; then
+		choice=$(printf '%s\n' "$cores" | awk -F "$tab" '$3 == 1 { print; exit }')
+		machine=$(printf '%s\n' "$choice" | cut -f2)
+		num=$(printf '%s\n' "$choice" | cut -f5)
+		SOCK=$(printf '%s\n' "$choice" | cut -f6-)
+		eval "HELLO=\$hello_$num"
+		if [ "$opened" -eq 1 ]; then
+			printf 'Using Nearhost on %s: its app is open.\n' "$machine" >&2
+		else
+			apps=both
+			[ "$opened" -gt 2 ] && apps=several
+			laptop=""
+			[ "${choice%%"$tab"*}" = 0 ] && laptop=", the laptop"
+			printf 'Using Nearhost on %s%s: apps are open on %s.\n' "$machine" "$laptop" "$apps" >&2
+		fi
+		return
+	fi
+	if [ -n "${REMOTE:-}" ]; then
+		# NEARHOST_SOCKET set on the agent's machine does not cross SSH.
+		here=$(hostname 2>/dev/null | cut -d. -f1)
+		printf 'Nearhost answers on %s from %s laptops, and --on cannot choose between them. Ask the user which laptop to use, and to drop %s in Nearhost on the others:\n%s' \
+			"${here:-this server}" "$found" "${here:-this server}" "$names" >&2
+	else
+		either=either
+		[ "$found" -gt 2 ] && either=any
+		printf 'Nearhost answers here from %s machines, and no app or interface is open on %s. Ask the user where to open it:\n' "$found" "$either" >&2
+		printf '%s\n' "$cores" | awk -F "$tab" '{
+			path = $6
+			for (i = 7; i <= NF; i++)
+				path = path FS $i
+			if ($1 == 0)
+				how = "the laptop, over SSH"
+			else if ($4 == 1)
+				how = "this machine, networked, for a paired device such as an iPad"
+			else
+				how = "this machine"
+			printf "%d. %s \342\200\224 %s: NEARHOST_SOCKET=%s\n", NR, $2, how, path
+		}' >&2
+	fi
+	[ -n "${SOFT:-}" ] && exit 0
+	exit 4
+}
+
 # find_socket sets SOCK and HELLO, the answer to GET /v1, or exits.
 find_socket() {
 	command -v curl >/dev/null 2>&1 || die 2 "curl is needed to reach Nearhost and is not installed here. Install curl, then run this again."
@@ -165,8 +226,13 @@ find_socket() {
 		HELLO=$BODY
 	else
 		found=0
-		list=""
 		names=""
+		# cores holds a line for each Nearhost that answers: forwarded (0,
+		# the laptop's, over SSH) or this machine's own (1), its machine,
+		# whether an app is open on it, whether it is networked, its number
+		# and its socket, which comes last as it may hold any character.
+		# Its hello is in hello_<number>.
+		cores=""
 		# denied holds the answer of a socket that wants a token this
 		# machine lacks. It is the one to report only when no other
 		# socket answers.
@@ -181,12 +247,17 @@ find_socket() {
 			fi
 			[ "$STATUS" = 200 ] || continue
 			found=$((found + 1))
-			list="$list  NEARHOST_SOCKET=$s  ($(field laptop "$BODY"))
-"
 			names="$names  $(field laptop "$BODY")
 "
 			SOCK=$s
 			HELLO=$BODY
+			eval "hello_$found=\$BODY"
+			kind=0
+			[ "$(field origin "$BODY")" = local ] && kind=1
+			machine=$(text_field machine "$BODY")
+			[ -n "$machine" ] || machine=$(text_field laptop "$BODY")
+			cores="$cores$kind	${machine:-?}	$(flag attached "$BODY")	$(flag networked "$BODY")	$found	$s
+"
 		done
 		case $found in
 		0)
@@ -197,18 +268,7 @@ find_socket() {
 			no_nearhost
 			;;
 		1) ;;
-		*)
-			if [ -n "${REMOTE:-}" ]; then
-				# NEARHOST_SOCKET set on the agent's machine does not cross SSH.
-				here=$(hostname 2>/dev/null | cut -d. -f1)
-				printf 'Nearhost answers on %s from %s laptops, and --on cannot choose between them. Ask the user which laptop to use, and to drop %s in Nearhost on the others:\n%s' \
-					"${here:-this server}" "$found" "${here:-this server}" "$names" >&2
-			else
-				printf 'Nearhost answers here from %s laptops. Ask which one, then set NEARHOST_SOCKET:\n%s' "$found" "$list" >&2
-			fi
-			[ -n "${SOFT:-}" ] && exit 0
-			exit 4
-			;;
+		*) pick_core ;;
 		esac
 	fi
 	api=$(field api "$HELLO")

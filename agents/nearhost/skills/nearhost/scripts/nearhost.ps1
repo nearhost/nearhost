@@ -171,6 +171,64 @@ function Exit-NoNearhost {
 	Exit-Script 2 'Nearhost is not installed on this machine. To serve projects here, install it: https://nearhost.dev/docs/'
 }
 
+# Test-Flag says whether the top-level field Name of the JSON Text is true.
+# An older Nearhost without Name counts as false.
+function Test-Flag([string]$Name, [string]$Text) {
+	$o = ConvertFrom-Body $Text
+	if ($null -eq $o) {
+		return $false
+	}
+	$p = $o.PSObject.Properties[$Name]
+	return $null -ne $p -and $p.Value -is [bool] -and $p.Value
+}
+
+# Select-Core chooses among Cores, the Nearhosts Find-Socket found, most
+# likely first: the laptop's, forwarded over SSH, then by machine. The one
+# with an app open wins, or the first of several; with none open, it exits
+# 4 with the choices. It sorts as nearhost.sh does, by ordinal.
+function Select-Core($Cores) {
+	$keys = [string[]]@($Cores | ForEach-Object {
+		$kind = if ($_.Forwarded) { '0' } else { '1' }
+		"$kind`t$($_.Machine)`t$($_.Sock)"
+	})
+	$sorted = [object[]]@($Cores)
+	[Array]::Sort($keys, $sorted, [StringComparer]::Ordinal)
+	$open = @($sorted | Where-Object { $_.Attached })
+	if ($open.Count -gt 0) {
+		$choice = $open[0]
+		$script:Sock = $choice.Sock
+		$script:Hello = $choice.Hello
+		if ($open.Count -eq 1) {
+			[Console]::Error.Write("Using Nearhost on $($choice.Machine): its app is open.`n")
+		} else {
+			$apps = if ($open.Count -gt 2) { 'several' } else { 'both' }
+			$laptop = if ($choice.Forwarded) { ', the laptop' } else { '' }
+			[Console]::Error.Write("Using Nearhost on $($choice.Machine)${laptop}: apps are open on $apps.`n")
+		}
+		return
+	}
+	$either = if ($sorted.Count -gt 2) { 'any' } else { 'either' }
+	$dash = [char]0x2014
+	$text = "Nearhost answers here from $($sorted.Count) machines, and no app or interface is open on $either. Ask the user where to open it:`n"
+	$i = 0
+	foreach ($c in $sorted) {
+		$i++
+		if ($c.Forwarded) {
+			$how = 'the laptop, over SSH'
+		} elseif ($c.Networked) {
+			$how = 'this machine, networked, for a paired device such as an iPad'
+		} else {
+			$how = 'this machine'
+		}
+		$text += "$i. $($c.Machine) $dash ${how}: NEARHOST_SOCKET=$($c.Sock)`n"
+	}
+	[Console]::Error.Write($text)
+	if ($script:Soft) {
+		exit 0
+	}
+	exit 4
+}
+
 # Find-Socket sets Sock and Hello, the answer to GET /v1, or exits.
 function Find-Socket {
 	if (-not $script:Curl) {
@@ -184,7 +242,10 @@ function Find-Socket {
 		$script:Hello = $script:Body
 	} else {
 		$count = 0
-		$list = ''
+		# Cores holds each Nearhost that answers: the laptop's, forwarded over
+		# SSH, or this machine's own, its machine, whether an app is open on
+		# it and whether it is networked.
+		$cores = @()
 		$sockets = @(Get-ChildItem -LiteralPath $NearhostDir -Filter '*.sock' -Force -ErrorAction SilentlyContinue |
 			Where-Object { -not $_.PSIsContainer } | Sort-Object Name)
 		foreach ($s in $sockets) {
@@ -196,7 +257,21 @@ function Find-Socket {
 				continue
 			}
 			$count++
-			$list += "  NEARHOST_SOCKET=$($s.FullName)  ($(Get-Field laptop $script:Body))`n"
+			$machine = Get-Text machine $script:Body
+			if (-not $machine) {
+				$machine = Get-Text laptop $script:Body
+			}
+			if (-not $machine) {
+				$machine = '?'
+			}
+			$cores += [pscustomobject]@{
+				Sock      = $s.FullName
+				Hello     = $script:Body
+				Forwarded = (Get-Field origin $script:Body) -ne 'local'
+				Machine   = $machine
+				Attached  = Test-Flag attached $script:Body
+				Networked = Test-Flag networked $script:Body
+			}
 			$script:Sock = $s.FullName
 			$script:Hello = $script:Body
 		}
@@ -204,11 +279,7 @@ function Find-Socket {
 			Exit-NoNearhost
 		}
 		if ($count -gt 1) {
-			[Console]::Error.Write("Nearhost answers here from $count laptops. Ask which one, then set NEARHOST_SOCKET:`n$list")
-			if ($script:Soft) {
-				exit 0
-			}
-			exit 4
+			Select-Core $cores
 		}
 	}
 	$speaks = Get-Field api $script:Hello
