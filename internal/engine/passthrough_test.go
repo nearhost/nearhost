@@ -257,7 +257,26 @@ func TestOpenPassthroughDuplicateIDLeavesFirstAlone(t *testing.T) {
 }
 
 func TestClosePassthroughDuringOpen(t *testing.T) {
-	h, _ := passthroughHarness(t)
+	// Networked, so the passthrough has a name the proxy is given.
+	cfg := &config.Config{Servers: []config.Server{{Name: "apollo", SSHHost: "apollo"}}, Network: networkSection("ca")}
+	h := buildHarness(t, cfg, nil)
+	if err := h.eng.Start(bg); err != nil {
+		t.Fatal(err)
+	}
+	var appliedMu sync.Mutex
+	var applied []proxy.Site
+	refresh := h.eng.refreshSites
+	h.eng.refreshSites = func(sites []proxy.Site) error {
+		appliedMu.Lock()
+		applied = slices.Clone(sites)
+		appliedMu.Unlock()
+		return refresh(sites)
+	}
+	sess, err := h.eng.ensureSession(cfg.Servers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WaitUntil(t, 5*time.Second, func() bool { return sess.Status() == transport.StatusConnected }, "apollo connected")
 	reached, release := holdOpen(h)
 	port := testutil.FreePort(t)
 	done := make(chan error, 1)
@@ -282,6 +301,57 @@ func TestClosePassthroughDuringOpen(t *testing.T) {
 	if got := h.forwards("apollo"); len(got) != 0 {
 		t.Fatalf("forwards = %v", got)
 	}
+	host := fmt.Sprintf("p%d-apollo.%s", port, testDomain)
+	appliedMu.Lock()
+	defer appliedMu.Unlock()
+	for _, s := range applied {
+		if slices.Contains(s.Hosts, host) || IsPassthroughSite(s) {
+			t.Fatalf("the proxy still has the closed passthrough's site: %+v", s)
+		}
+	}
+}
+
+// A proxy line tagged with a passthrough's site alias is dropped: it is not
+// a project's, and nothing shows a passthrough's log.
+func TestPassthroughAccessLinesAreNotProjectEvents(t *testing.T) {
+	h, _ := passthroughHarness(t)
+	events, unsubscribe := h.eng.Events().Subscribe(256)
+	defer unsubscribe()
+	alias := passthroughSiteAlias + "p1"
+	h.eng.proxyLog(alias, "GET / 200")
+	h.eng.proxyLog("", "marker")
+	for {
+		select {
+		case ev := <-events:
+			if ev.Project == alias {
+				t.Fatalf("published for the phantom project: %+v", ev)
+			}
+			if ev.Message == "marker" {
+				return
+			}
+		default:
+			t.Fatal("the marker event never arrived")
+		}
+	}
+}
+
+// A failed reapply is reported at the catalog's level, Error.
+func TestReapplyFailureIsAnError(t *testing.T) {
+	h, _ := namedPassthroughHarness(t, networkSection("ca"))
+	events, unsubscribe := h.eng.Events().Subscribe(256)
+	defer unsubscribe()
+	h.eng.refreshSites = func([]proxy.Site) error { return errors.New("boom") }
+	h.eng.reapplySites()
+	unsubscribe()
+	for ev := range events {
+		if ev.Report != nil && ev.Report.Code == report.NetworkApplyFailed {
+			if ev.Report.Level != report.Error {
+				t.Fatalf("level = %v, want Error", ev.Report.Level)
+			}
+			return
+		}
+	}
+	t.Fatal("no network.apply-failed event")
 }
 
 func TestOwnerTextDuringOpen(t *testing.T) {

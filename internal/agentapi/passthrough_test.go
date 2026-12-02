@@ -1337,6 +1337,28 @@ func TestPassthroughReplyHasTheNetworkURL(t *testing.T) {
 	}
 }
 
+// Networking switched off leaves the passthrough open without its name: the
+// next reply has no network_url key.
+func TestPassthroughReplyLosesTheNetworkURL(t *testing.T) {
+	e := newPassServer(t, true)
+	e.p.netURL = "https://3000-apollo.example.ts.net"
+	e.g.tokens[[2]string{"apollo", "claude-code"}] = "good"
+	st, out := e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
+	if st != 201 || out["network_url"] != e.p.netURL {
+		t.Fatalf("opened: %d %v", st, out)
+	}
+	e.p.mu.Lock()
+	for id, p := range e.p.live {
+		p.NetworkURL = ""
+		e.p.live[id] = p
+	}
+	e.p.mu.Unlock()
+	st, out = e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
+	if _, ok := out["network_url"]; st != 200 || ok || out["url"] == nil {
+		t.Fatalf("asked again: %d %v", st, out)
+	}
+}
+
 func TestPassthroughReplyWithoutNetworkURL(t *testing.T) {
 	e := newPassServer(t, true)
 	e.g.tokens[[2]string{"apollo", "claude-code"}] = "good"
