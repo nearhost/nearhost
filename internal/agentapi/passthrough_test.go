@@ -1388,13 +1388,24 @@ func TestLocalOriginPassthroughRefusedByTheOpen(t *testing.T) {
 	}
 }
 
+func TestLocalPassthroughBadPortIsABadPort(t *testing.T) {
+	e := newPassServer(t, true)
+	e.g.tokens[[2]string{"local", "claude-code"}] = "tok"
+	for _, port := range []string{"0", "70000"} {
+		st, out := call(t, e.local, "POST", "/v1/passthroughs", `{"port": `+port+`, "requester": "claude-code", "token": "tok"}`)
+		if st != 400 || out["code"] != "agent.bad-request" {
+			t.Errorf("port %s: %d %v", port, st, out)
+		}
+	}
+}
+
 func TestLocalRequestForAForwardedPort(t *testing.T) {
 	e := newPassServer(t, true)
 	e.s.opts.Networked = func() bool { return true }
 	e.g.tokens[[2]string{"local", "claude-code"}] = "tok"
 	e.p.mu.Lock()
 	e.p.live["other-agent-id"] = Passthrough{ID: "other-agent-id", Origin: "apollo", Remote: 3000, Local: 8790, NetworkURL: "https://3000-apollo.example.ts.net"}
-	e.p.live["closed-one"] = Passthrough{ID: "closed-one", Origin: "mini", Remote: 1, Local: 8791}
+	e.p.live["other-port"] = Passthrough{ID: "other-port", Origin: "mini", Remote: 1, Local: 8791}
 	e.p.mu.Unlock()
 	body := `{"port": 8790, "requester": "claude-code", "token": "tok"}`
 	st, out := call(t, e.local, "POST", "/v1/passthroughs", body)

@@ -1009,7 +1009,7 @@
       "code": "agent.local-passthrough",
       "level": "error",
       "status": 400,
-      "summary": "A passthrough was asked for on the laptop's own socket, and passthroughs forward a server's port."
+      "summary": "A passthrough of this machine's own port was asked for on a core that is not networked."
     },
     {
       "code": "agent.grants-failed",

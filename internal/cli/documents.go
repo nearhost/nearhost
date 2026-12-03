@@ -215,8 +215,12 @@ func (s *shower) openNewest(id string) error {
 		if machine == "" {
 			machine = "this machine"
 		}
-		return report.Errorf(report.DocumentsOpenInApp, "Nearhost on %s doesn't open a browser.", machine).
+		m := report.Errorf(report.DocumentsOpenInApp, "Nearhost on %s doesn't open a browser.", machine).
 			Because("It is networked, so what it would open is in the app instead.")
+		if u := eng.NetworkState().URL; u != "" {
+			m.Then("Open " + u + " on a paired device.")
+		}
+		return m
 	}
 	url := documents.URLFor(base, tr, tr.Docs[0].Path)
 	if err := s.open(url); err != nil {
