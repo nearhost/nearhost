@@ -803,7 +803,12 @@ func (e *Engine) probeAddr(ctx context.Context, what string, port int, addr stri
 }
 
 // proxyLog receives the proxy's log lines; alias is empty for its own logs.
+// A passthrough's access lines are dropped: it is no project, and nothing
+// shows a passthrough's log.
 func (e *Engine) proxyLog(alias, line string) {
+	if strings.HasPrefix(alias, passthroughSiteAlias) {
+		return
+	}
 	project := alias
 	e.mu.Lock()
 	if name, ok := e.byAlias[alias]; ok && alias != "" {

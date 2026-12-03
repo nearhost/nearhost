@@ -284,6 +284,114 @@ func TestClosePassthroughDuringOpen(t *testing.T) {
 	}
 }
 
+// The same on a networked core: the closed passthrough's site is not in
+// the sites the proxy is given.
+func TestClosePassthroughDuringOpenOnANetworkedCore(t *testing.T) {
+	// Networked, so the passthrough has a name the proxy is given.
+	cfg := &config.Config{Servers: []config.Server{{Name: "apollo", SSHHost: "apollo"}}, Network: networkSection("ca")}
+	h := buildHarness(t, cfg, nil)
+	if err := h.eng.Start(bg); err != nil {
+		t.Fatal(err)
+	}
+	var appliedMu sync.Mutex
+	var applied []proxy.Site
+	refreshes := 0
+	refresh := h.eng.refreshSites
+	h.eng.refreshSites = func(sites []proxy.Site) error {
+		appliedMu.Lock()
+		applied = slices.Clone(sites)
+		refreshes++
+		appliedMu.Unlock()
+		return refresh(sites)
+	}
+	sess, err := h.eng.ensureSession(cfg.Servers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WaitUntil(t, 5*time.Second, func() bool { return sess.Status() == transport.StatusConnected }, "apollo connected")
+	reached, release := holdOpen(h)
+	port := testutil.FreePort(t)
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.eng.OpenPassthrough(bg, passthroughSpec(port))
+		done <- err
+	}()
+	<-reached
+	if len(h.eng.Passthroughs("")) != 0 {
+		t.Fatal("an opening passthrough is listed")
+	}
+	if err := h.eng.ClosePassthrough(bg, "p1", "done"); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "closed while it opened") {
+		t.Fatalf("open err = %v", err)
+	}
+	if !h.eng.PortFree(port) || len(h.eng.Passthroughs("")) != 0 {
+		t.Fatal("a port or record is still held")
+	}
+	if got := h.forwards("apollo"); len(got) != 0 {
+		t.Fatalf("forwards = %v", got)
+	}
+	// Nothing in the close or the failed open gives the proxy the sites, so
+	// give them now, as the next open or close would.
+	h.eng.reapplySites()
+	host := fmt.Sprintf("p%d-apollo.%s", port, testDomain)
+	appliedMu.Lock()
+	defer appliedMu.Unlock()
+	if refreshes == 0 {
+		t.Fatal("the sites were never given to the proxy, so the check below proves nothing")
+	}
+	for _, s := range applied {
+		if slices.Contains(s.Hosts, host) || IsPassthroughSite(s) {
+			t.Fatalf("the proxy still has the closed passthrough's site: %+v", s)
+		}
+	}
+}
+
+// A proxy line tagged with a passthrough's site alias is dropped: it is not
+// a project's, and nothing shows a passthrough's log.
+func TestPassthroughAccessLinesAreNotProjectEvents(t *testing.T) {
+	h, _ := passthroughHarness(t)
+	events, unsubscribe := h.eng.Events().Subscribe(256)
+	defer unsubscribe()
+	alias := passthroughSiteAlias + "p1"
+	h.eng.proxyLog(alias, "GET / 200")
+	h.eng.proxyLog("", "marker")
+	for {
+		select {
+		case ev := <-events:
+			if ev.Project == alias {
+				t.Fatalf("published for the phantom project: %+v", ev)
+			}
+			if ev.Message == "marker" {
+				return
+			}
+		default:
+			t.Fatal("the marker event never arrived")
+		}
+	}
+}
+
+// A failed reapply is reported at the catalog's level, Error.
+func TestReapplyFailureIsAnError(t *testing.T) {
+	h, _ := namedPassthroughHarness(t, networkSection("ca"))
+	events, unsubscribe := h.eng.Events().Subscribe(256)
+	defer unsubscribe()
+	h.eng.refreshSites = func([]proxy.Site) error { return errors.New("boom") }
+	h.eng.reapplySites()
+	unsubscribe()
+	for ev := range events {
+		if ev.Report != nil && ev.Report.Code == report.NetworkApplyFailed {
+			if ev.Report.Level != report.Error {
+				t.Fatalf("level = %v, want Error", ev.Report.Level)
+			}
+			return
+		}
+	}
+	t.Fatal("no network.apply-failed event")
+}
+
 func TestOwnerTextDuringOpen(t *testing.T) {
 	port := testutil.FreePort(t)
 	h, _ := passthroughHarness(t)

@@ -478,7 +478,7 @@ func (e *Engine) reapplySites() {
 	e.mu.Unlock()
 	if err := e.redactErr(e.refreshSites(sites)); err != nil {
 		e.bus.Publish(Event{Message: "passthrough names: " + err.Error(),
-			Report: report.Warnf(report.NetworkApplyFailed, "the proxy could not apply passthrough names (%v)", err).Wrap(err)})
+			Report: report.Errorf(report.NetworkApplyFailed, "the proxy could not apply passthrough names (%v)", err).Wrap(err)})
 	}
 }
 
