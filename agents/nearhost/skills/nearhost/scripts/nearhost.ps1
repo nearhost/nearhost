@@ -5,6 +5,7 @@
 # or PowerShell 7, and curl.exe, which Windows ships.
 #
 #   nearhost.ps1 socket                                  find Nearhost
+#   nearhost.ps1 use <socket>                            use that Nearhost for this session
 #   nearhost.ps1 status [--all] [path]                   the project holding path
 #   nearhost.ps1 propose [--web N] [--name X] [path]     ask to add the project
 #   nearhost.ps1 wait <id>                               wait up to 50s for the answer
@@ -18,8 +19,8 @@
 #   nearhost.ps1 open-wait <id>                          wait up to 50s for the answer
 #
 # It prints the API's JSON. Exit status: 0 done, 1 refused or failed,
-# 2 no Nearhost reachable or no curl to reach it with, 3 Nearhost has no page or window to ask the user in, 4 several
-# laptops answer, 5 API mismatch or a call this Nearhost lacks, 6 declined
+# 2 no Nearhost reachable or no curl to reach it with, 3 Nearhost has no page or window to ask the user in, 4 Nearhost
+# answers from several machines and no app is open on any, so the user chooses, 5 API mismatch or a call this Nearhost lacks, 6 declined
 # by the user, or refused as the user declined one moments ago, 7 expired, 8 superseded: the change waited on no longer waits.
 # passthrough-close always exits 0: it runs when a session ends.
 #
@@ -69,6 +70,10 @@ $script:Status = ''
 $script:Body = ''
 $script:Requester = 'agent'
 $script:Session = ''
+# Follow is set for a follow-up by id, which looks for the id on each
+# Nearhost that answers, in Order, the pick order.
+$script:Follow = $false
+$script:Order = @()
 
 # ShScript is nearhost.sh, which --on runs on the host.
 $script:ShScript = Join-Path $PSScriptRoot 'nearhost.sh'
@@ -171,7 +176,126 @@ function Exit-NoNearhost {
 	Exit-Script 2 'Nearhost is not installed on this machine. To serve projects here, install it: https://nearhost.dev/docs/'
 }
 
-# Find-Socket sets Sock and Hello, the answer to GET /v1, or exits.
+# Test-Flag says whether the top-level field Name of the JSON Text is true.
+# An older Nearhost without Name counts as false.
+function Test-Flag([string]$Name, [string]$Text) {
+	$o = ConvertFrom-Body $Text
+	if ($null -eq $o) {
+		return $false
+	}
+	$p = $o.PSObject.Properties[$Name]
+	return $null -ne $p -and $p.Value -is [bool] -and $p.Value
+}
+
+# Select-Core chooses among Cores, the Nearhosts Find-Socket found, most
+# likely first: the laptop's, forwarded over SSH, then by machine, and sets
+# Order to them in that order. The one with an app open wins, or the first
+# of several; with none open, it exits 4 with the choices, but for a
+# follow-up by id (Follow set), which takes the first: Invoke-Follow then
+# looks for the id on each. It sorts as nearhost.sh does, by ordinal.
+function Select-Core($Cores) {
+	# A List sorted with an explicit Comparison leaves no overload for
+	# Windows PowerShell 5.1 and PowerShell 7 to resolve differently.
+	$list = New-Object 'System.Collections.Generic.List[object]'
+	foreach ($c in $Cores) {
+		$kind = if ($c.Forwarded) { '0' } else { '1' }
+		$list.Add([pscustomobject]@{ Key = "$kind`t$($c.Machine)`t$($c.Sock)"; Core = $c })
+	}
+	$list.Sort([System.Comparison[object]] { param($x, $y) [string]::CompareOrdinal($x.Key, $y.Key) })
+	$sorted = @($list | ForEach-Object { $_.Core })
+	$script:Order = $sorted
+	$open = @($sorted | Where-Object { $_.Attached })
+	if ($open.Count -eq 0 -and $script:Follow) {
+		$script:Sock = $sorted[0].Sock
+		$script:Hello = $sorted[0].Hello
+		return
+	}
+	if ($open.Count -gt 0) {
+		$choice = $open[0]
+		$script:Sock = $choice.Sock
+		$script:Hello = $choice.Hello
+		# The socket ends the line, to tell it from another of the same name.
+		if ($open.Count -eq 1) {
+			[Console]::Error.Write("Using Nearhost on $($choice.Machine): its app is open. NEARHOST_SOCKET=$($choice.Sock)`n")
+		} else {
+			$apps = if ($open.Count -gt 2) { 'several' } else { 'both' }
+			$laptop = if ($choice.Forwarded) { ', the laptop' } else { '' }
+			[Console]::Error.Write("Using Nearhost on $($choice.Machine)${laptop}: apps are open on ${apps}. NEARHOST_SOCKET=$($choice.Sock)`n")
+		}
+		return
+	}
+	$either = if ($sorted.Count -gt 2) { 'any' } else { 'either' }
+	$text = "Nearhost answers here from $($sorted.Count) machines, and no app or interface is open on $either. Ask the user which to use:`n"
+	$i = 0
+	foreach ($c in $sorted) {
+		$i++
+		if ($c.Forwarded) {
+			$how = 'the laptop, over SSH'
+		} elseif ($c.Networked) {
+			$how = 'this machine, networked, for a paired device such as an iPad'
+		} else {
+			$how = 'this machine'
+		}
+		$text += "$i. $($c.Machine) (${how}): NEARHOST_SOCKET=$($c.Sock)`n"
+	}
+	[Console]::Error.Write($text)
+	if ($script:Soft) {
+		exit 0
+	}
+	exit 4
+}
+
+# Get-ChosenFile prints where use keeps the Nearhost chosen for the agent's
+# session, or '' without a session.
+function Get-ChosenFile {
+	$sid = [string]$env:CLAUDE_CODE_SESSION_ID
+	if (-not (Test-PlainWord $sid)) {
+		return ''
+	}
+	return Join-Path (Join-Path (Get-StateDirectory) 'chosen') $sid
+}
+
+# Use-Chosen sets Sock and Hello to the Nearhost chosen for this session
+# while it answers, and gives $true. One that no longer does is forgotten,
+# saying so; it gives $false then, as with none chosen.
+function Use-Chosen {
+	$cf = Get-ChosenFile
+	if (-not $cf -or -not (Test-Path -LiteralPath $cf -PathType Leaf)) {
+		return $false
+	}
+	$chosen = ''
+	try {
+		$chosen = [string](@(Get-Content -LiteralPath $cf -TotalCount 1 -ErrorAction Stop)[0])
+	} catch {
+		$null = $_
+	}
+	if ($chosen -and (Invoke-Api -Sock $chosen -Limit 2 -Arguments @('http://nearhost/v1')) -and $script:Status -eq '200') {
+		$script:Sock = $chosen
+		$script:Hello = $script:Body
+		return $true
+	}
+	Remove-Item -LiteralPath $cf -Force -ErrorAction SilentlyContinue
+	Write-Err "The Nearhost chosen for this session no longer answers on $chosen, so the script looks for Nearhost again."
+	return $false
+}
+
+# Get-MachineName prints the machine a hello names, up to its first dot, or
+# its laptop for an older Nearhost, or ?.
+function Get-MachineName([string]$Text) {
+	$machine = Get-Text machine $Text
+	if (-not $machine) {
+		$machine = Get-Text laptop $Text
+	}
+	$machine = $machine.Split('.')[0]
+	if (-not $machine) {
+		$machine = '?'
+	}
+	return $machine
+}
+
+# Find-Socket sets Sock and Hello, the answer to GET /v1, or exits. It takes
+# NEARHOST_SOCKET, then the Nearhost chosen for this session with use, then
+# the one Nearhost that answers in ~\.nearhost, or picks among several.
 function Find-Socket {
 	if (-not $script:Curl) {
 		Exit-Script 2 'curl is needed to reach Nearhost and is not installed here. Install curl, then run this again.'
@@ -182,9 +306,14 @@ function Find-Socket {
 		}
 		$script:Sock = $env:NEARHOST_SOCKET
 		$script:Hello = $script:Body
+	} elseif (Use-Chosen) {
+		$null = $true
 	} else {
 		$count = 0
-		$list = ''
+		# Cores holds each Nearhost that answers: the laptop's, forwarded over
+		# SSH, or this machine's own, its machine, whether an app is open on
+		# it and whether it is networked.
+		$cores = @()
 		$sockets = @(Get-ChildItem -LiteralPath $NearhostDir -Filter '*.sock' -Force -ErrorAction SilentlyContinue |
 			Where-Object { -not $_.PSIsContainer } | Sort-Object Name)
 		foreach ($s in $sockets) {
@@ -196,7 +325,14 @@ function Find-Socket {
 				continue
 			}
 			$count++
-			$list += "  NEARHOST_SOCKET=$($s.FullName)  ($(Get-Field laptop $script:Body))`n"
+			$cores += [pscustomobject]@{
+				Sock      = $s.FullName
+				Hello     = $script:Body
+				Forwarded = (Get-Field origin $script:Body) -ne 'local'
+				Machine   = Get-MachineName $script:Body
+				Attached  = Test-Flag attached $script:Body
+				Networked = Test-Flag networked $script:Body
+			}
 			$script:Sock = $s.FullName
 			$script:Hello = $script:Body
 		}
@@ -204,11 +340,9 @@ function Find-Socket {
 			Exit-NoNearhost
 		}
 		if ($count -gt 1) {
-			[Console]::Error.Write("Nearhost answers here from $count laptops. Ask which one, then set NEARHOST_SOCKET:`n$list")
-			if ($script:Soft) {
-				exit 0
-			}
-			exit 4
+			Select-Core $cores
+		} else {
+			$script:Order = $cores
 		}
 	}
 	$speaks = Get-Field api $script:Hello
@@ -223,6 +357,45 @@ function Find-Socket {
 		}
 		Exit-Script 5 "Nearhost on $laptop speaks API $speaks and this skill speaks ${Api}: update Nearhost on $laptop."
 	}
+}
+
+# Test-Several says whether this is a follow-up by id (Follow set) with more
+# than one Nearhost answering, which Invoke-Follow looks for the id on in turn.
+function Test-Several {
+	return $script:Follow -and @($script:Order).Count -gt 1
+}
+
+# Invoke-Follow makes a call on an id, such as a wait, with Limit and
+# Arguments: on the Nearhost Find-Socket took, then, while the answer is a
+# 404, as from one that does not know the id, on each other that answered,
+# in Order: follow_id in nearhost.sh. It leaves Sock and Hello on the one
+# that knew it, or Status and Body as the first answered, and gives $false
+# when the first does not answer.
+function Invoke-Follow([int]$Limit, [string[]]$Arguments) {
+	if (-not (Invoke-Api -Sock $script:Sock -Limit $Limit -Arguments $Arguments)) {
+		return $false
+	}
+	if ($script:Status -ne '404') {
+		return $true
+	}
+	$status = $script:Status
+	$body = $script:Body
+	foreach ($c in @($script:Order)) {
+		if ($c.Sock -eq $script:Sock) {
+			continue
+		}
+		if (-not (Invoke-Api -Sock $c.Sock -Limit $Limit -Arguments $Arguments)) {
+			continue
+		}
+		if ($script:Status -ne '404') {
+			$script:Sock = $c.Sock
+			$script:Hello = $c.Hello
+			return $true
+		}
+	}
+	$script:Status = $status
+	$script:Body = $body
+	return $true
 }
 
 # Test-Capability says whether this Nearhost lists Name in its capabilities.
@@ -794,6 +967,13 @@ function Close-Session([string]$Id) {
 			$keep[$i] = -not (Close-Socket $lines[$i] $Id)
 		}
 	}
+	# Every other Nearhost that answers here is told too, as a passthrough
+	# the marker missed may be on any. Their answers change nothing kept.
+	$others = @(Get-ChildItem -LiteralPath $NearhostDir -Filter '*.sock' -Force -ErrorAction SilentlyContinue |
+		Where-Object { -not $_.PSIsContainer -and $lines -cnotcontains $_.FullName } | Sort-Object Name)
+	foreach ($o in $others) {
+		$null = Close-Socket $o.FullName $Id
+	}
 	for ($i = 0; $i -lt $lines.Count; $i++) {
 		$run = $keep[$i]
 		if ($run -isnot [hashtable]) {
@@ -841,7 +1021,9 @@ function Get-ShortHostName {
 # is the port asked for, for the way to forward it by hand.
 function Find-Passthrough([string]$Port) {
 	Find-Socket
-	if (-not (Test-Capability passthrough)) {
+	# A follow-up by id among several Nearhosts looks for the id on each, so
+	# the one it took first may lack passthroughs.
+	if (-not (Test-Capability passthrough) -and -not (Test-Several)) {
 		$byHand = ''
 		if ($Port) {
 			$byHand = " Meanwhile, forward it yourself: ssh -N -L ${Port}:localhost:$Port $(Get-ShortHostName)"
@@ -855,7 +1037,9 @@ function Find-Passthrough([string]$Port) {
 # Find-NearhostForDocument finds Nearhost and checks that it shows documents.
 function Find-NearhostForDocument {
 	Find-Socket
-	Assert-Capability documents
+	if (-not (Test-Several)) {
+		Assert-Capability documents
+	}
 	$script:Requester = Get-Requester
 	$script:Session = [string]$env:CLAUDE_CODE_SESSION_ID
 }
@@ -954,6 +1138,29 @@ if ($argv.Count -gt 0) {
 }
 
 switch -CaseSensitive ($cmd) {
+	'use' {
+		if ($argv.Count -ne 1 -or -not $first) {
+			Exit-Script 1 'use needs the socket of the Nearhost to use, as a NEARHOST_SOCKET= choice printed it'
+		}
+		$cf = Get-ChosenFile
+		if (-not $cf) {
+			Exit-Script 1 "use needs an agent session to remember the choice in, and there is none here: set NEARHOST_SOCKET=$first on each run instead."
+		}
+		if (-not $script:Curl) {
+			Exit-Script 2 'curl is needed to reach Nearhost and is not installed here. Install curl, then run this again.'
+		}
+		if (-not (Invoke-Api -Sock $first -Limit 2 -Arguments @('http://nearhost/v1')) -or $script:Status -ne '200') {
+			Exit-Script 2 "Nothing answers on ${first}: run the command again to see the choices."
+		}
+		$machine = Get-MachineName $script:Body
+		$state = Get-StateDirectory
+		if (-not (Initialize-PrivateDirectory @($state, (Join-Path $state 'chosen')))) {
+			Exit-Script 1 "Could not keep the choice in $(Join-Path $state 'chosen')."
+		}
+		Write-PrivateFile $cf $first
+		Write-Out "Using Nearhost on $machine for the rest of this session."
+		exit 0
+	}
 	'socket' {
 		Find-Socket
 		Write-Out $script:Sock
@@ -1031,8 +1238,9 @@ switch -CaseSensitive ($cmd) {
 		if (-not (Test-Id $first)) {
 			Exit-Script 1 'wait needs the id propose printed'
 		}
+		$script:Follow = $true
 		Find-Socket
-		if (-not (Invoke-Api -Sock $script:Sock -Limit 60 -Arguments @("http://nearhost/v1/proposals/${first}?wait=50"))) {
+		if (-not (Invoke-Follow -Limit 60 -Arguments @("http://nearhost/v1/proposals/${first}?wait=50"))) {
 			Exit-Script 2 'Nearhost stopped answering: it may have quit.'
 		}
 		Write-Out $script:Body
@@ -1165,8 +1373,9 @@ switch -CaseSensitive ($cmd) {
 		if ($on) {
 			Invoke-On $on @('passthrough-wait', $id)
 		}
+		$script:Follow = $true
 		Find-Passthrough ''
-		if (-not (Invoke-Api -Sock $script:Sock -Limit 60 -Arguments @("http://nearhost/v1/passthroughs/${id}?wait=50"))) {
+		if (-not (Invoke-Follow -Limit 60 -Arguments @("http://nearhost/v1/passthroughs/${id}?wait=50"))) {
 			Exit-Script 2 'Nearhost stopped answering: it may have quit.'
 		}
 		if ($script:Status -ne '200') {
@@ -1218,8 +1427,9 @@ switch -CaseSensitive ($cmd) {
 		if ($on) {
 			Invoke-On $on @('passthrough-close', $id)
 		}
+		$script:Follow = $true
 		Find-Socket
-		if (-not (Invoke-Api -Sock $script:Sock -Limit 20 -Arguments @('-X', 'DELETE', "http://nearhost/v1/passthroughs/$id"))) {
+		if (-not (Invoke-Follow -Limit 20 -Arguments @('-X', 'DELETE', "http://nearhost/v1/passthroughs/$id"))) {
 			exit 0
 		}
 		if ($script:Status -ne '204') {
@@ -1314,8 +1524,9 @@ switch -CaseSensitive ($cmd) {
 		if (-not (Test-Id $first)) {
 			Exit-Script 1 'open-wait needs the id open printed'
 		}
+		$script:Follow = $true
 		Find-NearhostForDocument
-		if (-not (Invoke-Api -Sock $script:Sock -Limit 60 -Arguments @("http://nearhost/v1/documents/${first}?wait=50"))) {
+		if (-not (Invoke-Follow -Limit 60 -Arguments @("http://nearhost/v1/documents/${first}?wait=50"))) {
 			Exit-Script 2 'Nearhost stopped answering: it may have quit.'
 		}
 		if ($script:Status -ne '200') {
@@ -1343,4 +1554,4 @@ switch -CaseSensitive ($cmd) {
 		exit 0
 	}
 }
-Exit-Script 1 'usage: nearhost.ps1 socket | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id>'
+Exit-Script 1 'usage: nearhost.ps1 socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id>'

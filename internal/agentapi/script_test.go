@@ -330,12 +330,204 @@ func TestScriptAsksWhichLaptopWhenSeveralAnswer(t *testing.T) {
 		scriptServer(t, home, "aaaaaa", shell.origin(), true)
 		scriptServer(t, home, "bbbbbb", shell.origin(), true)
 		r := shell.run(t, home, nil, "socket")
-		if r.code != 4 || !strings.Contains(r.stderr, "aaaaaa.sock  (dev@aaaaaa)") || !strings.Contains(r.stderr, "bbbbbb.sock  (dev@bbbbbb)") {
+		a, b := filepath.Join(home, ".nearhost", "aaaaaa.sock"), filepath.Join(home, ".nearhost", "bbbbbb.sock")
+		if r.code != 4 || !strings.Contains(r.stderr, "Nearhost answers here from 2 machines, and no app or interface is open on either. Ask the user which to use:\n") ||
+			!strings.Contains(r.stderr, "\n1. this machine (") || !strings.HasSuffix(strings.SplitN(r.stderr, "\n", 3)[1], ": NEARHOST_SOCKET="+a) ||
+			!strings.Contains(r.stderr, ": NEARHOST_SOCKET="+b+"\n") {
 			t.Fatalf("%+v", r)
 		}
-		chosen := filepath.Join(home, ".nearhost", "bbbbbb.sock")
-		if r := shell.run(t, home, []string{"NEARHOST_SOCKET=" + chosen}, "socket"); r.code != 0 || !strings.Contains(r.stdout, `"laptop":"dev@bbbbbb"`) {
+		if r := shell.run(t, home, []string{"NEARHOST_SOCKET=" + b}, "socket"); r.code != 0 || !strings.Contains(r.stdout, `"laptop":"dev@bbbbbb"`) || r.stderr != "" {
 			t.Fatalf("with NEARHOST_SOCKET: %+v", r)
+		}
+	})
+}
+
+// core describes a Nearhost the skill's script finds: forwarded from the
+// laptop over SSH (origin a server name) or the machine's own (origin
+// local), with an interface attached or not.
+type core struct {
+	id, origin, machine string
+	attached, networked bool
+}
+
+// scriptCore serves c on home/.nearhost/<c.id>.sock.
+func scriptCore(t *testing.T, home string, c core) *Server {
+	t.Helper()
+	s, _ := scriptServerWith(t, home, c.id, c.origin, true, Options{
+		Source: fakeSource{c.origin: mini}, Machine: c.machine,
+		Attached:  func() bool { return c.attached },
+		Networked: func() bool { return c.networked },
+	})
+	return s
+}
+
+// stubSocket answers every request on home/.nearhost/<id>.sock with status
+// and body, as an older or a refusing Nearhost does.
+func stubSocket(t *testing.T, home, id string, status int, body string) string {
+	t.Helper()
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
+	}
+	os.MkdirAll(filepath.Join(home, ".nearhost"), 0o700)
+	path := filepath.Join(home, ".nearhost", id+".sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		w.Write([]byte(body))
+	})}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+	return path
+}
+
+// deadSocket leaves a socket nothing answers on, as an ended run does.
+func deadSocket(t *testing.T, home, id string) {
+	t.Helper()
+	os.MkdirAll(filepath.Join(home, ".nearhost"), 0o700)
+	l, err := net.Listen("unix", filepath.Join(home, ".nearhost", id+".sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.(*net.UnixListener).SetUnlinkOnClose(false)
+	l.Close()
+}
+
+func sockPath(home, id string) string { return filepath.Join(home, ".nearhost", id+".sock") }
+
+func TestScriptUsesTheAttachedCore(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		for _, tc := range []struct {
+			name           string
+			cores          []core
+			want, wantLine string
+		}{
+			{"own", []core{{"aaaaaa", "mini", "artemis", false, false}, {"bbbbbb", config.LocalServer, "leto", true, true}},
+				"bbbbbb", "Using Nearhost on leto: its app is open. NEARHOST_SOCKET="},
+			{"forwarded", []core{{"aaaaaa", config.LocalServer, "leto", false, true}, {"bbbbbb", "mini", "artemis", true, false}},
+				"bbbbbb", "Using Nearhost on artemis: its app is open. NEARHOST_SOCKET="},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := shortDir(t)
+				for _, c := range tc.cores {
+					scriptCore(t, home, c)
+				}
+				// A socket left by an ended run and one that wants a token
+				// this machine lacks are no choices.
+				deadSocket(t, home, "cccccc")
+				stubSocket(t, home, "dddddd", http.StatusUnauthorized, `{"error":"no token"}`)
+				r := shell.run(t, home, nil, "socket")
+				if r.code != 0 || !strings.HasPrefix(r.stdout, sockPath(home, tc.want)+"\n") || r.stderr != tc.wantLine+sockPath(home, tc.want)+"\n" {
+					t.Fatalf("%+v", r)
+				}
+			})
+		}
+	})
+}
+
+func TestScriptPrefersTheLaptopWhenBothAreAttached(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		// The own core's socket sorts first, so the choice is not the
+		// order the sockets are found in.
+		scriptCore(t, home, core{"aaaaaa", config.LocalServer, "leto", true, true})
+		scriptCore(t, home, core{"zzzzzz", "mini", "artemis", true, false})
+		r := shell.run(t, home, nil, "socket")
+		if r.code != 0 || !strings.HasPrefix(r.stdout, sockPath(home, "zzzzzz")+"\n") ||
+			r.stderr != "Using Nearhost on artemis, the laptop: apps are open on both. NEARHOST_SOCKET="+sockPath(home, "zzzzzz")+"\n" {
+			t.Fatalf("%+v", r)
+		}
+	})
+}
+
+func TestScriptAsksWhereWhenNoneIsAttached(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		for _, tc := range []struct {
+			name  string
+			cores []core
+			want  func(home string) string
+		}{
+			{"networked", []core{{"aaaaaa", config.LocalServer, "leto", false, true}, {"bbbbbb", "mini", "artemis", false, false}},
+				func(home string) string {
+					return "Nearhost answers here from 2 machines, and no app or interface is open on either. Ask the user which to use:\n" +
+						"1. artemis (the laptop, over SSH): NEARHOST_SOCKET=" + sockPath(home, "bbbbbb") + "\n" +
+						"2. leto (this machine, networked, for a paired device such as an iPad): NEARHOST_SOCKET=" + sockPath(home, "aaaaaa") + "\n"
+				}},
+			{"not networked", []core{{"aaaaaa", config.LocalServer, "leto.lan", false, false}, {"bbbbbb", "mini", "artemis.local", false, false}},
+				func(home string) string {
+					return "Nearhost answers here from 2 machines, and no app or interface is open on either. Ask the user which to use:\n" +
+						"1. artemis (the laptop, over SSH): NEARHOST_SOCKET=" + sockPath(home, "bbbbbb") + "\n" +
+						"2. leto (this machine): NEARHOST_SOCKET=" + sockPath(home, "aaaaaa") + "\n"
+				}},
+			{"three", []core{{"aaaaaa", config.LocalServer, "leto", false, true}, {"bbbbbb", "mini", "mini", false, false}, {"cccccc", "mini", "artemis", false, false}},
+				func(home string) string {
+					return "Nearhost answers here from 3 machines, and no app or interface is open on any. Ask the user which to use:\n" +
+						"1. artemis (the laptop, over SSH): NEARHOST_SOCKET=" + sockPath(home, "cccccc") + "\n" +
+						"2. mini (the laptop, over SSH): NEARHOST_SOCKET=" + sockPath(home, "bbbbbb") + "\n" +
+						"3. leto (this machine, networked, for a paired device such as an iPad): NEARHOST_SOCKET=" + sockPath(home, "aaaaaa") + "\n"
+				}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := shortDir(t)
+				for _, c := range tc.cores {
+					scriptCore(t, home, c)
+				}
+				deadSocket(t, home, "eeeeee")
+				stubSocket(t, home, "ffffff", http.StatusUnauthorized, `{"error":"no token"}`)
+				r := shell.run(t, home, nil, "socket")
+				if r.code != 4 || r.stdout != "" || r.stderr != tc.want(home) {
+					t.Fatalf("got %+v\nwant stderr %q", r, tc.want(home))
+				}
+			})
+		}
+	})
+}
+
+func TestScriptTreatsAnOlderCoreAsNotAttached(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		t.Run("beside an attached core", func(t *testing.T) {
+			home := shortDir(t)
+			// An older core's hello has no attached, machine or networked;
+			// "attached" inside its laptop's name must not count.
+			stubSocket(t, home, "aaaaaa", http.StatusOK, `{"api":1,"interface":true,"laptop":"dev@old,\"attached\":true}","origin":"mini"}`)
+			scriptCore(t, home, core{"bbbbbb", config.LocalServer, "leto", true, false})
+			r := shell.run(t, home, nil, "socket")
+			if r.code != 0 || !strings.HasPrefix(r.stdout, sockPath(home, "bbbbbb")+"\n") || r.stderr != "Using Nearhost on leto: its app is open. NEARHOST_SOCKET="+sockPath(home, "bbbbbb")+"\n" {
+				t.Fatalf("%+v", r)
+			}
+		})
+		t.Run("beside a core that is not attached", func(t *testing.T) {
+			home := shortDir(t)
+			stubSocket(t, home, "aaaaaa", http.StatusOK, `{"api":1,"interface":true,"laptop":"dev@old","origin":"mini"}`)
+			scriptCore(t, home, core{"bbbbbb", config.LocalServer, "leto", false, false})
+			r := shell.run(t, home, nil, "socket")
+			want := "Nearhost answers here from 2 machines, and no app or interface is open on either. Ask the user which to use:\n" +
+				"1. dev@old (the laptop, over SSH): NEARHOST_SOCKET=" + sockPath(home, "aaaaaa") + "\n" +
+				"2. leto (this machine): NEARHOST_SOCKET=" + sockPath(home, "bbbbbb") + "\n"
+			if r.code != 4 || r.stderr != want {
+				t.Fatalf("got %+v\nwant stderr %q", r, want)
+			}
+		})
+	})
+}
+
+// A socket path with a space, as a Windows home folder can have, ends its
+// choice line whole.
+func TestScriptChoiceLinesEndWithThePath(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := filepath.Join(shortDir(t), "a b")
+		os.Mkdir(home, 0o755)
+		scriptCore(t, home, core{"aaaaaa", "mini", "artemis", false, false})
+		scriptCore(t, home, core{"bbbbbb", config.LocalServer, "leto", false, false})
+		r := shell.run(t, home, nil, "socket")
+		if r.code != 4 || !strings.Contains(r.stderr, "1. artemis (the laptop, over SSH): NEARHOST_SOCKET="+sockPath(home, "aaaaaa")+"\n") {
+			t.Fatalf("%+v", r)
+		}
+		// passthrough-close always exits 0, even when it cannot choose.
+		if r := shell.run(t, home, nil, "passthrough-close", "abc123"); r.code != 0 {
+			t.Fatalf("passthrough-close: %+v", r)
 		}
 	})
 }
@@ -346,12 +538,14 @@ func TestScriptAsksWhichLaptopWhenSeveralAnswer(t *testing.T) {
 func TestScriptOnSaysItCannotChooseALaptop(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell scriptShell) {
 		home := shortDir(t)
-		scriptServer(t, home, "aaaaaa", "mini", true)
-		scriptServer(t, home, "bbbbbb", "mini", true)
+		scriptCore(t, home, core{"aaaaaa", "mini", "artemis.local", false, false})
+		scriptCore(t, home, core{"bbbbbb", config.LocalServer, "apollo", false, true})
 		env := append([]string{fakeSSH(t, shell, home)}, claudeEnv...)
 		r := shell.run(t, home, env, "passthrough", "3000", "--on", "apollo")
-		if r.code != 4 || !strings.Contains(r.stderr, "--on cannot choose between them") || !strings.Contains(r.stderr, "Ask the user which laptop") ||
-			!strings.Contains(r.stderr, "dev@aaaaaa") || !strings.Contains(r.stderr, "dev@bbbbbb") || strings.Contains(r.stderr, "NEARHOST_SOCKET") {
+		if r.code != 4 || !strings.Contains(r.stderr, "--on cannot choose between them") ||
+			!strings.Contains(r.stderr, "Ask the user to open Nearhost's app or page on the one to use, then ask again.\n") ||
+			!strings.Contains(r.stderr, "\n1. artemis (the laptop, over SSH)\n2. apollo (this machine, networked, for a paired device such as an iPad)\n") ||
+			strings.Contains(r.stderr, "NEARHOST_SOCKET") {
 			t.Fatalf("%+v", r)
 		}
 		marker := filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1")
@@ -359,6 +553,220 @@ func TestScriptOnSaysItCannotChooseALaptop(t *testing.T) {
 			t.Fatalf("marker written for a passthrough that was not asked for: %v", err)
 		}
 	})
+}
+
+// Run by --on, the script on the host applies the same rule first: with
+// an app open on one of the cores there, it uses that one.
+func TestScriptOnUsesTheAttachedCore(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		scriptCore(t, home, core{"aaaaaa", config.LocalServer, "apollo", false, true})
+		rv := &fakeReviewer{}
+		p := &fakePasser{live: map[string]Passthrough{}, taken: map[int]bool{}}
+		s, _ := scriptServerWith(t, home, "k3f9q2", "mini", false, Options{
+			ID: "lid", Source: fakeSource{"mini": mini}, Passer: p, Grants: &fakeGrants{tokens: map[[2]string]string{}},
+			Machine: "artemis", Attached: func() bool { return true },
+		})
+		s.SetReviewer(rv)
+		env := append([]string{fakeSSH(t, shell, home)}, claudeEnv...)
+		r := shell.run(t, home, env, "passthrough", "3000", "--on", "apollo")
+		// The fake ssh runs the host's side with sh, which on Windows spells
+		// the home folder its own way (/c/Users/...), so only its end is fixed.
+		if r.code != 0 || proposalID.FindStringSubmatch(r.stdout) == nil ||
+			!strings.HasPrefix(r.stderr, "Using Nearhost on artemis: its app is open. NEARHOST_SOCKET=") ||
+			!strings.HasSuffix(r.stderr, "/.nearhost/k3f9q2.sock\n") {
+			t.Fatalf("%+v", r)
+		}
+		if got := rv.prompts(); len(got) != 1 {
+			t.Fatalf("prompts %+v", got)
+		}
+	})
+}
+
+// use records the user's choice among several Nearhosts for the agent's
+// session: later runs in it use that one while it answers, and look again,
+// saying so, once it does not.
+func TestScriptUseRemembersTheChoiceForTheSession(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		scriptCore(t, home, core{"aaaaaa", "mini", "artemis", false, false})
+		b := scriptCore(t, home, core{"bbbbbb", config.LocalServer, "leto", false, false})
+		a, bs := sockPath(home, "aaaaaa"), sockPath(home, "bbbbbb")
+
+		if r := shell.run(t, home, nil, "use", bs); r.code != 1 || !strings.Contains(r.stderr, "NEARHOST_SOCKET") {
+			t.Fatalf("use without a session: %+v", r)
+		}
+		if r := shell.run(t, home, claudeEnv, "use", filepath.Join(home, ".nearhost", "nothing.sock")); r.code != 2 {
+			t.Fatalf("use of a socket nothing answers on: %+v", r)
+		}
+		if r := shell.run(t, home, claudeEnv, "socket"); r.code != 4 {
+			t.Fatalf("before use: %+v", r)
+		}
+		if r := shell.run(t, home, claudeEnv, "use", bs); r.code != 0 || !strings.Contains(r.stdout, "leto") {
+			t.Fatalf("use: %+v", r)
+		}
+		if r := shell.run(t, home, claudeEnv, "socket"); r.code != 0 || !strings.HasPrefix(r.stdout, bs+"\n") || r.stderr != "" {
+			t.Fatalf("after use: %+v", r)
+		}
+		// Another session has not chosen, and NEARHOST_SOCKET wins over the
+		// choice.
+		if r := shell.run(t, home, []string{"CLAUDE_CODE_SESSION_ID=s2"}, "socket"); r.code != 4 {
+			t.Fatalf("another session: %+v", r)
+		}
+		if r := shell.run(t, home, append([]string{"NEARHOST_SOCKET=" + a}, claudeEnv...), "socket"); r.code != 0 || !strings.HasPrefix(r.stdout, a+"\n") {
+			t.Fatalf("NEARHOST_SOCKET: %+v", r)
+		}
+
+		b.Close()
+		r := shell.run(t, home, claudeEnv, "socket")
+		if r.code != 0 || !strings.HasPrefix(r.stdout, a+"\n") || !strings.Contains(r.stderr, "The Nearhost chosen for this session no longer answers") {
+			t.Fatalf("chosen one gone: %+v", r)
+		}
+		if r := shell.run(t, home, claudeEnv, "socket"); r.code != 0 || r.stderr != "" {
+			t.Fatalf("forgotten: %+v", r)
+		}
+	})
+}
+
+// A follow-up by id goes to the Nearhost that knows the id, though another
+// is picked now: its app opened since, or none is open.
+func TestScriptFollowsAnIdToItsCore(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		for _, attached := range []bool{true, false} {
+			t.Run(fmt.Sprint("attached=", attached), func(t *testing.T) {
+				home := shortDir(t)
+				// The id lives on this machine's own core, which takes a
+				// Windows path as it is; the other is the laptop's, forwarded.
+				scriptCore(t, home, core{"aaaaaa", "mini", "artemis", attached, false})
+				b := scriptCore(t, home, core{"bbbbbb", config.LocalServer, "leto", false, false})
+				app := filepath.Join(home, "app")
+				os.Mkdir(app, 0o755)
+				r := shell.run(t, home, []string{"NEARHOST_SOCKET=" + sockPath(home, "bbbbbb")}, "propose", app)
+				m := proposalID.FindStringSubmatch(r.stdout)
+				if m == nil {
+					t.Fatalf("propose: %+v", r)
+				}
+				go func() {
+					time.Sleep(200 * time.Millisecond)
+					b.Accept(m[1], "myapp")
+				}()
+				r = shell.run(t, home, nil, "wait", m[1])
+				if r.code != 0 || !strings.Contains(r.stdout, `"state":"accepted"`) {
+					t.Fatalf("wait: %+v", r)
+				}
+				if r := shell.run(t, home, nil, "wait", "ffff"); r.code != 1 || !strings.Contains(r.stdout, "no such proposal") {
+					t.Fatalf("an id nothing knows: %+v", r)
+				}
+			})
+		}
+	})
+}
+
+func TestScriptFollowsAPassthroughToItsCore(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		s, p, _, _ := passScript(t, home, "mini", true)
+		scriptCore(t, home, core{"aaaaaa", config.LocalServer, "leto", true, false})
+		ks := sockPath(home, "k3f9q2")
+		r := shell.run(t, home, append([]string{"NEARHOST_SOCKET=" + ks}, claudeEnv...), "passthrough", "3000")
+		m := proposalID.FindStringSubmatch(r.stdout)
+		if m == nil {
+			t.Fatalf("passthrough: %+v", r)
+		}
+		if err := s.AnswerPassthrough(context.Background(), m[1], AnswerYes); err != nil {
+			t.Fatal(err)
+		}
+		r = shell.run(t, home, claudeEnv, "passthrough-wait", m[1])
+		if r.code != 0 || !strings.Contains(r.stdout, `"state":"open"`) {
+			t.Fatalf("passthrough-wait: %+v", r)
+		}
+		marker := filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1")
+		if data, err := os.ReadFile(marker); err != nil || string(data) != ks+"\n" {
+			t.Fatalf("marker %q: %v", data, err)
+		}
+		r = shell.run(t, home, claudeEnv, "passthrough-close", m[1])
+		if r.code != 0 || len(p.closed()) != 1 || p.closed()[0] != m[1] {
+			t.Fatalf("close: %+v, closed %v", r, p.closed())
+		}
+	})
+}
+
+// recordingSocket answers every request on home/.nearhost/<id>.sock with
+// status and an empty JSON object, and gives what was asked of it.
+func recordingSocket(t *testing.T, home, id string, status int) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var got []string
+	stub := func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.Method+" "+r.URL.RequestURI())
+		mu.Unlock()
+		w.WriteHeader(status)
+		if status != http.StatusNoContent {
+			w.Write([]byte("{}"))
+		}
+	}
+	os.MkdirAll(filepath.Join(home, ".nearhost"), 0o700)
+	l, err := net.Listen("unix", sockPath(home, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(stub)}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
+}
+
+// A session's end closes its passthroughs on every Nearhost that answers,
+// not just those its marker names.
+func TestScriptClosesASessionOnEveryCore(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		a := recordingSocket(t, home, "aaaaaa", http.StatusNoContent)
+		b := recordingSocket(t, home, "bbbbbb", http.StatusNoContent)
+		deadSocket(t, home, "cccccc")
+		dir := filepath.Join(home, ".local", "state", "nearhost", "sessions")
+		os.MkdirAll(dir, 0o700)
+		os.WriteFile(filepath.Join(dir, "s1"), []byte(sockPath(home, "aaaaaa")+"\n"), 0o600)
+		r := shell.run(t, home, nil, "passthrough-close", "--session", "s1")
+		want := []string{"DELETE /v1/passthroughs?session=s1"}
+		if r.code != 0 || !slices.Equal(a(), want) || !slices.Equal(b(), want) {
+			t.Fatalf("%+v: a %v b %v", r, a(), b())
+		}
+		if _, err := os.Stat(filepath.Join(dir, "s1")); !os.IsNotExist(err) {
+			t.Fatalf("marker left: %v", err)
+		}
+	})
+}
+
+// Run by --on, the close of a session goes to every Nearhost on the host,
+// and fails, to be tried again, unless each that answers accepts it.
+func TestScriptOnClosesASessionOnEveryCore(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("--on runs nearhost.sh on a POSIX host")
+	}
+	home := shortDir(t)
+	env := []string{"SSH_CONNECTION=10.0.0.2 50000 10.0.0.9 22"}
+	args := []string{"--remote", "claude-code", "s1", "passthrough-close", "--session", "s1"}
+	if r := shScript.run(t, home, env, args...); r.code != 0 {
+		t.Fatalf("none answers: %+v", r)
+	}
+	a := recordingSocket(t, home, "aaaaaa", http.StatusNoContent)
+	b := recordingSocket(t, home, "bbbbbb", http.StatusNoContent)
+	deadSocket(t, home, "cccccc")
+	r := shScript.run(t, home, env, args...)
+	want := []string{"DELETE /v1/passthroughs?session=s1"}
+	if r.code != 0 || !slices.Equal(a(), want) || !slices.Equal(b(), want) {
+		t.Fatalf("%+v: a %v b %v", r, a(), b())
+	}
+	recordingSocket(t, home, "dddddd", http.StatusInternalServerError)
+	if r := shScript.run(t, home, env, args...); r.code != 1 {
+		t.Fatalf("one refuses: %+v", r)
+	}
 }
 
 func TestScriptSkipsSocketsNothingAnswersOn(t *testing.T) {
