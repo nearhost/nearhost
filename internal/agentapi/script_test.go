@@ -635,8 +635,10 @@ func TestScriptFollowsAnIdToItsCore(t *testing.T) {
 		for _, attached := range []bool{true, false} {
 			t.Run(fmt.Sprint("attached=", attached), func(t *testing.T) {
 				home := shortDir(t)
-				scriptCore(t, home, core{"aaaaaa", config.LocalServer, "leto", attached, false})
-				b := scriptCore(t, home, core{"bbbbbb", "mini", "artemis", false, false})
+				// The id lives on this machine's own core, which takes a
+				// Windows path as it is; the other is the laptop's, forwarded.
+				scriptCore(t, home, core{"aaaaaa", "mini", "artemis", attached, false})
+				b := scriptCore(t, home, core{"bbbbbb", config.LocalServer, "leto", false, false})
 				app := filepath.Join(home, "app")
 				os.Mkdir(app, 0o755)
 				r := shell.run(t, home, []string{"NEARHOST_SOCKET=" + sockPath(home, "bbbbbb")}, "propose", app)
