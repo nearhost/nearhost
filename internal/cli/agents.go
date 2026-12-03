@@ -16,6 +16,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/agentapi"
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/doctor"
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
@@ -177,6 +178,8 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 	opts := agentapi.Options{Laptop: laptop, Machine: host, Source: src, PageURL: pageURL}
 	if as, ok := src.(*agentSource); ok {
 		opts.NetworkPageURL = as.networkPageURL
+		opts.Attached = as.attached
+		opts.Networked = func() bool { e := as.eng.Load(); return e != nil && e.Networked() }
 	}
 	var store *grants.Store
 	var docs *shower
@@ -198,7 +201,6 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 				store = st
 				opts.ID = id
 				opts.Passer = passer{eng: &as.eng}
-				opts.Networked = func() bool { e := as.eng.Load(); return e != nil && e.Networked() }
 				opts.Grants = passGrants{store}
 				docs = newShower(&as.eng)
 				if b.open != nil {
@@ -682,6 +684,11 @@ type agentSource struct {
 	httpsPort int
 	env       agentEnv
 	eng       atomic.Pointer[engine.Engine]
+	// hub is the control API's event hub, set once the core has made it.
+	// A client follows the core through its stream, the interface's own
+	// included: the interface is always a client of a core, never part of
+	// its process.
+	hub atomic.Pointer[control.Hub]
 	// reviewed is set while a reviewer takes what agents ask for, and
 	// cleared once none does, so a reload can point the user at a change
 	// that waits.
@@ -934,3 +941,18 @@ type notSaved struct{ error }
 
 // Unwrap is the error and tui.ErrAllowNotSaved.
 func (e notSaved) Unwrap() []error { return []error{e.error, tui.ErrAllowNotSaved} }
+
+// attached reports whether any client follows the core's event stream: an
+// interface in a terminal, the page or the app.
+func (s *agentSource) attached() bool {
+	h := s.hub.Load()
+	return h != nil && h.Clients() > 0
+}
+
+// follow tells the agent API which hub's clients are the interfaces
+// attached to the core. Nothing is attached before it is called.
+func (a *agents) follow(h *control.Hub) {
+	if a != nil && a.src != nil {
+		a.src.hub.Store(h)
+	}
+}

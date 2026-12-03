@@ -207,7 +207,11 @@ type Options struct {
 	// Machine is this machine's host name, for messages that name the
 	// machine the core runs on; "" reads as "this machine".
 	Machine string
-	Source  Source
+	// Attached reports whether a client follows the core, so an interface
+	// is open on it, for GET /v1 to say; nil, or false, reads as none. It is
+	// asked on each request.
+	Attached func() bool
+	Source   Source
 	// Doctor answers GET /v1/doctor; nil means no doctor.
 	Doctor Doctor
 	// Reload answers POST /v1/projects/reload; nil means no reload.
