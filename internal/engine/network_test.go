@@ -886,3 +886,91 @@ func TestNetworkForFollowsOpenLocally(t *testing.T) {
 		})
 	}
 }
+
+// startNetworkedRefused starts "app", a local project with a .test alias,
+// on a networked core whose hosts file refuses with refusal. The network
+// name needs no hosts entry, so the project runs, with the refusal as a
+// warning.
+func startNetworkedRefused(t *testing.T, refusal error) (*harness, ProjectStatus) {
+	t.Helper()
+	cfg := &config.Config{Projects: []config.Project{localProject("app", upstream(t, "app"))}, Network: networkSection("ca")}
+	h := newHarness(t, cfg)
+	h.setHostsErr(refusal)
+	if err := h.eng.StartProject(bg, "app"); err != nil {
+		t.Fatalf("StartProject: %v", err)
+	}
+	st := h.eng.Status("app")
+	if st.State != StateRunning || st.WebLocalPort == 0 || len(siteHosts(h, "app")) == 0 {
+		t.Fatalf("status = %+v, sites %v; want running with a site", st, h.eng.Sites())
+	}
+	if !strings.Contains(st.Message, `project "app"'s hosts are not resolvable`) {
+		t.Errorf("message %q, want the hosts refusal", st.Message)
+	}
+	if st.Problem == nil || st.Problem.Level != report.Warning {
+		t.Fatalf("problem %+v, want a warning", st.Problem)
+	}
+	return h, st
+}
+
+// On a networked core a project whose hosts file refuses still starts: its
+// network name needs no hosts entry. The refusal is its warning.
+func TestNetworkedProjectStartsWhenHostsRefuse(t *testing.T) {
+	_, st := startNetworkedRefused(t, errors.New("sudo: a password is required"))
+	if st.Problem.Code != report.HostsNeedsUpdate {
+		t.Errorf("code %s, want %s", st.Problem.Code, report.HostsNeedsUpdate)
+	}
+}
+
+// A read-only hosts file is a warning too, keeping its code and its fix.
+func TestNetworkedProjectStartsWhenHostsAreReadOnly(t *testing.T) {
+	refusal := report.Errorf(report.HostsReadOnly, "the hosts file is read-only").Step("Make it writable:", "sudo chmod u+w /etc/hosts")
+	_, st := startNetworkedRefused(t, refusal)
+	if st.Problem.Code != report.HostsReadOnly {
+		t.Errorf("code %s, want %s", st.Problem.Code, report.HostsReadOnly)
+	}
+	want := HostsProblem("app", refusal).Fix
+	if !slices.Equal(st.Problem.Fix, want) {
+		t.Errorf("fix %+v, want HostsProblem's %+v", st.Problem.Fix, want)
+	}
+}
+
+// Once the hosts file is right, a recheck clears the warning and leaves
+// the site as it was.
+func TestRecheckHostsClearsTheWarning(t *testing.T) {
+	h, before := startNetworkedRefused(t, errors.New("sudo: a password is required"))
+	h.setHostsErr(nil)
+	if err := h.eng.RecheckHosts(bg, "app"); err != nil {
+		t.Fatalf("RecheckHosts: %v", err)
+	}
+	st := h.eng.Status("app")
+	if st.State != StateRunning || st.Message != "" || st.Problem != nil {
+		t.Fatalf("status = %+v, want running with no warning", st)
+	}
+	if st.WebLocalPort != before.WebLocalPort {
+		t.Errorf("local port %d, was %d: the site changed", st.WebLocalPort, before.WebLocalPort)
+	}
+}
+
+// While the hosts file still refuses, the recheck returns the refusal and
+// the warning stays.
+func TestRecheckHostsKeepsTheWarningWhileRefused(t *testing.T) {
+	h, before := startNetworkedRefused(t, errors.New("sudo: a password is required"))
+	if err := h.eng.RecheckHosts(bg, "app"); err == nil || !strings.Contains(err.Error(), "a password is required") {
+		t.Fatalf("RecheckHosts = %v, want the refusal", err)
+	}
+	st := h.eng.Status("app")
+	if st.State != StateRunning || st.Message != before.Message || st.Problem == nil || st.Problem.Level != report.Warning {
+		t.Fatalf("status = %+v, want the warning kept", st)
+	}
+}
+
+// A recheck is for a running project only.
+func TestRecheckHostsRefusesAProjectNotRunning(t *testing.T) {
+	h := newHarness(t, &config.Config{Projects: []config.Project{localProject("app", upstream(t, "app"))}, Network: networkSection("ca")})
+	if err := h.eng.RecheckHosts(bg, "app"); err == nil {
+		t.Error("RecheckHosts of a stopped project returned nil")
+	}
+	if err := h.eng.RecheckHosts(bg, "nope"); err == nil {
+		t.Error("RecheckHosts of an unknown project returned nil")
+	}
+}

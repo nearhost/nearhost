@@ -230,7 +230,7 @@ func (e *Engine) startProject(ctx context.Context, name string, resume bool) err
 	e.setStateLocked(run, StateStarting, nil)
 	e.mu.Unlock()
 
-	st, err := e.bringUp(ctx, cfg, p, run)
+	st, warning, err := e.bringUp(ctx, cfg, p, run)
 	if st == StateStarting && e.beforeWaiting != nil {
 		e.beforeWaiting(ctx, name)
 	}
@@ -258,7 +258,13 @@ func (e *Engine) startProject(ctx context.Context, name string, resume bool) err
 	// Announce through the review: the forwards may have been queued on a
 	// session that dropped, or lost again since.
 	e.changeLocked(run, st, err)
+	if st == StateRunning && warning != nil {
+		run.message, run.problem = warning.Title, warning
+	}
 	e.reviewServerLocked(run.server)
+	if st == StateRunning && warning != nil {
+		e.reportProject(run, warning)
+	}
 	if err == nil {
 		if shown, why, problem := e.effectiveLocked(run); shown == StateError {
 			err = reasonErr(why, problem)
@@ -300,22 +306,24 @@ func (e *Engine) busyLocked(run *projectRun) bool {
 // ends in. cfg is the configuration p comes from. The caller holds run.op.
 // StateStarting means the server did not connect in time, or gave up, while
 // ctx went on: nothing is left of the start, which waits on for the server.
-func (e *Engine) bringUp(ctx context.Context, cfg *config.Config, p *config.Project, run *projectRun) (State, error) {
+// A StateRunning start may return a warning to show with the project: a
+// hosts file that refused on a networked core.
+func (e *Engine) bringUp(ctx context.Context, cfg *config.Config, p *config.Project, run *projectRun) (State, *report.Message, error) {
 	web := p.Web()
 	if len(web) == 0 {
-		return StateError, fmt.Errorf("project %q has no web route", p.Name)
+		return StateError, nil, fmt.Errorf("project %q has no web route", p.Name)
 	}
 	srv, ok := cfg.Server(p.Server)
 	if !ok {
-		return StateError, fmt.Errorf("project %q uses unknown server %q", p.Name, p.Server)
+		return StateError, nil, fmt.Errorf("project %q uses unknown server %q", p.Name, p.Server)
 	}
 	if err := config.ValidProjectAlias(p.Alias); err != nil {
-		return StateError, fmt.Errorf("project %q: %w", p.Name, err)
+		return StateError, nil, fmt.Errorf("project %q: %w", p.Name, err)
 	}
 	// Leftovers of a start that ended in error go first, so their forwards
 	// are cancelled rather than added to.
 	if err := e.tearDown(ctx, run); err != nil {
-		return StateError, fmt.Errorf("remove previous start: %w", err)
+		return StateError, nil, fmt.Errorf("remove previous start: %w", err)
 	}
 
 	var sess transport.Transport
@@ -325,40 +333,48 @@ func (e *Engine) bringUp(ctx context.Context, cfg *config.Config, p *config.Proj
 		// with the hosts the project's .nearhostrc leaves, and publishSite
 		// checks once more, as another project may take a host meanwhile.
 		if err := e.hostClash(run, web); err != nil {
-			return StateError, err
+			return StateError, nil, err
 		}
 		var err error
 		if sess, err = e.ensureSession(srv); err != nil {
-			return StateError, err
+			return StateError, nil, err
 		}
 		if err := e.waitConnected(ctx, sess); err != nil {
 			if ctx.Err() == nil {
-				return StateStarting, err
+				return StateStarting, nil, err
 			}
-			return StateError, err
+			return StateError, nil, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return StateError, err
+		return StateError, nil, err
 	}
 	// Everything from here on uses the project as its .nearhostrc leaves it.
 	p = e.reviewStart(ctx, run, p, sess)
 	if err := ctx.Err(); err != nil {
-		return StateError, err
+		return StateError, nil, err
 	}
 	if web = p.Web(); len(web) == 0 {
-		return StateError, fmt.Errorf("project %q has no web route", p.Name)
+		return StateError, nil, fmt.Errorf("project %q has no web route", p.Name)
 	}
 	// The review may have moved the main name, so it is checked again, as
 	// are the clashes and the hosts file below, with the name now served.
 	if err := config.ValidProjectAlias(p.Alias); err != nil {
-		return StateError, fmt.Errorf("project %q: %w", p.Name, err)
+		return StateError, nil, fmt.Errorf("project %q: %w", p.Name, err)
 	}
 	if err := e.hostClash(run, web); err != nil {
-		return StateError, err
+		return StateError, nil, err
 	}
+	// On a networked core the project's network name needs no hosts
+	// entry (ensureHosts leaves it out), so a refusal of the hosts file
+	// leaves only its other names unresolved: it starts, and the refusal
+	// is its warning. A start interrupted meanwhile stops all the same.
+	var warning *report.Message
 	if err := e.ensureHosts(ctx, web); err != nil {
-		return StateStopped, hostsProblem(p.Name, err)
+		if ctx.Err() != nil || !e.networkOn() {
+			return StateStopped, nil, hostsProblem(p.Name, err)
+		}
+		warning = hostsWarning(p.Name, err)
 	}
 	// Validate refuses docker_clients on a remote project; checking the
 	// server here too means a config that skipped it still never serves a
@@ -368,7 +384,7 @@ func (e *Engine) bringUp(ctx context.Context, cfg *config.Config, p *config.Proj
 		// Asked before the site is published, so it is never served to
 		// fewer networks than Docker has, nor to more than it needs.
 		if err := e.dockerStart(ctx, run); err != nil {
-			return StateError, err
+			return StateError, nil, err
 		}
 	}
 
@@ -383,7 +399,7 @@ func (e *Engine) bringUp(ctx context.Context, cfg *config.Config, p *config.Proj
 			local, err := e.forwardWeb(ctx, sess, run, w.Port, loopback)
 			if err != nil {
 				// The web routes forwarded so far go with the rest.
-				return StateError, errors.Join(fmt.Errorf("web port %d: %w", w.Port, err), e.rollBack(ctx, run))
+				return StateError, nil, errors.Join(fmt.Errorf("web port %d: %w", w.Port, err), e.rollBack(ctx, run))
 			}
 			webLocals[i] = local
 		}
@@ -398,12 +414,12 @@ func (e *Engine) bringUp(ctx context.Context, cfg *config.Config, p *config.Proj
 		}
 	}
 	if err != nil {
-		return StateError, errors.Join(err, e.rollBack(ctx, run))
+		return StateError, nil, errors.Join(err, e.rollBack(ctx, run))
 	}
 	if len(problems) > 0 {
-		return StateError, errors.New(strings.Join(problems, "; "))
+		return StateError, nil, errors.New(strings.Join(problems, "; "))
 	}
-	return StateRunning, nil
+	return StateRunning, warning, nil
 }
 
 // waitConnected waits for the server's session, for at most connectWait. It
@@ -728,6 +744,62 @@ func HostsProblem(name string, err error) *report.Message {
 		m.Then(RetryText)
 	}
 	return m.Wrap(err)
+}
+
+// hostsWarning is HostsProblem as a warning: the refusal of the hosts file
+// that a project on a networked core starts despite, its network name
+// needing no hosts entry.
+func hostsWarning(name string, err error) *report.Message {
+	m := HostsProblem(name, err)
+	return retitle(m, m.Title, report.Warning)
+}
+
+// IsHostsWarning reports whether m, the problem of a running project, is a
+// refusal of the hosts file it started despite (see hostsWarning), which
+// RecheckHosts clears once the hosts file is right.
+func IsHostsWarning(m *report.Message) bool {
+	return m != nil && m.Level == report.Warning && strings.HasPrefix(string(m.Code), "hosts.")
+}
+
+// RecheckHosts asks again for the hosts of name, a running project, to
+// resolve: those of the web routes its start served. When they now do, the
+// warning a refusal left on it (see IsHostsWarning) is cleared; otherwise
+// the refusal is returned and the warning stays. The project is not
+// restarted, and its site is left as it is. It does not hold the project's
+// op, so a stop is never kept waiting by a hosts update that waits for a
+// password: the warning is only cleared if the project still runs with it.
+func (e *Engine) RecheckHosts(ctx context.Context, name string) error {
+	e.mu.Lock()
+	run, ok := e.runs[name]
+	if !ok {
+		e.mu.Unlock()
+		return unknownProject(name)
+	}
+	if run.gone || run.state != StateRunning || run.tearing || run.stopping {
+		e.mu.Unlock()
+		return fmt.Errorf("project %q is not running", name)
+	}
+	web := slices.Clone(run.web)
+	warning := run.problem
+	e.mu.Unlock()
+	if err := e.ensureHosts(ctx, web); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.runs[name] == run && run.state == StateRunning && !run.tearing && run.problem == warning && IsHostsWarning(warning) {
+		e.changeLocked(run, StateRunning, nil)
+		e.reviewServerLocked(run.server)
+	}
+	return nil
+}
+
+// networkOn reports whether the core is networked, as its configuration
+// says now.
+func (e *Engine) networkOn() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cfg.NetworkOn()
 }
 
 // HostsUpdateCommand updates the hosts file from a terminal and has the
