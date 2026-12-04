@@ -1,5 +1,83 @@
 # Changelog
 
+## [0.17.0](https://github.com/nearhost/nearhost/compare/v0.16.0...v0.17.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* remove the server-rendered page ([#704](https://github.com/nearhost/nearhost/issues/704))
+* the web app is Nearhost's page ([#703](https://github.com/nearhost/nearhost/issues/703))
+
+### Features
+
+* **agentapi:** give agents the page's network address on a networked core ([#686](https://github.com/nearhost/nearhost/issues/686)) ([44c4ea3](https://github.com/nearhost/nearhost/commit/44c4ea3463bc4d3c3bf4c469c81284eb8f7e6d16))
+* **agents:** say in the agent API's hello whether a UI is attached, whether the core is networked, and its machine ([#732](https://github.com/nearhost/nearhost/issues/732)) ([fb4513f](https://github.com/nearhost/nearhost/commit/fb4513f64abd88384c9398008da3b5e9311b30e2))
+* **api:** add the OpenAPI schema of the control API ([#656](https://github.com/nearhost/nearhost/issues/656)) ([5fe503e](https://github.com/nearhost/nearhost/commit/5fe503e119f8b34b30e399f838a0d343df21d839))
+* **api:** choose which control routes reach the network ([#664](https://github.com/nearhost/nearhost/issues/664)) ([6b4bd69](https://github.com/nearhost/nearhost/commit/6b4bd696eb772dbcf8914cf17fa58badc2bbc4ad))
+* **api:** each project's server and addresses in the state ([#678](https://github.com/nearhost/nearhost/issues/678)) ([1d58ca7](https://github.com/nearhost/nearhost/commit/1d58ca7807c86ff51bcdf96909891ddf58d5d148))
+* **api:** serve the schema at GET /v1/openapi.yaml ([#660](https://github.com/nearhost/nearhost/issues/660)) ([edae69a](https://github.com/nearhost/nearhost/commit/edae69a91627d552cd7adc537e469e7c03c54945))
+* **api:** tell the app its session and form token ([#667](https://github.com/nearhost/nearhost/issues/667)) ([7fd1d89](https://github.com/nearhost/nearhost/commit/7fd1d89919b0b4eccd0ff13a471a7db5da773dd5))
+* **api:** the session says whether the core opens links ([#717](https://github.com/nearhost/nearhost/issues/717)) ([f819985](https://github.com/nearhost/nearhost/commit/f819985f460a9ff3ff8f4e8dfe9d1c4cf92aa908))
+* **api:** the setup routes in the schema ([#694](https://github.com/nearhost/nearhost/issues/694)) ([f03362a](https://github.com/nearhost/nearhost/commit/f03362aa0a3bcc94169b0e6022d71f0c85b7f4b5))
+* **control:** serve the network's routes from one handler ([#665](https://github.com/nearhost/nearhost/issues/665)) ([b3d130c](https://github.com/nearhost/nearhost/commit/b3d130c56256a9de7016a8cb2ccd0286471857c6))
+* **core:** serve the API on the page host ([#668](https://github.com/nearhost/nearhost/issues/668)) ([f2312bb](https://github.com/nearhost/nearhost/commit/f2312bb4b65fe378dcc0d2ec5ede675355188ccd))
+* **documents:** style documents with the app's stylesheet ([#679](https://github.com/nearhost/nearhost/issues/679)) ([c4b1e6d](https://github.com/nearhost/nearhost/commit/c4b1e6dfa735353bcca7b0576d46fc61da3b2029))
+* **engine:** start a networked project when the hosts file refuses, with a warning until it is updated ([#741](https://github.com/nearhost/nearhost/issues/741)) ([283ed62](https://github.com/nearhost/nearhost/commit/283ed62f50cf38fcac3d92eec52e68a28cd8c389))
+* **network:** a networked core opens nothing in a browser unless open_locally is set ([#716](https://github.com/nearhost/nearhost/issues/716)) ([c928aa3](https://github.com/nearhost/nearhost/commit/c928aa39c40bb9afc247a5ab00ff56e9dc2b8d70))
+* **network:** agents on a networked core's own machine can open a passthrough ([#722](https://github.com/nearhost/nearhost/issues/722)) ([6e098c3](https://github.com/nearhost/nearhost/commit/6e098c3c9f551017a562d0ba50e02e427ea367a4))
+* **network:** answer a local request for a forwarded port with the passthrough that serves it ([#729](https://github.com/nearhost/nearhost/issues/729)) ([c5b67d6](https://github.com/nearhost/nearhost/commit/c5b67d6d093055a4efbd1b4f685a71c9c95da5f7))
+* **network:** give every web route of a project a network name ([#683](https://github.com/nearhost/nearhost/issues/683)) ([06083a5](https://github.com/nearhost/nearhost/commit/06083a5f8e8e0729109315d1a98d25e8a25345be))
+* **network:** serve each passthrough at an HTTPS name on a networked core ([#721](https://github.com/nearhost/nearhost/issues/721)) ([f616008](https://github.com/nearhost/nearhost/commit/f616008a854c60783fedb244756b804b3ca79d61))
+* **page:** serve the newest web app and retire the page's worker ([#680](https://github.com/nearhost/nearhost/issues/680)) ([b90db06](https://github.com/nearhost/nearhost/commit/b90db06a9b001df6472062d57500fbdc784ccbff))
+* **page:** serve the web app when web_app is on ([#675](https://github.com/nearhost/nearhost/issues/675)) ([31802fb](https://github.com/nearhost/nearhost/commit/31802fb70fe9634efb99c8d96d87a7b6c3361970))
+* **page:** served pages in the new colours with the prompt mark ([#691](https://github.com/nearhost/nearhost/issues/691)) ([d41b02b](https://github.com/nearhost/nearhost/commit/d41b02b2181fd52527acef05604adc29210be470))
+* **proxy:** app icons draw the prompt mark ([#692](https://github.com/nearhost/nearhost/issues/692)) ([a4cf547](https://github.com/nearhost/nearhost/commit/a4cf5474b63a07567834c51cf1689513de9d1957))
+* **proxy:** gate the API on the page host ([#666](https://github.com/nearhost/nearhost/issues/666)) ([5e87269](https://github.com/nearhost/nearhost/commit/5e872697b807d4806cd79b6ab3d7f9f4c4b7d48a))
+* **proxy:** give each device its own API token ([#670](https://github.com/nearhost/nearhost/issues/670)) ([07ac7a0](https://github.com/nearhost/nearhost/commit/07ac7a002f6396affe1160bb6723bb2b6fd15d75))
+* **proxy:** rate-limit the network API per device ([#701](https://github.com/nearhost/nearhost/issues/701)) ([1219326](https://github.com/nearhost/nearhost/commit/1219326409b75b2aa3558aeb480ed3d5bb566790))
+* serve the web app's beta.5: one button adds a server, and "Waiting for you" is its own page ([#707](https://github.com/nearhost/nearhost/issues/707)) ([ca637e9](https://github.com/nearhost/nearhost/commit/ca637e910b639bbd09f46bc7b38d8e33db028141))
+* serve the web app's beta.6: what a networked core would have opened shows in the app ([#720](https://github.com/nearhost/nearhost/issues/720)) ([eafc5ea](https://github.com/nearhost/nearhost/commit/eafc5ea467279dc3ee3478b11981d9d15a33e5ad))
+* serve the web app's beta.7: open passthroughs from the app on a paired device ([#727](https://github.com/nearhost/nearhost/issues/727)) ([b43b02f](https://github.com/nearhost/nearhost/commit/b43b02f9672359c9e09854541360ed59defcae20))
+* serve the web app's beta.8: connect any server from the overview, and tidier focus in the Opened list ([#740](https://github.com/nearhost/nearhost/issues/740)) ([e01fb2a](https://github.com/nearhost/nearhost/commit/e01fb2a6b901e40c029362d39066390b5ef6715d))
+* serve the web app's first release, 0.1.0: machines headed by the Nearhost mark, with server problems on the row ([#747](https://github.com/nearhost/nearhost/issues/747)) ([b70b61e](https://github.com/nearhost/nearhost/commit/b70b61e4492492f04173bbe08cbbf3b71f524332))
+* **servers:** say when a server runs Windows, which Nearhost does not support ([#742](https://github.com/nearhost/nearhost/issues/742)) ([e2dd411](https://github.com/nearhost/nearhost/commit/e2dd411b39eb246c50f3599f06edd7cbb965faf1))
+* **servers:** tell a Windows server by the SSH software it announces, before any shell starts ([#744](https://github.com/nearhost/nearhost/issues/744)) ([406c040](https://github.com/nearhost/nearhost/commit/406c040b61182a3e50c9627070a4ccb24fdda586))
+* **setup:** a password installs leto's key on a server ([#698](https://github.com/nearhost/nearhost/issues/698)) ([2bf9dd1](https://github.com/nearhost/nearhost/commit/2bf9dd16db2c2ad028d8b68fe02908767f63d4de))
+* **setup:** add, edit and remove servers through the API ([#695](https://github.com/nearhost/nearhost/issues/695)) ([3d15e98](https://github.com/nearhost/nearhost/commit/3d15e989a7a1a437f8bc234f80fb93f7b7c40c61))
+* **setup:** browse folders and detect projects through the API ([#699](https://github.com/nearhost/nearhost/issues/699)) ([2e2731d](https://github.com/nearhost/nearhost/commit/2e2731de4a0c45011f331e4d26be916fcbb0c2ee))
+* **setup:** save, edit and remove projects through the API ([#700](https://github.com/nearhost/nearhost/issues/700)) ([53a2d50](https://github.com/nearhost/nearhost/commit/53a2d50341ff1a167a72051f5b43009e996db9f1))
+* **setup:** show and trust a server's host key ([#697](https://github.com/nearhost/nearhost/issues/697)) ([7964a47](https://github.com/nearhost/nearhost/commit/7964a476ead57e0ef8e73182884cc55c38e40f05))
+* **skill:** give the passthrough's network address for a paired device ([#723](https://github.com/nearhost/nearhost/issues/723)) ([ec702e9](https://github.com/nearhost/nearhost/commit/ec702e9ada6148bf169faa2fe12300a93d1b796a))
+* **skill:** use the Nearhost whose app is open, and ask where when none is ([#733](https://github.com/nearhost/nearhost/issues/733)) ([bd59e49](https://github.com/nearhost/nearhost/commit/bd59e49b6346ecb70dfae603e52c78189e4227bf))
+* the web app is Nearhost's page ([#703](https://github.com/nearhost/nearhost/issues/703)) ([b0c1259](https://github.com/nearhost/nearhost/commit/b0c1259652b772e7c3bec928fcef23efa561370c))
+* **tui:** magenta palette and the prompt mark in the header ([#688](https://github.com/nearhost/nearhost/issues/688)) ([4a3cac0](https://github.com/nearhost/nearhost/commit/4a3cac0e6f3cf40644ad28a12f7f4e909b94a6ca))
+* **tui:** the empty screen draws the prompt mark ([#689](https://github.com/nearhost/nearhost/issues/689)) ([7035827](https://github.com/nearhost/nearhost/commit/703582725136357904faa27cc21ef4eaa7c4c757))
+
+
+### Bug Fixes
+
+* **ci:** keep the skill scan's findings in their fields, and skip release bumps ([#708](https://github.com/nearhost/nearhost/issues/708)) ([b154203](https://github.com/nearhost/nearhost/commit/b1542034b3462f6eb0dd5e2f393a0fcffcfcb020))
+* clearer local-passthrough and open-in-app messages, and a plainer passthrough section in the skill ([#730](https://github.com/nearhost/nearhost/issues/730)) ([3b34096](https://github.com/nearhost/nearhost/commit/3b340962e3562495020836597c2ca728356ab6f5))
+* **control:** name the stream's heartbeat and answer 404 for unknown projects ([#676](https://github.com/nearhost/nearhost/issues/676)) ([69087bd](https://github.com/nearhost/nearhost/commit/69087bdea2185f04c367b3622a84e57558cad7db))
+* **documents:** no home link inside the app's reader ([#681](https://github.com/nearhost/nearhost/issues/681)) ([7505890](https://github.com/nearhost/nearhost/commit/75058902ff53672c1849ef44106c380942420f48))
+* favicons match the website's, and the old-brand guards cover more ([#693](https://github.com/nearhost/nearhost/issues/693)) ([4cda586](https://github.com/nearhost/nearhost/commit/4cda58617939d59d779b5203a0dec40b79838023))
+* let old configs save, recheck the page secret at /api, keep the app set at start and stop ([#706](https://github.com/nearhost/nearhost/issues/706)) ([c0b95cd](https://github.com/nearhost/nearhost/commit/c0b95cde4ad54c2bec90f7acb078c3f432e6f8fd))
+* **network:** close local passthroughs off the network, share a port's name, and say what a local passthrough grants ([#724](https://github.com/nearhost/nearhost/issues/724)) ([ea85049](https://github.com/nearhost/nearhost/commit/ea850499ba20e4878c3720d2bf5d5e1f5fc3f8ad))
+* **network:** keep passthrough access lines out of project logs, and report a failed reapply as an error ([#728](https://github.com/nearhost/nearhost/issues/728)) ([7b02d2c](https://github.com/nearhost/nearhost/commit/7b02d2c3aa6803bf06c4145948f00054ac1caa5a))
+* **proxy:** end an API stream when its device is revoked ([#669](https://github.com/nearhost/nearhost/issues/669)) ([eafeda9](https://github.com/nearhost/nearhost/commit/eafeda97b5e89702cd87690b678581c1af206a20))
+* **proxy:** name a pairing device from its user agent ([#685](https://github.com/nearhost/nearhost/issues/685)) ([22c6bb4](https://github.com/nearhost/nearhost/commit/22c6bb4891cf1e62980fb91349cdcfcfadd2c513))
+* say why nearhost up stops with no projects, and offer nearhost -d ([#711](https://github.com/nearhost/nearhost/issues/711)) ([cd69ccb](https://github.com/nearhost/nearhost/commit/cd69ccbf7b6844e37f1a12c517a2e679b4d303ea))
+* **setup:** final review fixes for the setup routes ([#702](https://github.com/nearhost/nearhost/issues/702)) ([fc6b072](https://github.com/nearhost/nearhost/commit/fc6b072c5948e8d039a6cb2f5bf87c01be583bfb))
+* **skill:** say up front that the user approves every change ([#671](https://github.com/nearhost/nearhost/issues/671)) ([051707c](https://github.com/nearhost/nearhost/commit/051707c862864c522dba927bd7eed1e81d3fd992))
+* **skill:** say when the agent forwards a port, and pass on both setups plainly ([#709](https://github.com/nearhost/nearhost/issues/709)) ([e897fea](https://github.com/nearhost/nearhost/commit/e897fea3e1dd97f19ef9ac78f8d226b250938f9c))
+* **skill:** tell the user where a document is when the core opens nothing ([#719](https://github.com/nearhost/nearhost/issues/719)) ([d78109f](https://github.com/nearhost/nearhost/commit/d78109f4a8a8dcc46939f02629db5a58ba3a1fda))
+* the interface's hosts fixer offers a running project, doctor names a Windows server, and the review's other fixes ([#743](https://github.com/nearhost/nearhost/issues/743)) ([54d7048](https://github.com/nearhost/nearhost/commit/54d7048d5d0cad0bdaeabef6d3b5eb143a50ab9f))
+
+
+### Code Refactoring
+
+* remove the server-rendered page ([#704](https://github.com/nearhost/nearhost/issues/704)) ([519d70f](https://github.com/nearhost/nearhost/commit/519d70fc487344745f847b3a0bcb9f901db73851))
+
 ## [0.16.0](https://github.com/nearhost/nearhost/compare/v0.15.0...v0.16.0) (2026-11-26)
 
 
