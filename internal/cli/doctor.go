@@ -141,6 +141,9 @@ type doctorBackend struct {
 	openFiles func(ctx context.Context, srv config.Server) (serverFiles, error)
 	// checkServer reports whether ssh reaches a server without prompting.
 	checkServer func(ctx context.Context, srv config.Server) error
+	// serverSoftware is the SSH software a server announces, which says
+	// whether it runs Windows when the check cannot. nil skips it.
+	serverSoftware func(ctx context.Context, srv config.Server) (string, error)
 	// checkAgents reports whether a server forwards the socket agents reach
 	// Nearhost on. nil skips the check.
 	checkAgents func(ctx context.Context, srv config.Server) error
@@ -207,6 +210,7 @@ func systemDoctor(lookup hosts.Lookup) doctorBackend {
 			return openFiles(ctx, sshClient{}, srv, "run `nearhost doctor` again")
 		},
 		checkServer:     sshClient{}.check,
+		serverSoftware:  sshClient{}.software,
 		checkAgents:     sshClient{}.checkAgents,
 		goos:            runtime.GOOS,
 		stderrTTY:       func() bool { return term.IsTerminal(int(os.Stderr.Fd())) },
@@ -932,13 +936,22 @@ func checkServer(ctx context.Context, b doctorBackend, srv config.Server) check 
 	}
 	detail := err.Error()
 	var refused *transport.CheckError
+	windows := false
 	if errors.As(err, &refused) {
 		detail = refused.Stderr // what OpenSSH printed, as it printed it
 		// Windows' shells refuse the check's command, `true`: ssh reached
 		// the server, which Nearhost does not support.
-		if strings.Contains(refused.Stderr, "is not recognized") {
-			return problem(name, levelFail, report.AgentsWindowsServer, srv.SSHHost+" runs Windows, which Nearhost does not support as a server", windowsServerStep.Text)
+		windows = strings.Contains(refused.Stderr, "is not recognized")
+	}
+	// The software the server announces says so too, and needs no shell:
+	// a Windows shell may start too slowly for the check to see it refuse.
+	if !windows && b.serverSoftware != nil {
+		if sw, swErr := b.serverSoftware(ctx, srv); swErr == nil {
+			windows, _ = transport.WindowsSoftware(sw)
 		}
+	}
+	if windows {
+		return problem(name, levelFail, report.AgentsWindowsServer, srv.SSHHost+" runs Windows, which Nearhost does not support as a server", windowsServerStep.Text)
 	}
 	// The code and steps of up's error for a server ssh does not reach.
 	c := problem(name, levelFail, report.SSHUnreachable, detail, sshHint(srv.SSHHost, "run `nearhost doctor` again"))

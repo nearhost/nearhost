@@ -52,6 +52,12 @@ func (c sshClient) check(ctx context.Context, srv config.Server) error {
 	return c.session(srv, "").Check(ctx)
 }
 
+// software is the SSH software srv announces, read before any
+// authentication.
+func (c sshClient) software(ctx context.Context, srv config.Server) (string, error) {
+	return c.session(srv, "").Software(ctx)
+}
+
 // version runs `ssh -V` and returns the first line it prints, which ssh
 // writes on stderr.
 func (c sshClient) version(ctx context.Context) (string, error) {

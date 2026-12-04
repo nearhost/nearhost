@@ -28,6 +28,9 @@ type Transport interface {
 	Health() Health
 	// Check runs the non-interactive connectivity check.
 	Check(ctx context.Context) error
+	// Software is the SSH software the server announces, read on a
+	// connection of its own before any authentication.
+	Software(ctx context.Context) (string, error)
 	// AddForward forwards a local port to a port on the server.
 	AddForward(ctx context.Context, localPort, remotePort int) error
 	// CancelForward ends a forward AddForward made.
