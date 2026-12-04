@@ -175,6 +175,12 @@
       "summary": "The socket coding agents use would have a path longer than the server allows."
     },
     {
+      "code": "agents.windows-server",
+      "level": "error",
+      "status": 400,
+      "summary": "A server runs Windows, which Nearhost does not support as a server, so agents there cannot reach Nearhost."
+    },
+    {
       "code": "config.invalid",
       "level": "error",
       "status": 400,
