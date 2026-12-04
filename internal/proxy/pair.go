@@ -138,6 +138,18 @@ func (h *Home) servePairing(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// serveProfileOnly answers a ProfileOnly handler: the profile for GET and
+// HEAD, 405 for another method, and 404 for any other path.
+func (h *Home) serveProfileOnly(w http.ResponseWriter, r *http.Request) {
+	if r.URL.EscapedPath() != "/profile.mobileconfig" {
+		refuse(w, r, report.ProxyNotFound, http.StatusNotFound)
+		return
+	}
+	if allowMethods(w, r, false) {
+		h.serveProfile(w, r)
+	}
+}
+
 // allowMethods reports whether r's method is GET or HEAD, and otherwise
 // answers 405, naming POST too when post.
 func allowMethods(w http.ResponseWriter, r *http.Request, post bool) bool {

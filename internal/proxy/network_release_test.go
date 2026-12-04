@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -169,5 +170,40 @@ func TestFailedMoveRestoresThePreviousConfig(t *testing.T) {
 	}
 	if !p.Running() {
 		t.Error("the proxy did not start again")
+	}
+}
+
+// A running networked core with its own CA answers the profile over plain
+// HTTP, and its http server still serves nothing else to a client that names
+// no served host.
+func TestRunningCoreServesTheProfileOverHTTP(t *testing.T) {
+	SetSink(&recorder{})
+	t.Cleanup(func() { SetSink(nil) })
+	https, httpPort, web := freePort(t), freePort(t), freePort(t)
+	storage := testutil.TempDir(t, "nh-caddy-")
+	p := New(Options{
+		StorageRoot: storage, HTTPSPort: https, HTTPPort: httpPort, WebPort: web, HomeWithNoSites: true,
+		Network: &NetworkOptions{Domain: netDomain, Certificates: "ca", Allow: config.DefaultNetworkAllow, Listen: true},
+	})
+	if err := p.Apply(nil); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	t.Cleanup(func() { p.Stop() })
+	base := "http://" + net.JoinHostPort("127.0.0.1", fmt.Sprint(httpPort))
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(base + "/profile.mobileconfig")
+	if err != nil {
+		t.Fatalf("GET profile: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/x-apple-aspen-config" {
+		t.Errorf("profile: %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	resp, err = client.Get(base + "/anything")
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Errorf("/anything: %d", resp.StatusCode)
+		}
 	}
 }
