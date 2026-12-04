@@ -178,11 +178,21 @@ func (s *Session) applyAgent(ctx context.Context) {
 	s.Logf("%s: agents reach nearhost at %s", s.Name, remote)
 }
 
-// probeWindows asks the server, over the master, for `uname -s`, and says
-// whether its answer is that of a Windows shell, which has no uname. Any
-// other result, a failure, a timeout or an answer, says nothing: agents are
-// set up as usual.
+// probeWindows says whether the server runs Windows. The software it
+// announces says so first: that needs no shell, which on Windows may take
+// longer to start than any probe waits. Only a server whose software says
+// nothing is asked, over the master, for `uname -s`: a Windows shell, which
+// has no uname, refuses it. Any other result, a failure, a timeout or an
+// answer, says nothing: agents are set up as usual.
 func (s *Session) probeWindows(ctx context.Context) bool {
+	if sw, err := s.Software(ctx); err == nil {
+		if windows, known := WindowsSoftware(sw); known {
+			return windows
+		}
+	}
+	if ctx.Err() != nil {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// It never prompts, nor takes the master's place: with the master gone

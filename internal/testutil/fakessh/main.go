@@ -120,6 +120,17 @@ func run(args []string) int {
 	if f := os.Getenv("FAKE_SSH_AUTH_FAIL_FILE"); f != "" && exists(f) {
 		authFail = true
 	}
+	// With -v, a connection of its own says first, on stderr, the software
+	// $FAKE_SSH_SOFTWARE names, as ssh does once the server announces it.
+	// Unset, it says nothing, as for a server that never answers.
+	if sw := os.Getenv("FAKE_SSH_SOFTWARE"); sw != "" && hasArg(args, "-v") && hasArg(args, "ControlPath=none") {
+		fmt.Fprintf(os.Stderr, "debug1: Remote protocol version 2.0, remote software version %s\n", sw)
+	}
+	// $FAKE_SSH_SLOW_SHELL is how long the connectivity check's command
+	// takes, as a shell slow to start does.
+	if d, err := time.ParseDuration(os.Getenv("FAKE_SSH_SLOW_SHELL")); err == nil && last == "true" {
+		time.Sleep(d)
+	}
 	// $FAKE_SSH_CHECK_REFUSE is the message of a server that refuses to run
 	// the connectivity check's command.
 	if msg := os.Getenv("FAKE_SSH_CHECK_REFUSE"); msg != "" && last == "true" {

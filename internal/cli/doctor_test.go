@@ -561,6 +561,29 @@ func TestDoctorNamesAWindowsServer(t *testing.T) {
 	}
 }
 
+// A Windows server whose shell starts too slowly for the check still shows
+// as Windows: its SSH software says so before any shell runs. Another
+// OpenSSH that times out is a server ssh cannot reach.
+func TestDoctorNamesAWindowsServerFromItsSoftware(t *testing.T) {
+	for _, tc := range []struct {
+		software string
+		windows  bool
+	}{{"OpenSSH_for_Windows_9.5", true}, {"OpenSSH_9.6", false}} {
+		c, _ := fakeClient(t, "FAKE_SSH_SOFTWARE="+tc.software, "FAKE_SSH_SLOW_SHELL=30s")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		check := func(_ context.Context, srv config.Server) error { return c.check(ctx, srv) }
+		start := time.Now()
+		got := checkServer(context.Background(), doctorBackend{checkServer: check, serverSoftware: c.software}, config.Server{Name: "mini", SSHHost: "mini.lan"})
+		cancel()
+		if d := time.Since(start); d > 6*time.Second {
+			t.Errorf("%s: took %v", tc.software, d)
+		}
+		if isWindows := got.code == report.AgentsWindowsServer; isWindows != tc.windows || got.level != levelFail {
+			t.Errorf("%s: check = %+v, want Windows %v", tc.software, got, tc.windows)
+		}
+	}
+}
+
 func TestDoctorsSocketIsAsLongAsAnInstallsAndNeverOne(t *testing.T) {
 	for range 20 {
 		name := doctorSocketName()
