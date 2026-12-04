@@ -63,6 +63,9 @@ const (
 	// AgentTooLong: sshd refused the forward, and the socket's path is
 	// longer than a Unix socket path can be on most systems.
 	AgentTooLong
+	// AgentWindows: the server runs Windows, where agents cannot reach
+	// Nearhost. No forward is tried.
+	AgentWindows
 )
 
 // tokenHeader is the header a request to a loopback agent listener carries
@@ -91,6 +94,9 @@ func (e *AgentError) Report() *report.Message {
 	case AgentNotReady:
 		return report.Errorf(report.AgentsNotReady, "%s", e.Msg).
 			Then("Check that the server account can write ~/.nearhost, then reconnect the server.")
+	case AgentWindows:
+		return report.Errorf(report.AgentsWindowsServer, "%s", e.Msg).
+			Then("Agents there cannot reach Nearhost. Use a macOS or Linux machine as the server.")
 	case AgentTooLong:
 		return report.Errorf(report.AgentsPathTooLong, "%s", e.Msg).
 			Then("The server account's home directory is too long for the socket, so agents there cannot reach Nearhost.")
@@ -123,6 +129,17 @@ func (s *Session) applyAgent(ctx context.Context) {
 	f := s.agent
 	s.mu.Unlock()
 	if f == nil {
+		return
+	}
+	if s.probeWindows(ctx) {
+		if ctx.Err() != nil {
+			return
+		}
+		msg := s.host + " runs Windows, which Nearhost does not support as a server"
+		s.mu.Lock()
+		s.agentPath, s.agentErr, s.agentProblem = "", msg, AgentWindows
+		s.mu.Unlock()
+		s.Logf("%s: %s", s.Name, msg)
 		return
 	}
 	remote, err := s.prepareAgent(ctx, *f)
@@ -159,6 +176,18 @@ func (s *Session) applyAgent(ctx context.Context) {
 		return
 	}
 	s.Logf("%s: agents reach nearhost at %s", s.Name, remote)
+}
+
+// probeWindows asks the server, over the master, for `uname -s`, and says
+// whether its answer is that of a Windows shell, which has no uname. Any
+// other result, a failure, a timeout or an answer, says nothing: agents are
+// set up as usual.
+func (s *Session) probeWindows(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := s.control(ctx, "--", s.host, "uname", "-s")
+	out, err := cmd.CombinedOutput()
+	return err != nil && strings.Contains(string(out), "is not recognized")
 }
 
 // cancelAgent asks the master to stop forwarding the agent socket, before

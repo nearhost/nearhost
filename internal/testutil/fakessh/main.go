@@ -211,6 +211,22 @@ func run(args []string) int {
 		return runPlain(last, lforwards, rforwards, hasArg(args, "ExitOnForwardFailure=yes"), parentGone)
 	}
 
+	// The probe for a Windows server: ssh ... host uname -s. It prints
+	// $FAKE_SSH_UNAME, or Linux; $FAKE_SSH_UNAME_REFUSE is what a server
+	// that cannot run it says, on stderr, with a failure.
+	if len(args) >= 2 && last == "-s" && args[len(args)-2] == "uname" {
+		if msg := os.Getenv("FAKE_SSH_UNAME_REFUSE"); msg != "" {
+			fmt.Fprintln(os.Stderr, msg)
+			return 1
+		}
+		if u := os.Getenv("FAKE_SSH_UNAME"); u != "" {
+			fmt.Println(u)
+		} else {
+			fmt.Println("Linux")
+		}
+		return 0
+	}
+
 	// BatchMode connectivity check: ssh ... host true
 	if last == "true" {
 		return 0

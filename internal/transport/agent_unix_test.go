@@ -15,13 +15,16 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
 
@@ -203,5 +206,72 @@ func TestPrepareAgentDirKeepsTheHomeSocketWithoutAPrivateRuntimeDirectory(t *tes
 				t.Fatalf("%q %v", sock, err)
 			}
 		})
+	}
+}
+
+const windowsAnswer = "uname : The term 'uname' is not recognized as a name of a cmdlet"
+
+func TestAgentReportsAWindowsServer(t *testing.T) {
+	s, log := newFakeSession(t, "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)
+	n := withAgent(s, nil)
+	s.Start()
+	waitFor(t, 3*time.Second, func() bool { return s.Health().AgentProblem == AgentWindows }, "the Windows problem")
+	h := s.Health()
+	if h.AgentReport == nil || h.AgentReport.Code != report.AgentsWindowsServer || !strings.Contains(h.AgentReport.Title, "runs Windows") {
+		t.Fatalf("report %+v", h.AgentReport)
+	}
+	waitFor(t, 3*time.Second, func() bool { return s.Status() == StatusConnected }, "connected")
+	if h := s.Health(); h.AgentPath != "" {
+		t.Fatalf("health %+v", h)
+	}
+	if n.Load() != 0 {
+		t.Fatalf("prepared %d times on a Windows server", n.Load())
+	}
+	if strings.Contains(readLog(t, log), "-O forward -R") {
+		t.Fatalf("forwarded to Windows:\n%s", readLog(t, log))
+	}
+}
+
+func TestAgentIgnoresAnotherProbeFailure(t *testing.T) {
+	for _, msg := range []string{"fish: Unknown command", ""} {
+		env := []string{}
+		if msg != "" {
+			env = append(env, "FAKE_SSH_UNAME_REFUSE="+msg)
+		}
+		s, log := newFakeSession(t, env...)
+		withAgent(s, nil)
+		s.Start()
+		waitFor(t, 3*time.Second, func() bool { return s.Health().AgentPath == agentRemote }, "the agent forward")
+		if h := s.Health(); h.AgentProblem != AgentOK || h.AgentErr != "" {
+			t.Fatalf("%q: health %+v", msg, h)
+		}
+		if !strings.Contains(readLog(t, log), "-O forward -R ") {
+			t.Fatalf("%q: not forwarded:\n%s", msg, readLog(t, log))
+		}
+		s.Stop()
+	}
+}
+
+func TestAgentProbeOnEveryConnect(t *testing.T) {
+	s, log := newFakeSession(t, "FAKE_SSH_FLAKY_ONCE=0.3", "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)
+	var mu sync.Mutex
+	lines := 0
+	s.Logf = func(format string, args ...any) {
+		if strings.Contains(fmt.Sprintf(format, args...), "runs Windows") {
+			mu.Lock()
+			lines++
+			mu.Unlock()
+		}
+	}
+	withAgent(s, nil)
+	s.Start()
+	waitFor(t, 5*time.Second, func() bool { return strings.Count(readLog(t, log), "uname -s") >= 2 }, "a second probe")
+	waitFor(t, 3*time.Second, func() bool { return s.Health().AgentProblem == AgentWindows && s.Status() == StatusConnected }, "the problem again")
+	time.Sleep(200 * time.Millisecond)
+	probes := strings.Count(readLog(t, log), "uname -s")
+	mu.Lock()
+	defer mu.Unlock()
+	if lines != probes {
+		t.Fatalf("%d log lines for %d connects", lines, probes)
 	}
 }

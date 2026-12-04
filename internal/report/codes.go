@@ -71,6 +71,7 @@ const (
 	AgentsNotReady             Code = "agents.not-ready"
 	AgentsRefused              Code = "agents.refused"
 	AgentsPathTooLong          Code = "agents.path-too-long"
+	AgentsWindowsServer        Code = "agents.windows-server"
 	ConfigInvalid              Code = "config.invalid"
 	ConfigUnknownKeys          Code = "config.unknown-keys"
 	CAMoveFailed               Code = "ca.move-failed"
@@ -345,6 +346,7 @@ var catalogRows = []catalogRow{
 	{AgentsNotReady, Error, 503, "Coding agents on a server cannot reach Nearhost yet."},
 	{AgentsRefused, Error, 403, "The server's SSH daemon refused to forward the socket coding agents use."},
 	{AgentsPathTooLong, Error, 400, "The socket coding agents use would have a path longer than the server allows."},
+	{AgentsWindowsServer, Error, 400, "A server runs Windows, which Nearhost does not support as a server, so agents there cannot reach Nearhost."},
 	{ConfigInvalid, Error, 400, "The config file has a value Nearhost cannot use."},
 	{ConfigUnknownKeys, Error, 400, "The config file has keys Nearhost does not know, so saving it would lose them."},
 	{CAMoveFailed, Warning, 0, "Nearhost could not move its local CA to the data directory, or could not delete the old copy."},
