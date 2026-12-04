@@ -137,7 +137,13 @@ func TestSiteCookieBoundToHost(t *testing.T) {
 	if _, ok := s.CheckSite(c, "b.x"); ok {
 		t.Fatal("other host accepted")
 	}
-	if _, ok := s.CheckSite(c[:len(c)-2]+"AA", "a.x"); ok {
+	// One character changed, always to another: a cookie may already end
+	// in any given character.
+	last := byte('A')
+	if c[len(c)-1] == last {
+		last = 'B'
+	}
+	if _, ok := s.CheckSite(c[:len(c)-1]+string(last), "a.x"); ok {
 		t.Fatal("tampered accepted")
 	}
 	if _, ok := s.CheckSite("nodot", "a.x"); ok {
