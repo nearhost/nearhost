@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -884,5 +885,238 @@ func TestNetworkForFollowsOpenLocally(t *testing.T) {
 				t.Errorf("OpenLocally = %v, want %v", opts.OpenLocally, c.want)
 			}
 		})
+	}
+}
+
+// startNetworkedRefused starts "app", a local project with a .test alias,
+// on a networked core whose hosts file refuses with refusal. The network
+// name needs no hosts entry, so the project runs, with the refusal as a
+// warning.
+func startNetworkedRefused(t *testing.T, refusal error) (*harness, ProjectStatus) {
+	t.Helper()
+	cfg := &config.Config{Projects: []config.Project{localProject("app", upstream(t, "app"))}, Network: networkSection("ca")}
+	h := newHarness(t, cfg)
+	h.setHostsErr(refusal)
+	if err := h.eng.StartProject(bg, "app"); err != nil {
+		t.Fatalf("StartProject: %v", err)
+	}
+	st := h.eng.Status("app")
+	if st.State != StateRunning || st.WebLocalPort == 0 || len(siteHosts(h, "app")) == 0 {
+		t.Fatalf("status = %+v, sites %v; want running with a site", st, h.eng.Sites())
+	}
+	if !strings.Contains(st.Message, `project "app"'s hosts are not resolvable`) {
+		t.Errorf("message %q, want the hosts refusal", st.Message)
+	}
+	if st.Problem == nil || st.Problem.Level != report.Warning {
+		t.Fatalf("problem %+v, want a warning", st.Problem)
+	}
+	// Starting a running project again does nothing: the warning says to
+	// update the hosts file instead.
+	for _, s := range st.Problem.Fix {
+		if s.Text == RetryText || s.Text == RetryThenText {
+			t.Errorf("the warning says to start the project again: %+v", st.Problem.Fix)
+		}
+	}
+	if !slices.ContainsFunc(st.Problem.Fix, func(s report.Step) bool { return s.Command == "nearhost hosts update" }) {
+		t.Errorf("fix %+v, want a step that runs nearhost hosts update", st.Problem.Fix)
+	}
+	return h, st
+}
+
+// On a networked core a project whose hosts file refuses still starts: its
+// network name needs no hosts entry. The refusal is its warning.
+func TestNetworkedProjectStartsWhenHostsRefuse(t *testing.T) {
+	_, st := startNetworkedRefused(t, errors.New("sudo: a password is required"))
+	if st.Problem.Code != report.HostsNeedsUpdate {
+		t.Errorf("code %s, want %s", st.Problem.Code, report.HostsNeedsUpdate)
+	}
+	// The update comes first, and the refusal's own alternative follows.
+	fix := st.Problem.Fix
+	if len(fix) != 2 || fix[0].Command != HostsUpdateCommand || !strings.HasPrefix(fix[1].Text, "Or add its hosts") {
+		t.Errorf("fix %+v, want the update, then adding the hosts by hand", fix)
+	}
+}
+
+// A read-only hosts file is a warning too, keeping its code and its fix.
+func TestNetworkedProjectStartsWhenHostsAreReadOnly(t *testing.T) {
+	refusal := report.Errorf(report.HostsReadOnly, "the hosts file is read-only").Step("Make it writable:", "sudo chmod u+w /etc/hosts")
+	_, st := startNetworkedRefused(t, refusal)
+	if st.Problem.Code != report.HostsReadOnly {
+		t.Errorf("code %s, want %s", st.Problem.Code, report.HostsReadOnly)
+	}
+	want := []report.Step{
+		{Text: "Update the hosts file in a terminal:", Command: "nearhost hosts update"},
+		{Text: "Make it writable:", Command: "sudo chmod u+w /etc/hosts"},
+	}
+	if !slices.Equal(st.Problem.Fix, want) {
+		t.Errorf("fix %+v, want the update, then the refusal's own fix %+v", st.Problem.Fix, want)
+	}
+}
+
+// Once the hosts file is right, a recheck clears the warning and leaves
+// the site as it was.
+func TestRecheckHostsClearsTheWarning(t *testing.T) {
+	h, before := startNetworkedRefused(t, errors.New("sudo: a password is required"))
+	h.setHostsErr(nil)
+	if err := h.eng.RecheckHosts(bg, "app"); err != nil {
+		t.Fatalf("RecheckHosts: %v", err)
+	}
+	st := h.eng.Status("app")
+	if st.State != StateRunning || st.Message != "" || st.Problem != nil {
+		t.Fatalf("status = %+v, want running with no warning", st)
+	}
+	if st.WebLocalPort != before.WebLocalPort {
+		t.Errorf("local port %d, was %d: the site changed", st.WebLocalPort, before.WebLocalPort)
+	}
+}
+
+// While the hosts file still refuses, the recheck returns the refusal and
+// the warning stays.
+func TestRecheckHostsKeepsTheWarningWhileRefused(t *testing.T) {
+	h, before := startNetworkedRefused(t, errors.New("sudo: a password is required"))
+	if err := h.eng.RecheckHosts(bg, "app"); err == nil || !strings.Contains(err.Error(), "a password is required") {
+		t.Fatalf("RecheckHosts = %v, want the refusal", err)
+	}
+	st := h.eng.Status("app")
+	if st.State != StateRunning || st.Message != before.Message || st.Problem == nil || st.Problem.Level != report.Warning {
+		t.Fatalf("status = %+v, want the warning kept", st)
+	}
+}
+
+// A recheck is for a running project only.
+func TestRecheckHostsRefusesAProjectNotRunning(t *testing.T) {
+	h := newHarness(t, &config.Config{Projects: []config.Project{localProject("app", upstream(t, "app"))}, Network: networkSection("ca")})
+	if err := h.eng.RecheckHosts(bg, "app"); err == nil {
+		t.Error("RecheckHosts of a stopped project returned nil")
+	}
+	if err := h.eng.RecheckHosts(bg, "nope"); err == nil {
+		t.Error("RecheckHosts of an unknown project returned nil")
+	}
+}
+
+// On a networked core too, a start interrupted while its hosts update waits
+// (as sudo does for a password) stops: it does not run with the refusal as
+// a warning.
+func TestStoppingInterruptsANetworkedHostsUpdateThatWaits(t *testing.T) {
+	for _, how := range []string{"StopProject", "Shutdown"} {
+		t.Run(how, func(t *testing.T) {
+			cfg := &config.Config{Projects: []config.Project{localProject("app", upstream(t, "app"))}, Network: networkSection("ca")}
+			entered := make(chan struct{}, 4)
+			h := buildHarness(t, cfg, func(o *Options) {
+				o.EnsureHosts = func(ctx context.Context, _ []string) error {
+					entered <- struct{}{}
+					<-ctx.Done()
+					return ctx.Err()
+				}
+			})
+			if err := h.eng.Start(bg); err != nil {
+				t.Fatal(err)
+			}
+			started := make(chan error, 1)
+			go func() { started <- h.eng.StartProject(bg, "app") }()
+			select {
+			case <-entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the hosts update never began")
+			}
+			done := make(chan error, 1)
+			go func() {
+				if how == "Shutdown" {
+					done <- h.eng.Shutdown(bg)
+					return
+				}
+				done <- h.eng.StopProject(bg, "app")
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatalf("%s hung behind a hosts update that was waiting", how)
+			}
+			select {
+			case err := <-started:
+				if err == nil {
+					t.Fatal("the interrupted start must report an error")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the start never returned")
+			}
+			if st := h.eng.Status("app"); st.State != StateStopped || st.Message != "" || st.Problem != nil {
+				t.Fatalf("status = %+v, want stopped with no warning", st)
+			}
+			if len(h.eng.Sites()) != 0 {
+				t.Fatalf("Sites = %+v", h.eng.Sites())
+			}
+		})
+	}
+}
+
+// A recheck that ends while a stop waits for the project never clears the
+// warning: that would announce the project running just before it stops.
+func TestRecheckHostsLeavesAStoppingProjectsWarning(t *testing.T) {
+	var refuse, hold atomic.Bool
+	refuse.Store(true)
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	cfg := &config.Config{Projects: []config.Project{localProject("app", upstream(t, "app"))}, Network: networkSection("ca")}
+	h := buildHarness(t, cfg, func(o *Options) {
+		o.EnsureHosts = func(ctx context.Context, _ []string) error {
+			if hold.Load() {
+				entered <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			if refuse.Load() {
+				return errors.New("sudo: a password is required")
+			}
+			return nil
+		}
+	})
+	if err := h.eng.Start(bg); err != nil {
+		t.Fatal(err)
+	}
+	mustStart(t, h, "app")
+	if st := h.eng.Status("app"); st.State != StateRunning || !IsHostsWarning(st.Problem) {
+		t.Fatalf("status = %+v, want running with the hosts warning", st)
+	}
+	refuse.Store(false)
+	hold.Store(true)
+	rechecked := make(chan error, 1)
+	go func() { rechecked <- h.eng.RecheckHosts(bg, "app") }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the recheck never asked for the hosts")
+	}
+	// A stop begins, and waits for the project's op, which this test holds.
+	h.eng.mu.Lock()
+	run := h.eng.runs["app"]
+	h.eng.mu.Unlock()
+	run.op.Lock()
+	stopped := make(chan error, 1)
+	go func() { stopped <- h.eng.StopProject(bg, "app") }()
+	testutil.WaitUntil(t, 10*time.Second, func() bool {
+		h.eng.mu.Lock()
+		defer h.eng.mu.Unlock()
+		return run.stopping
+	}, "the stop to begin")
+	close(release)
+	if err := <-rechecked; err != nil {
+		t.Errorf("RecheckHosts: %v", err)
+	}
+	st := h.eng.Status("app")
+	run.op.Unlock()
+	if !IsHostsWarning(st.Problem) {
+		t.Errorf("status while stopping = %+v, want the warning kept", st)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatalf("StopProject: %v", err)
+	}
+	if st := h.eng.Status("app"); st.State != StateStopped {
+		t.Fatalf("status = %+v, want stopped", st)
 	}
 }

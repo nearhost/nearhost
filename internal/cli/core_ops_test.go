@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -596,5 +597,62 @@ func TestForwardEventsTellsOfAppliedConfig(t *testing.T) {
 	stop()
 	if got := hub.Seq(); got != 3 {
 		t.Errorf("seq = %d, want 3: the event, the config event and its config envelope", got)
+	}
+}
+
+// On a networked core a project the hosts file refused runs with a warning.
+// HostsChanged rechecks its hosts, clearing the warning, and does not start
+// it again: its site stays as it was.
+func TestCoreHostsChangedRechecksAWarnedProject(t *testing.T) {
+	httpsPort, httpPort := testutil.ProxyPorts(t)
+	p := localProject("storefront", testutil.Upstream(t, "web"), true)
+	cfg := &config.Config{Projects: []config.Project{p}, Network: &config.Network{Domain: "lab.example.dev", Certificates: "ca"}}
+	var refuse atomic.Bool
+	refuse.Store(true)
+	var calls atomic.Int32
+	eng := engine.New(cfg, engine.Options{
+		RunDir: testutil.TempDir(t, "nh-run-"), StorageRoot: testutil.TempDir(t, "nh-caddy-"),
+		HTTPSPort: httpsPort, HTTPPort: httpPort, WebPort: testutil.ProxyPort(t),
+		EnsureHosts: func(context.Context, []string) error {
+			calls.Add(1)
+			if refuse.Load() {
+				return errors.New("sudo: a password is required")
+			}
+			return nil
+		},
+	})
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { eng.Shutdown(context.Background()) })
+	if err := eng.StartProject(context.Background(), "storefront"); err != nil {
+		t.Fatalf("StartProject: %v", err)
+	}
+	before := eng.Status("storefront")
+	if before.State != engine.StateRunning || !engine.IsHostsWarning(before.Problem) {
+		t.Fatalf("status = %+v, want running with the hosts warning", before)
+	}
+	events, unsubscribe := eng.Events().Subscribe(64)
+	defer unsubscribe()
+	refuse.Store(false)
+	n := calls.Load()
+	c := &coreBackend{coreOps: &coreOps{eng: eng, httpsPort: httpsPort}, ctx: context.Background()}
+	c.HostsChanged(context.Background())
+	c.close() // waits for what HostsChanged began
+	if got := calls.Load(); got != n+1 {
+		t.Errorf("the hosts were asked for %d times, want once", got-n)
+	}
+	st := eng.Status("storefront")
+	if st.State != engine.StateRunning || st.Message != "" || st.Problem != nil {
+		t.Fatalf("status = %+v, want running with no warning", st)
+	}
+	if st.WebLocalPort != before.WebLocalPort {
+		t.Errorf("local port %d, was %d: the project was started again", st.WebLocalPort, before.WebLocalPort)
+	}
+	unsubscribe()
+	for ev := range events {
+		if ev.State == engine.StateStarting || ev.State == engine.StateStopped {
+			t.Errorf("the project was started again: %+v", ev)
+		}
 	}
 }
