@@ -1,6 +1,19 @@
 package cli
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
 	"errors"
 	"strings"
 	"testing"
@@ -9,6 +22,7 @@ import (
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/devices"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
@@ -116,5 +130,61 @@ func TestDevicesWithoutStoreReadTheFile(t *testing.T) {
 	}
 	if err := o.RevokeDevice("iPad"); !errors.Is(err, control.ErrDeviceUnknown) {
 		t.Errorf("revoking again: %v, want ErrDeviceUnknown", err)
+	}
+}
+
+// profileOps is a networked core that listens, with a root certificate in its
+// storage when withRoot is set, and one address in range.
+func profileOps(t *testing.T, certs string, withRoot bool) *coreOps {
+	t.Helper()
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	storage := t.TempDir()
+	if withRoot {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test Root"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := proxy.RootCertPath(storage)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &config.Config{Network: &config.Network{Domain: "lab.example.dev", Certificates: certs, Allow: []string{"192.168.77.0/24"}}}
+	eng := engine.New(cfg, engine.Options{WebPort: 6327, StorageRoot: storage, HTTPPort: 9080, DNSToken: func() (string, error) { return "tok_0123456789abcdefghijklmnopqrstuvwxyzABCD", nil }})
+	store, err := openDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &coreOps{eng: eng, devices: store, addrs: func() []netip.Addr {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.168.77.5")}
+	}}
+}
+
+// A core with its own certificate authority gives the profile's address and
+// the root's fingerprint with the code; one with ACME certificates gives
+// neither, and one whose root can't be read still gives the code.
+func TestCorePairAddsTheProfileOnACACore(t *testing.T) {
+	info, err := profileOps(t, "ca", true).Pair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"http://192.168.77.5:9080/profile.mobileconfig"}; !slices.Equal(info.ProfileURLs, want) || len(info.ProfileFingerprint) != 95 {
+		t.Errorf("ca: %+v, want %q and a fingerprint", info, want)
+	}
+	info, err = profileOps(t, "acme", true).Pair()
+	if err != nil || info.ProfileURLs != nil || info.ProfileFingerprint != "" {
+		t.Errorf("acme: %+v, %v, want no profile", info, err)
+	}
+	info, err = profileOps(t, "ca", false).Pair()
+	if err != nil || info.Code == "" || info.ProfileURLs != nil || info.ProfileFingerprint != "" {
+		t.Errorf("no root: %+v, %v, want a code and no profile", info, err)
 	}
 }

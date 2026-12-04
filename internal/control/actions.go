@@ -43,6 +43,11 @@ type PairInfo struct {
 	Code    string    `json:"code"`
 	URL     string    `json:"url"`
 	Expires time.Time `json:"expires"`
+	// ProfileURLs are the plain-HTTP addresses of the certificate profile
+	// on a core with its own certificate authority, and ProfileFingerprint
+	// is the root's SHA-256 as iOS shows it. Both are empty otherwise.
+	ProfileURLs        []string `json:"profile_urls,omitempty"`
+	ProfileFingerprint string   `json:"profile_fingerprint,omitempty"`
 }
 
 // PairState is what became of a pairing code.

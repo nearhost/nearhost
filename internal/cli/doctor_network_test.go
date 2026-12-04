@@ -95,9 +95,15 @@ func TestNetworkName(t *testing.T) {
 	}
 }
 
+// netBackendOutOfRange is b on a machine with no address in the allow ranges.
+func netBackendOutOfRange(b doctorBackend) doctorBackend {
+	b.selfAddrs = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("8.8.8.8")} }
+	return b
+}
+
 func TestNetworkCertificate(t *testing.T) {
 	ni := func(certs, problem string) control.Status {
-		return control.Status{Network: &control.NetworkInfo{On: true, URL: "https://nearhost.lab.example.dev:8443", Certificates: certs, Problem: problem}}
+		return control.Status{Network: &control.NetworkInfo{On: true, URL: "https://nearhost.lab.example.dev:8443", Certificates: certs, Problem: problem, HTTPPort: 8080}}
 	}
 	run := func(cfg *config.Config, st control.Status, b doctorBackend) check {
 		return byName(checkNetwork(context.Background(), b, cfg, st))["Network certificate"]
@@ -115,8 +121,14 @@ func TestNetworkCertificate(t *testing.T) {
 	if c := run(netCfg("acme"), ni("acme", ""), b); c.level != levelFail || c.code != report.NetworkCert {
 		t.Errorf("acme with local CA: %+v", c)
 	}
-	if c := run(netCfg("ca"), ni("ca", ""), b); c.level != levelOK || !strings.Contains(c.detail, "profile.mobileconfig") || !strings.Contains(c.detail, ":8443/profile.mobileconfig") {
+	if c := run(netCfg("ca"), ni("ca", ""), b); c.level != levelOK || !strings.Contains(c.detail, "profile.mobileconfig") || !strings.Contains(c.detail, ":8080/profile.mobileconfig") {
 		t.Errorf("ca: %+v", c)
+	}
+	if c := run(netCfg("ca"), ni("ca", ""), b); c.detail != "local CA (install the profile on each device from http://192.168.77.5:8080/profile.mobileconfig)" {
+		t.Errorf("ca with its own http port: %q", c.detail)
+	}
+	if c := run(netCfg("ca"), ni("ca", ""), netBackendOutOfRange(b)); !strings.Contains(c.detail, "https://nearhost.lab.example.dev:8443/profile.mobileconfig") {
+		t.Errorf("ca, no address in range: %q", c.detail)
 	}
 	if c := run(netCfg("acme"), ni("acme", "ACME failed: bad token"), b); c.level != levelFail || !strings.Contains(c.detail, "bad token") {
 		t.Errorf("problem: %+v", c)

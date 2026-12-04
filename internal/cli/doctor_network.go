@@ -122,7 +122,13 @@ func checkNetworkCert(ctx context.Context, b doctorBackend, n *config.Network, p
 	case mode == "ca" && err != nil:
 		return problem(name, levelFail, report.NetworkCert, "could not read the certificate: "+printable(err.Error()), certFix(mode)), true
 	case mode == "ca":
-		return check{name: name, detail: "local CA (install the profile on each device from " + strings.TrimSuffix(info.URL, "/") + "/profile.mobileconfig)"}, true
+		from := strings.TrimSuffix(info.URL, "/") + "/profile.mobileconfig"
+		if b.selfAddrs != nil {
+			if urls := proxy.ProfileURLs(b.selfAddrs(), n.AllowRanges(), httpPortOf(info)); len(urls) > 0 {
+				from = urls[0]
+			}
+		}
+		return check{name: name, detail: "local CA (install the profile on each device from " + from + ")"}, true
 	case err != nil:
 		return problem(name, levelFail, report.NetworkCert, "could not read the certificate: "+printable(err.Error()), certFix(mode)), true
 	case local:
@@ -150,6 +156,15 @@ func certProblem(info *control.NetworkInfo) bool {
 		return true
 	}
 	return false
+}
+
+// httpPortOf is the plain-HTTP port the core says it serves on, 80 when it
+// does not say.
+func httpPortOf(info *control.NetworkInfo) int {
+	if info.HTTPPort == 0 {
+		return 80
+	}
+	return info.HTTPPort
 }
 
 func certFix(mode string) string {

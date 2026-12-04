@@ -1636,6 +1636,9 @@ components:
         problem_kind:
           type: string
           description: 'Which problem it is: "no-page", "no-token", "bad-token", "no-firewall" or "apply-failed".'
+        http_port:
+          type: integer
+          description: The port the core serves plain HTTP on, where the certificate profile is.
 
     EnvCheck:
       description: What the core found about one thing it needs to reach.
@@ -2250,6 +2253,13 @@ components:
         code: {type: string}
         url: {type: string}
         expires: {type: string, format: date-time}
+        profile_urls:
+          type: array
+          items: {type: string}
+          description: The plain-HTTP addresses of the certificate profile, on a core with its own certificate authority.
+        profile_fingerprint:
+          type: string
+          description: The SHA-256 of the root certificate, as iOS shows it. Set with profile_urls.
 
     PairState:
       description: What became of a pairing code.

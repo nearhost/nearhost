@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"sync"
 	"time"
@@ -37,6 +38,9 @@ type coreOps struct {
 	// path is the config file.
 	path      string
 	httpsPort int
+	// addrs are this machine's addresses, for the profile's; nil is
+	// selfAddrs. Tests replace it.
+	addrs func() []netip.Addr
 	// devices holds the paired devices; nil while the page is not served,
 	// or when devicesErr says why the store couldn't be opened.
 	devices    *devices.Store

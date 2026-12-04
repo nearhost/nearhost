@@ -135,6 +135,9 @@ type NetworkInfo struct {
 	// "bad-token", "no-firewall" or "apply-failed"; "" for none, or from a
 	// core that does not say.
 	ProblemKind string `json:"problem_kind,omitempty"`
+	// HTTPPort is the port the core serves plain HTTP on, where the
+	// certificate profile is; 0 from a core that does not say.
+	HTTPPort int `json:"http_port,omitempty"`
 }
 
 // ApprovalInfo is one request that waits for an answer, as status lists it.
