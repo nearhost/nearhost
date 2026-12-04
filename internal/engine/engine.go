@@ -483,6 +483,18 @@ func (e *Engine) WebPort() int {
 	return e.webPort
 }
 
+// StorageRoot is where the proxy stores the local CA.
+func (e *Engine) StorageRoot() string { return e.opts.StorageRoot }
+
+// HTTPPort is the port the proxy serves plain HTTP on: 80 when the option
+// is 0.
+func (e *Engine) HTTPPort() int {
+	if e.opts.HTTPPort == 0 {
+		return 80
+	}
+	return e.opts.HTTPPort
+}
+
 // errNoPage is PageURL's error when Nearhost's page was not asked for: the
 // web port option is 0.
 var errNoPage = errors.New("Nearhost's page isn't served: --web-port is 0")

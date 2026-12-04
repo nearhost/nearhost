@@ -183,6 +183,9 @@ type doctorBackend struct {
 	// selfAddrs are the addresses of this machine; nil skips the network
 	// name check.
 	selfAddrs func() []netip.Addr
+	// profileAddrs are the addresses to offer the profile from; nil uses
+	// selfAddrs.
+	profileAddrs func() []netip.Addr
 	// tokenPresent reports whether a DNS token is set; nil skips the check.
 	tokenPresent func() bool
 	// servedCert reads the leaf certificate served at addr for the name sni;
@@ -233,6 +236,7 @@ func systemDoctor(lookup hosts.Lookup) doctorBackend {
 			return linuxLowPorts(port, os.Geteuid(), os.ReadFile)
 		},
 		selfAddrs:     selfAddrs,
+		profileAddrs:  profileAddrs,
 		tokenPresent:  dnsTokenPresent,
 		servedCert:    servedCert,
 		firewallReady: firewall.Ready,

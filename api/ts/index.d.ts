@@ -1239,6 +1239,8 @@ export interface components {
             problem?: string;
             /** @description Which problem it is: "no-page", "no-token", "bad-token", "no-firewall" or "apply-failed". */
             problem_kind?: string;
+            /** @description The port the core serves plain HTTP on, where the certificate profile is. */
+            http_port?: number;
         };
         /** @description What the core found about one thing it needs to reach. */
         EnvCheck: {
@@ -1638,6 +1640,10 @@ export interface components {
             url: string;
             /** Format: date-time */
             expires: string;
+            /** @description The plain-HTTP addresses of the certificate profile, on a core with its own certificate authority. */
+            profile_urls?: string[];
+            /** @description The SHA-256 of the root certificate, as iOS shows it. Set with profile_urls. */
+            profile_fingerprint?: string;
         };
         /** @description What became of a pairing code. */
         PairState: {

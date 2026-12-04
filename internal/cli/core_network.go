@@ -28,7 +28,34 @@ func (o *coreOps) Pair() (control.PairInfo, error) {
 		return control.PairInfo{}, report.Errorf(report.PairUnavailable, "Nearhost's page isn't served, so no device can pair.")
 	}
 	pc := o.devices.NewPairCode()
-	return control.PairInfo{Code: pc.Code, URL: ns.URL + "/pair/" + pc.Code, Expires: pc.Expires}, nil
+	info := control.PairInfo{Code: pc.Code, URL: ns.URL + "/pair/" + pc.Code, Expires: pc.Expires}
+	if ns.Certificates == "ca" {
+		o.addProfile(&info)
+	}
+	return info, nil
+}
+
+// addProfile sets the profile's addresses and the root's fingerprint on
+// info. It sets neither when the root can't be read, and no fingerprint when
+// there is no address, so a device is not told to check one it has no profile
+// for.
+func (o *coreOps) addProfile(info *control.PairInfo) {
+	cfg := o.eng.Config()
+	if cfg == nil || cfg.Network == nil {
+		return
+	}
+	fp, err := proxy.RootFingerprint(o.eng.StorageRoot())
+	if err != nil {
+		return
+	}
+	addrs := profileAddrs
+	if o.addrs != nil {
+		addrs = o.addrs
+	}
+	info.ProfileURLs = proxy.ProfileURLs(addrs(), cfg.Network.AllowRanges(), o.eng.HTTPPort())
+	if len(info.ProfileURLs) > 0 {
+		info.ProfileFingerprint = fp
+	}
 }
 
 // RecheckFirewall asks the firewall watch to look for the rule now.
@@ -123,7 +150,7 @@ func (o *coreOps) networkInfo() *control.NetworkInfo {
 	if !ns.On && ns.Problem == "" {
 		return nil
 	}
-	return &control.NetworkInfo{On: ns.On, Listening: ns.Listening, URL: ns.URL, Certificates: ns.Certificates, Problem: ns.Problem, ProblemKind: string(ns.ProblemKind)}
+	return &control.NetworkInfo{On: ns.On, Listening: ns.Listening, URL: ns.URL, Certificates: ns.Certificates, Problem: ns.Problem, ProblemKind: string(ns.ProblemKind), HTTPPort: o.eng.HTTPPort()}
 }
 
 // networkSiteURLs returns the address of each project on the network, for

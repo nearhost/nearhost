@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/signal"
 	"time"
 
@@ -90,8 +91,15 @@ func runPair(cmd *cobra.Command, dial func() (pairAPI, error), showQR bool) erro
 		return err
 	}
 	out := cmd.OutOrStdout()
+	tty := stdoutIsTerminal()
+	qrs := showQR || tty
+	if len(info.ProfileURLs) > 0 {
+		if err := printProfile(out, info, qrs, tty); err != nil {
+			return err
+		}
+	}
 	fmt.Fprintf(out, "Open this on the device:\n  %s\n\nOr go to the page and type the code: %s\n", printable(info.URL), printable(info.Code))
-	if tty := stdoutIsTerminal(); showQR || tty {
+	if qrs {
 		fmt.Fprintln(out)
 		if err := renderQR(out, info.URL, tty); err != nil {
 			return err
@@ -123,6 +131,30 @@ func runPair(cmd *cobra.Command, dial func() (pairAPI, error), showQR bool) erro
 			return report.Errorf(report.PairCodeInvalid, "The pairing code expired before a device used it.")
 		}
 	}
+}
+
+// printProfile says to install the certificate profile first, at the
+// addresses the core gave, with a QR code for the first and the fingerprint
+// to check, then leaves a blank line before the pairing.
+func printProfile(out io.Writer, info control.PairInfo, qrs, tty bool) error {
+	fmt.Fprintf(out, "Install the certificate profile first, so the device trusts Nearhost:\n  %s\n", printable(info.ProfileURLs[0]))
+	if len(info.ProfileURLs) > 1 {
+		fmt.Fprintln(out, "Or, on another network:")
+		for _, u := range info.ProfileURLs[1:] {
+			fmt.Fprintf(out, "  %s\n", printable(u))
+		}
+	}
+	if qrs {
+		fmt.Fprintln(out)
+		if err := renderQR(out, info.ProfileURLs[0], tty); err != nil {
+			return err
+		}
+	}
+	if info.ProfileFingerprint != "" {
+		fmt.Fprintf(out, "\nCheck that the fingerprint iOS shows under More Details is:\n  %s\n", printable(info.ProfileFingerprint))
+	}
+	fmt.Fprintln(out)
+	return nil
 }
 
 // expiresIn says how long until t, rounded to the minute, at least one.
