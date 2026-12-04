@@ -335,11 +335,15 @@ func (f *steeredCore) serve() {
 	if err := os.MkdirAll(f.runDir, 0o700); err != nil {
 		f.t.Fatal(err)
 	}
+	// The lock is held from Listen on: a client may ask the core to stop
+	// as soon as the socket answers, and close must then find the server,
+	// not stop nothing and leave it answering.
+	f.mu.Lock()
 	srv, err := control.Listen(control.SocketPath(f.runDir), f.mirrorCore, f.hub)
 	if err != nil {
+		f.mu.Unlock()
 		f.t.Fatal(err)
 	}
-	f.mu.Lock()
 	f.srv = srv
 	f.mu.Unlock()
 	f.t.Cleanup(f.close)
