@@ -426,11 +426,12 @@ func TestNetworkACMEKeepsDeepNamesOnLocalCA(t *testing.T) {
 
 // homeHandlers finds every page handler in a built config and decodes each
 // into a Home, as Caddy would.
+// The profile-only handler of the http server is not the page, and is left out.
 func homeHandlers(t *testing.T, v any, out *[]*Home) {
 	t.Helper()
 	switch x := v.(type) {
 	case map[string]any:
-		if x["handler"] == homeModule {
+		if x["handler"] == homeModule && x["profile_only"] != true {
 			raw, err := json.Marshal(x)
 			if err != nil {
 				t.Fatal(err)
@@ -478,5 +479,83 @@ func TestBuiltPageSaysWhetherTheCoreOpensLinks(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// httpRoutes are the routes of the http server.
+func httpRoutes(t *testing.T, cfg map[string]any) []any {
+	t.Helper()
+	return dig(t, cfg, "apps", "http", "servers", "nearhost_http", "routes").([]any)
+}
+
+// profileRoutes are the routes of the http server that match the profile's
+// path.
+func profileRoutes(t *testing.T, cfg map[string]any) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, r := range httpRoutes(t, cfg) {
+		m := r.(map[string]any)
+		match, _ := m["match"].([]any)
+		for _, mm := range match {
+			if _, ok := mm.(map[string]any)["path"]; ok {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+// A networked core that listens and has its own CA serves the profile on the
+// http server, after the drop for clients outside the allowed ranges and
+// before the host redirects.
+func TestHTTPServerServesTheProfileOnANetworkedCACore(t *testing.T) {
+	cfg := netJSON(t, netSites, netOptions(t))
+	routes := httpRoutes(t, cfg)
+	rs := profileRoutes(t, cfg)
+	if len(rs) != 1 {
+		t.Fatalf("%d profile routes, want 1", len(rs))
+	}
+	r := rs[0]
+	// Route 0 is the drop for clients outside the union.
+	if _, ok := dig(t, routes[0], "match", 0, "not").([]any); !ok {
+		t.Error("route 0 is not the union drop")
+	}
+	if got := routes[1]; !reflect.DeepEqual(got, any(r)) {
+		t.Errorf("route 1 is not the profile route: %v", got)
+	}
+	if got, want := strs(dig(t, r, "match", 0, "path")), []string{"/profile.mobileconfig"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("path = %v, want %v", got, want)
+	}
+	if _, ok := dig(t, r, "match", 0).(map[string]any)["method"]; ok {
+		t.Error("profile route has a method matcher")
+	}
+	if got, want := strs(dig(t, r, "match", 0, "remote_ip", "ranges")), joinRanges(t, nil, true); !reflect.DeepEqual(got, want) {
+		t.Errorf("ranges = %v, want %v", got, want)
+	}
+	if dig(t, r, "terminal") != true {
+		t.Error("profile route is not terminal")
+	}
+	if dig(t, r, "handle", 0, "handler") != homeModule || dig(t, r, "handle", 0, "profile_only") != true {
+		t.Errorf("handler = %v", dig(t, r, "handle", 0))
+	}
+	if got := dig(t, r, "handle", 0, "storage_root"); got == "" || got == nil {
+		t.Error("storage_root is not set")
+	}
+}
+
+// With ACME certificates, no network, or a core that does not listen, the
+// http server has no profile route.
+func TestHTTPServerHasNoProfileRouteWithACMEOrOff(t *testing.T) {
+	acme := netOptions(t)
+	acme.Network.Certificates = "acme"
+	acme.Network.DNSToken = "tok"
+	quiet := netOptions(t)
+	quiet.Network.Listen = false
+	off := netOptions(t)
+	off.Network = nil
+	for name, opts := range map[string]Options{"acme": acme, "not listening": quiet, "no network": off} {
+		if rs := profileRoutes(t, netJSON(t, netSites, opts)); len(rs) != 0 {
+			t.Errorf("%s: %d profile routes, want none", name, len(rs))
+		}
 	}
 }

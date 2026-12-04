@@ -577,8 +577,9 @@ func coversAll(ranges, union []string) bool {
 // unless it is 443; {http.request.host} is the host without its port. union
 // is the union of all those ranges. It listens on addrs.
 //
-// Its routes are, in order: a drop for a client outside union; for each
-// host, its redirect, matched by the host and the ranges it is served to,
+// Its routes are, in order: a drop for a client outside union; profile, when
+// not nil, the route serving the certificate profile at any host (see
+// profileRoute); for each host, its redirect, matched by the host and the ranges it is served to,
 // followed, for a host marked drop, by a drop matched by the host alone, so
 // a client the host is not served to cannot fall through to a less
 // specific pattern's redirect; and a drop for whatever is left.
@@ -596,7 +597,7 @@ func coversAll(ranges, union []string) bool {
 // Caddy's catch-all after it is never reached. With no host at all there is
 // no host-matched route to keep Caddy's redirects behind ours, so
 // BuildConfig turns them off on the https server.
-func httpServer(hosts []hostRanges, union, addrs []string, httpsPort int) map[string]any {
+func httpServer(hosts []hostRanges, union, addrs []string, httpsPort int, profile map[string]any) map[string]any {
 	location := "https://{http.request.host}"
 	if httpsPort != 443 {
 		location += ":" + strconv.Itoa(httpsPort)
@@ -610,6 +611,9 @@ func httpServer(hosts []hostRanges, union, addrs []string, httpsPort int) map[st
 		}}}},
 		"handle": abort,
 	})
+	if profile != nil {
+		routes = append(routes, profile)
+	}
 	for _, h := range hosts {
 		routes = append(routes, map[string]any{
 			"match": []any{map[string]any{
@@ -641,6 +645,32 @@ func httpServer(hosts []hostRanges, union, addrs []string, httpsPort int) map[st
 		// https server's redirects to this server.
 		"automatic_https": map[string]any{"disable": true},
 		"protocols":       []string{"h1"},
+	}
+}
+
+// profileRoute is the http server's route serving /profile.mobileconfig at
+// any host, to loopback and the allowed clients, or nil when the core has no
+// profile to serve: it is not networked, does not listen, or takes its
+// certificates from ACME. A device cannot fetch the profile over https
+// before it trusts the local CA, so it is served here. The route matches the
+// path alone; the handler answers other methods with 405 and, in this mode,
+// no other path.
+func profileRoute(opts Options) map[string]any {
+	n := opts.network()
+	if n == nil || n.Certificates != "ca" || !opts.networkListens() {
+		return nil
+	}
+	return map[string]any{
+		"match": []any{map[string]any{
+			"path":      []string{"/profile.mobileconfig"},
+			"remote_ip": map[string]any{"ranges": pageRanges(opts)},
+		}},
+		"handle": []any{map[string]any{
+			"handler":      homeModule,
+			"profile_only": true,
+			"storage_root": opts.StorageRoot,
+		}},
+		"terminal": true,
 	}
 }
 
@@ -936,7 +966,7 @@ func BuildConfig(sites []Site, opts Options) ([]byte, error) {
 		// routes answer first (see httpServer).
 		server["automatic_https"] = map[string]any{"skip_certificates": patterns}
 	}
-	servers["nearhost_http"] = handedOff(httpServer(hosts, union, opts.serveAddrs(httpPort), httpsPort))
+	servers["nearhost_http"] = handedOff(httpServer(hosts, union, opts.serveAddrs(httpPort), httpsPort, profileRoute(opts)))
 	if web {
 		servers["nearhost_web"] = handedOff(webServer(opts))
 	}

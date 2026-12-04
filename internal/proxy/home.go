@@ -59,6 +59,10 @@ type Home struct {
 	// own machine. It is a negative so a core that is not networked, whose
 	// page is built without it, opens them.
 	KeepsLinks bool `json:"keeps_links,omitempty"`
+	// ProfileOnly makes the handler serve /profile.mobileconfig and nothing
+	// else, at any host: the http server's route for a device that cannot
+	// yet trust the https one (see profileRoute).
+	ProfileOnly bool `json:"profile_only,omitempty"`
 }
 
 // CaddyModule implements caddy.Module.
@@ -86,6 +90,10 @@ func (h *Home) Provision(caddy.Context) error { return nil }
 // given and read at hostname.PageHost alone (see setPageCookie): at
 // localhost, /?k= redirects and sets nothing.
 func (h *Home) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Handler) error {
+	if h.ProfileOnly {
+		h.serveProfileOnly(w, r)
+		return nil
+	}
 	if h.serveShell(w, r) {
 		return nil
 	}

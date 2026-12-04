@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -620,4 +621,40 @@ func lanAtPageHostBody(method, target string, body io.Reader) *http.Request {
 		r.ContentLength = -1
 	}
 	return r
+}
+
+// A ProfileOnly handler serves the profile at any host and nothing else.
+func TestProfileOnlyHomeServesOnlyTheProfile(t *testing.T) {
+	storage := t.TempDir()
+	writeRoot(t, storage)
+	want := serveNet(t, &Home{Certificates: "ca", StorageRoot: storage, NetworkHost: netPageHost}, netRequest("GET", "/profile.mobileconfig", nil))
+	if want.Code != http.StatusOK {
+		t.Fatalf("reference profile: %d", want.Code)
+	}
+	h := &Home{ProfileOnly: true, StorageRoot: storage}
+	for _, host := range []string{"192.168.77.5", "shop.lab.example.com"} {
+		r := httptest.NewRequest("GET", "/profile.mobileconfig", nil)
+		r.Host = host
+		w := serveNet(t, h, r)
+		if w.Code != http.StatusOK || w.Body.Len() != want.Body.Len() || !reflect.DeepEqual(w.Header(), want.Header()) {
+			t.Errorf("%s: %d, %d body bytes, headers %v", host, w.Code, w.Body.Len(), w.Header())
+		}
+	}
+	r := httptest.NewRequest("HEAD", "/profile.mobileconfig", nil)
+	w := serveNet(t, h, r)
+	if w.Code != http.StatusOK || w.Body.Len() != 0 || !reflect.DeepEqual(w.Header(), want.Header()) {
+		t.Errorf("HEAD: %d, %d body bytes, headers %v", w.Code, w.Body.Len(), w.Header())
+	}
+	if w := serveNet(t, h, httptest.NewRequest("POST", "/profile.mobileconfig", nil)); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST: %d, want 405", w.Code)
+	}
+	for _, path := range []string{"/pair", "/"} {
+		if w := serveNet(t, h, httptest.NewRequest("GET", path, nil)); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", path, w.Code)
+		}
+	}
+	empty := &Home{ProfileOnly: true, StorageRoot: t.TempDir()}
+	if w := serveNet(t, empty, httptest.NewRequest("GET", "/profile.mobileconfig", nil)); w.Code != http.StatusNotFound {
+		t.Errorf("no root: %d, want 404", w.Code)
+	}
 }
