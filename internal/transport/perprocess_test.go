@@ -1817,12 +1817,27 @@ func TestCheckLocalPortReportsAHeldPortRefusedAndAFreeOneFree(t *testing.T) {
 // 127.0.0.1, before it asks for the forward, and keeps it while ssh is
 // relaunched. The check must not take that relay for another holder.
 func TestCheckLocalPortIgnoresAHolderOnTheIPv6Loopback(t *testing.T) {
-	relay, err := net.Listen("tcp", "[::1]:0")
-	if err != nil {
-		t.Skipf("no IPv6 loopback: %v", err)
+	// A port free on [::1] may be held on 127.0.0.1 by another test that
+	// runs alongside: take one that is free on both but for the holder.
+	var relay net.Listener
+	port := 0
+	for range 20 {
+		l, err := net.Listen("tcp", "[::1]:0")
+		if err != nil {
+			t.Skipf("no IPv6 loopback: %v", err)
+		}
+		p := l.Addr().(*net.TCPAddr).Port
+		if v4, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(p))); err == nil {
+			v4.Close()
+			relay, port = l, p
+			break
+		}
+		l.Close()
+	}
+	if relay == nil {
+		t.Fatal("no port free on both loopbacks")
 	}
 	defer relay.Close()
-	port := relay.Addr().(*net.TCPAddr).Port
 	if err := newPerProcess(Config{}).checkLocalPort(port); err != nil {
 		t.Fatalf("checkLocalPort beside a holder on [::1] = %v, want nil", err)
 	}

@@ -67,10 +67,11 @@ func TestFindHolderFallsBackWhenToolsAreMissingSlowOrSilent(t *testing.T) {
 	if d := time.Since(begin); d > 5*time.Second {
 		t.Fatalf("findHolder took %s; the lookup must be bounded", d)
 	}
-	// The first tool that names a holder wins.
+	// The first tool that names a holder wins. The deadline is generous:
+	// starting two tools takes more than a second on a busy Windows runner.
 	echo := holderTool{name: "echo", args: func(port int) []string { return []string{fmt.Sprint(port)} },
 		parse: func(out string, port int) string { return "found " + strings.TrimSpace(out) }}
-	if got := findHolder(context.Background(), []holderTool{missing, silent, echo}, 5174, time.Second); got != "found 5174" {
+	if got := findHolder(context.Background(), []holderTool{missing, silent, echo}, 5174, 10*time.Second); got != "found 5174" {
 		t.Fatalf("findHolder = %q", got)
 	}
 }

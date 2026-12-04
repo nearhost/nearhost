@@ -181,8 +181,11 @@ func TestCaddyRenewsADueCertificateWithoutARestart(t *testing.T) {
 	}
 	opened := resp.TLS.PeerCertificates[0]
 
+	// Renewal is due after 3 s, but a check can fail and leave it to the
+	// next: on Windows, Caddy's renewal lock file is sometimes in use by
+	// another handle for a moment. Each 1 s check tries again.
 	var next *x509.Certificate
-	waitUntil(t, 8*time.Second, func() bool {
+	waitUntil(t, 20*time.Second, func() bool {
 		state, err := h.handshake(t, "a.test")
 		if err != nil || len(state.PeerCertificates) == 0 {
 			return false
