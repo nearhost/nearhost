@@ -267,11 +267,10 @@ func TestAgentProbeOnEveryConnect(t *testing.T) {
 	s.Start()
 	waitFor(t, 5*time.Second, func() bool { return strings.Count(readLog(t, log), "uname -s") >= 2 }, "a second probe")
 	waitFor(t, 3*time.Second, func() bool { return s.Health().AgentProblem == AgentWindows && s.Status() == StatusConnected }, "the problem again")
-	time.Sleep(200 * time.Millisecond)
-	probes := strings.Count(readLog(t, log), "uname -s")
-	mu.Lock()
-	defer mu.Unlock()
-	if lines != probes {
-		t.Fatalf("%d log lines for %d connects", lines, probes)
-	}
+	waitFor(t, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		probes := strings.Count(readLog(t, log), "uname -s")
+		return probes >= 2 && lines == probes
+	}, "one log line for each probe")
 }
