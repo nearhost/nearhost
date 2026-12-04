@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -990,5 +991,132 @@ func TestRecheckHostsRefusesAProjectNotRunning(t *testing.T) {
 	}
 	if err := h.eng.RecheckHosts(bg, "nope"); err == nil {
 		t.Error("RecheckHosts of an unknown project returned nil")
+	}
+}
+
+// On a networked core too, a start interrupted while its hosts update waits
+// (as sudo does for a password) stops: it does not run with the refusal as
+// a warning.
+func TestStoppingInterruptsANetworkedHostsUpdateThatWaits(t *testing.T) {
+	for _, how := range []string{"StopProject", "Shutdown"} {
+		t.Run(how, func(t *testing.T) {
+			cfg := &config.Config{Projects: []config.Project{localProject("app", upstream(t, "app"))}, Network: networkSection("ca")}
+			entered := make(chan struct{}, 4)
+			h := buildHarness(t, cfg, func(o *Options) {
+				o.EnsureHosts = func(ctx context.Context, _ []string) error {
+					entered <- struct{}{}
+					<-ctx.Done()
+					return ctx.Err()
+				}
+			})
+			if err := h.eng.Start(bg); err != nil {
+				t.Fatal(err)
+			}
+			started := make(chan error, 1)
+			go func() { started <- h.eng.StartProject(bg, "app") }()
+			select {
+			case <-entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the hosts update never began")
+			}
+			done := make(chan error, 1)
+			go func() {
+				if how == "Shutdown" {
+					done <- h.eng.Shutdown(bg)
+					return
+				}
+				done <- h.eng.StopProject(bg, "app")
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatalf("%s hung behind a hosts update that was waiting", how)
+			}
+			select {
+			case err := <-started:
+				if err == nil {
+					t.Fatal("the interrupted start must report an error")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the start never returned")
+			}
+			if st := h.eng.Status("app"); st.State != StateStopped || st.Message != "" || st.Problem != nil {
+				t.Fatalf("status = %+v, want stopped with no warning", st)
+			}
+			if len(h.eng.Sites()) != 0 {
+				t.Fatalf("Sites = %+v", h.eng.Sites())
+			}
+		})
+	}
+}
+
+// A recheck that ends while a stop waits for the project never clears the
+// warning: that would announce the project running just before it stops.
+func TestRecheckHostsLeavesAStoppingProjectsWarning(t *testing.T) {
+	var refuse, hold atomic.Bool
+	refuse.Store(true)
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	cfg := &config.Config{Projects: []config.Project{localProject("app", upstream(t, "app"))}, Network: networkSection("ca")}
+	h := buildHarness(t, cfg, func(o *Options) {
+		o.EnsureHosts = func(ctx context.Context, _ []string) error {
+			if hold.Load() {
+				entered <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			if refuse.Load() {
+				return errors.New("sudo: a password is required")
+			}
+			return nil
+		}
+	})
+	if err := h.eng.Start(bg); err != nil {
+		t.Fatal(err)
+	}
+	mustStart(t, h, "app")
+	if st := h.eng.Status("app"); st.State != StateRunning || !IsHostsWarning(st.Problem) {
+		t.Fatalf("status = %+v, want running with the hosts warning", st)
+	}
+	refuse.Store(false)
+	hold.Store(true)
+	rechecked := make(chan error, 1)
+	go func() { rechecked <- h.eng.RecheckHosts(bg, "app") }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the recheck never asked for the hosts")
+	}
+	// A stop begins, and waits for the project's op, which this test holds.
+	h.eng.mu.Lock()
+	run := h.eng.runs["app"]
+	h.eng.mu.Unlock()
+	run.op.Lock()
+	stopped := make(chan error, 1)
+	go func() { stopped <- h.eng.StopProject(bg, "app") }()
+	testutil.WaitUntil(t, 10*time.Second, func() bool {
+		h.eng.mu.Lock()
+		defer h.eng.mu.Unlock()
+		return run.stopping
+	}, "the stop to begin")
+	close(release)
+	if err := <-rechecked; err != nil {
+		t.Errorf("RecheckHosts: %v", err)
+	}
+	st := h.eng.Status("app")
+	run.op.Unlock()
+	if !IsHostsWarning(st.Problem) {
+		t.Errorf("status while stopping = %+v, want the warning kept", st)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatalf("StopProject: %v", err)
+	}
+	if st := h.eng.Status("app"); st.State != StateStopped {
+		t.Fatalf("status = %+v, want stopped", st)
 	}
 }

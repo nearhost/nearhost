@@ -797,7 +797,9 @@ func (e *Engine) RecheckHosts(ctx context.Context, name string) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.runs[name] == run && run.state == StateRunning && !run.tearing && run.problem == warning && IsHostsWarning(warning) {
+	// A stop that began meanwhile waits for op: clearing the warning now
+	// would announce the project running just before it stops.
+	if e.runs[name] == run && run.state == StateRunning && !run.tearing && !run.stopping && run.problem == warning && IsHostsWarning(warning) {
 		e.changeLocked(run, StateRunning, nil)
 		e.reviewServerLocked(run.server)
 	}
