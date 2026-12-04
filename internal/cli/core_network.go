@@ -36,8 +36,9 @@ func (o *coreOps) Pair() (control.PairInfo, error) {
 }
 
 // addProfile sets the profile's addresses and the root's fingerprint on
-// info. It sets neither when the root can't be read, so a device is not told
-// to check a fingerprint that is not there.
+// info. It sets neither when the root can't be read, and no fingerprint when
+// there is no address, so a device is not told to check one it has no profile
+// for.
 func (o *coreOps) addProfile(info *control.PairInfo) {
 	cfg := o.eng.Config()
 	if cfg == nil || cfg.Network == nil {
@@ -47,12 +48,14 @@ func (o *coreOps) addProfile(info *control.PairInfo) {
 	if err != nil {
 		return
 	}
-	addrs := selfAddrs
+	addrs := profileAddrs
 	if o.addrs != nil {
 		addrs = o.addrs
 	}
 	info.ProfileURLs = proxy.ProfileURLs(addrs(), cfg.Network.AllowRanges(), o.eng.HTTPPort())
-	info.ProfileFingerprint = fp
+	if len(info.ProfileURLs) > 0 {
+		info.ProfileFingerprint = fp
+	}
 }
 
 // RecheckFirewall asks the firewall watch to look for the rule now.

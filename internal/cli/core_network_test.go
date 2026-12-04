@@ -179,6 +179,12 @@ func TestCorePairAddsTheProfileOnACACore(t *testing.T) {
 	if want := []string{"http://192.168.77.5:9080/profile.mobileconfig"}; !slices.Equal(info.ProfileURLs, want) || len(info.ProfileFingerprint) != 95 {
 		t.Errorf("ca: %+v, want %q and a fingerprint", info, want)
 	}
+	far := profileOps(t, "ca", true)
+	far.addrs = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("8.8.8.8")} }
+	info, err = far.Pair()
+	if err != nil || info.Code == "" || info.ProfileURLs != nil || info.ProfileFingerprint != "" {
+		t.Errorf("no address in range: %+v, %v, want a code and no fingerprint", info, err)
+	}
 	info, err = profileOps(t, "acme", true).Pair()
 	if err != nil || info.ProfileURLs != nil || info.ProfileFingerprint != "" {
 		t.Errorf("acme: %+v, %v, want no profile", info, err)

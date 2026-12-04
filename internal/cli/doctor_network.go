@@ -123,8 +123,14 @@ func checkNetworkCert(ctx context.Context, b doctorBackend, n *config.Network, p
 		return problem(name, levelFail, report.NetworkCert, "could not read the certificate: "+printable(err.Error()), certFix(mode)), true
 	case mode == "ca":
 		from := strings.TrimSuffix(info.URL, "/") + "/profile.mobileconfig"
-		if b.selfAddrs != nil {
-			if urls := proxy.ProfileURLs(b.selfAddrs(), n.AllowRanges(), httpPortOf(info)); len(urls) > 0 {
+		// A core that reports no HTTP port is older and has no profile route
+		// there, so the page's own address stays.
+		addrs := b.profileAddrs
+		if addrs == nil {
+			addrs = b.selfAddrs
+		}
+		if addrs != nil && info.HTTPPort != 0 {
+			if urls := proxy.ProfileURLs(addrs(), n.AllowRanges(), info.HTTPPort); len(urls) > 0 {
 				from = urls[0]
 			}
 		}
@@ -156,15 +162,6 @@ func certProblem(info *control.NetworkInfo) bool {
 		return true
 	}
 	return false
-}
-
-// httpPortOf is the plain-HTTP port the core says it serves on, 80 when it
-// does not say.
-func httpPortOf(info *control.NetworkInfo) int {
-	if info.HTTPPort == 0 {
-		return 80
-	}
-	return info.HTTPPort
 }
 
 func certFix(mode string) string {
@@ -233,6 +230,72 @@ func selfAddrs() []netip.Addr {
 		}
 	}
 	return out
+}
+
+// profileAddrs are the addresses a device could fetch the profile from, the
+// machine's main network address first. See orderProfileAddrs.
+func profileAddrs() []netip.Addr {
+	ifaces, _ := net.Interfaces()
+	var cands []ifaceAddrs
+	for _, ifc := range ifaces {
+		addrs, _ := ifc.Addrs()
+		c := ifaceAddrs{name: ifc.Name, up: ifc.Flags&net.FlagUp != 0}
+		for _, a := range addrs {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				c.addrs = append(c.addrs, p.Addr().Unmap())
+			}
+		}
+		cands = append(cands, c)
+	}
+	var primary []netip.Addr
+	for _, target := range []string{"192.0.2.1:9", "[2001:db8::1]:9"} {
+		// A UDP dial sends nothing; it only picks the route's source address.
+		if conn, err := net.Dial("udp", target); err == nil {
+			if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+				if a, ok := netip.AddrFromSlice(ua.IP); ok {
+					primary = append(primary, a.Unmap())
+				}
+			}
+			conn.Close()
+		}
+	}
+	return orderProfileAddrs(cands, primary)
+}
+
+// ifaceAddrs is an interface's name, whether it is up and its addresses.
+type ifaceAddrs struct {
+	name  string
+	up    bool
+	addrs []netip.Addr
+}
+
+// bridgePrefixes start the names of virtual interfaces that only containers
+// and virtual machines on this machine can reach.
+var bridgePrefixes = []string{"docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "vethernet"}
+
+// orderProfileAddrs flattens the addresses of the interfaces that are up and
+// are not virtual bridges, and puts the primary addresses (the default
+// route's source) first when they are among them.
+func orderProfileAddrs(ifaces []ifaceAddrs, primary []netip.Addr) []netip.Addr {
+	var out []netip.Addr
+	for _, ifc := range ifaces {
+		if !ifc.up {
+			continue
+		}
+		name := strings.ToLower(ifc.name)
+		if slices.ContainsFunc(bridgePrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
+			continue
+		}
+		out = append(out, ifc.addrs...)
+	}
+	var first []netip.Addr
+	for _, p := range primary {
+		if i := slices.Index(out, p); i >= 0 {
+			first = append(first, p)
+			out = slices.Delete(out, i, i+1)
+		}
+	}
+	return append(first, out...)
 }
 
 // dnsTokenPresent reports whether a DNS token is set, in the token file or

@@ -6,6 +6,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,11 @@ func TestNetworkCertificate(t *testing.T) {
 	if c := run(netCfg("ca"), ni("ca", ""), b); c.detail != "local CA (install the profile on each device from http://192.168.77.5:8080/profile.mobileconfig)" {
 		t.Errorf("ca with its own http port: %q", c.detail)
 	}
+	older := ni("ca", "")
+	older.Network.HTTPPort = 0
+	if c := run(netCfg("ca"), older, b); !strings.Contains(c.detail, "https://nearhost.lab.example.dev:8443/profile.mobileconfig") {
+		t.Errorf("ca on a core that reports no http port: %q", c.detail)
+	}
 	if c := run(netCfg("ca"), ni("ca", ""), netBackendOutOfRange(b)); !strings.Contains(c.detail, "https://nearhost.lab.example.dev:8443/profile.mobileconfig") {
 		t.Errorf("ca, no address in range: %q", c.detail)
 	}
@@ -227,5 +233,26 @@ func TestURLPort(t *testing.T) {
 		if got := urlPort(u); got != want {
 			t.Errorf("urlPort(%q) = %d, want %d", u, got, want)
 		}
+	}
+}
+
+func TestOrderProfileAddrs(t *testing.T) {
+	a := netip.MustParseAddr
+	ifaces := []ifaceAddrs{
+		{name: "docker0", up: true, addrs: []netip.Addr{a("172.17.0.1")}},
+		{name: "virbr0", up: true, addrs: []netip.Addr{a("192.168.122.1")}},
+		{name: "vEthernet (WSL)", up: true, addrs: []netip.Addr{a("172.30.0.1")}},
+		{name: "br-1234", up: true, addrs: []netip.Addr{a("172.18.0.1")}},
+		{name: "wlan0", up: false, addrs: []netip.Addr{a("10.9.9.9")}},
+		{name: "tailscale0", up: true, addrs: []netip.Addr{a("100.101.102.103")}},
+		{name: "eth0", up: true, addrs: []netip.Addr{a("192.168.77.5")}},
+	}
+	got := orderProfileAddrs(ifaces, []netip.Addr{a("192.168.77.5"), a("10.1.1.1")})
+	want := []netip.Addr{a("192.168.77.5"), a("100.101.102.103")}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got := orderProfileAddrs(ifaces, nil); !slices.Equal(got, []netip.Addr{a("100.101.102.103"), a("192.168.77.5")}) {
+		t.Errorf("no primary: %v", got)
 	}
 }
