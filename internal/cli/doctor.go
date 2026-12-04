@@ -474,6 +474,8 @@ func checkAgents(ctx context.Context, b doctorBackend, srv config.Server) check 
 				fix = "check that the account " + srv.SSHHost + " logs in as can write ~/.nearhost, then run `nearhost doctor` again"
 			case transport.AgentTooLong:
 				fix = "use an account with a shorter home directory on " + srv.SSHHost + ", or leave it: only coding agents there need it"
+			case transport.AgentWindows:
+				fix = windowsServerStep.Text
 			}
 		}
 		return problem(name, levelWarn, code, err.Error(), fix)
@@ -919,6 +921,9 @@ func diff(want, have []string) (missing, extra []string) {
 	return missing, extra
 }
 
+// windowsServerStep is what to do about a server that runs Windows.
+var windowsServerStep = report.Step{Text: "Use a macOS or Linux machine as the server."}
+
 func checkServer(ctx context.Context, b doctorBackend, srv config.Server) check {
 	name := "server " + srv.Name
 	err := b.checkServer(ctx, srv)
@@ -929,6 +934,11 @@ func checkServer(ctx context.Context, b doctorBackend, srv config.Server) check 
 	var refused *transport.CheckError
 	if errors.As(err, &refused) {
 		detail = refused.Stderr // what OpenSSH printed, as it printed it
+		// Windows' shells refuse the check's command, `true`: ssh reached
+		// the server, which Nearhost does not support.
+		if strings.Contains(refused.Stderr, "is not recognized") {
+			return problem(name, levelFail, report.AgentsWindowsServer, srv.SSHHost+" runs Windows, which Nearhost does not support as a server", windowsServerStep.Text)
+		}
 	}
 	// The code and steps of up's error for a server ssh does not reach.
 	c := problem(name, levelFail, report.SSHUnreachable, detail, sshHint(srv.SSHHost, "run `nearhost doctor` again"))

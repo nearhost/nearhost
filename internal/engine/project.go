@@ -751,10 +751,12 @@ func HostsProblem(name string, err error) *report.Message {
 // needing no hosts entry. Starting a running project again does nothing,
 // so the steps that say to retry are left out; updating the hosts file
 // from a terminal clears the warning (see RecheckHosts), and is the first
-// step unless err's own fix already runs it. err's other steps follow.
+// step unless err's own fix already runs it. err's other steps follow. Its
+// because line says what still works.
 func hostsWarning(name string, err error) *report.Message {
 	m := HostsProblem(name, err)
 	w := retitle(m, m.Title, report.Warning)
+	w.Because("Its network name works; its other names resolve on this machine once the hosts file is updated.")
 	w.Fix = slices.DeleteFunc(w.Fix, func(s report.Step) bool {
 		return s.Command == "" && (s.Text == RetryText || s.Text == RetryThenText)
 	})

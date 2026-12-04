@@ -602,10 +602,17 @@ func TestForwardEventsTellsOfAppliedConfig(t *testing.T) {
 
 // On a networked core a project the hosts file refused runs with a warning.
 // HostsChanged rechecks its hosts, clearing the warning, and does not start
-// it again: its site stays as it was.
+// it again: its site stays as it was. One started by hand, not enabled, is
+// rechecked too.
 func TestCoreHostsChangedRechecksAWarnedProject(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("enabled=%v", enabled), func(t *testing.T) { testCoreHostsChangedRechecks(t, enabled) })
+	}
+}
+
+func testCoreHostsChangedRechecks(t *testing.T, enabled bool) {
 	httpsPort, httpPort := testutil.ProxyPorts(t)
-	p := localProject("storefront", testutil.Upstream(t, "web"), true)
+	p := localProject("storefront", testutil.Upstream(t, "web"), enabled)
 	cfg := &config.Config{Projects: []config.Project{p}, Network: &config.Network{Domain: "lab.example.dev", Certificates: "ca"}}
 	var refuse atomic.Bool
 	refuse.Store(true)

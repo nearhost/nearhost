@@ -14,6 +14,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 
 	"github.com/nearhost/nearhost/api"
+	"github.com/nearhost/nearhost/internal/transport"
 )
 
 // loadSchema returns the control API's schema.
@@ -136,5 +137,29 @@ func TestSchemaIsServed(t *testing.T) {
 	}
 	if !bytes.Equal(body, api.Schema) {
 		t.Fatalf("the body is not the embedded schema (%d bytes, want %d)", len(body), len(api.Schema))
+	}
+}
+
+// The schema's AgentProblem lists every problem the transport reports, so a
+// client that checks the enum accepts each one, a Windows server's included.
+func TestAgentProblemEnumCoversEveryProblem(t *testing.T) {
+	ref := loadSchema(t).Components.Schemas["AgentProblem"]
+	if ref == nil || ref.Value == nil {
+		t.Fatal("the schema has no AgentProblem")
+	}
+	var got []int
+	for _, v := range ref.Value.Enum {
+		n, ok := v.(float64)
+		if !ok {
+			t.Fatalf("enum value %v is not a number", v)
+		}
+		got = append(got, int(n))
+	}
+	var want []int
+	for p := transport.AgentOK; p <= transport.AgentWindows; p++ {
+		want = append(want, int(p))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("AgentProblem enum = %v, want %v", got, want)
 	}
 }

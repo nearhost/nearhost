@@ -185,7 +185,9 @@ func (s *Session) applyAgent(ctx context.Context) {
 func (s *Session) probeWindows(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := s.control(ctx, "--", s.host, "uname", "-s")
+	// It never prompts, nor takes the master's place: with the master gone
+	// it fails, as OpenSFTP does, instead of connecting on its own.
+	cmd := s.control(ctx, "-o", "BatchMode=yes", "-o", "ControlMaster=no", "--", s.host, "uname", "-s")
 	out, err := cmd.CombinedOutput()
 	return err != nil && strings.Contains(string(out), "is not recognized")
 }

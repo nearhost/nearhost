@@ -1432,10 +1432,11 @@ export interface components {
          * @description Why agents on a server cannot reach Nearhost: 0 none, or not tried
          *     yet; 1 ~/.nearhost could not be readied over SFTP; 2 sshd refused
          *     the forward; 3 sshd refused the forward and the socket's path is too
-         *     long.
+         *     long; 4 the server runs Windows, which Nearhost does not support as
+         *     a server.
          * @enum {integer}
          */
-        AgentProblem: 0 | 1 | 2 | 3;
+        AgentProblem: 0 | 1 | 2 | 3 | 4;
         /** @description An open passthrough, with the Go field names. */
         EnginePassthrough: {
             ID: string;

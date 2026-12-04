@@ -920,6 +920,10 @@ func startNetworkedRefused(t *testing.T, refusal error) (*harness, ProjectStatus
 	if !slices.ContainsFunc(st.Problem.Fix, func(s report.Step) bool { return s.Command == "nearhost hosts update" }) {
 		t.Errorf("fix %+v, want a step that runs nearhost hosts update", st.Problem.Fix)
 	}
+	// The warning says what still works.
+	if want := "Its network name works; its other names resolve on this machine once the hosts file is updated."; !strings.HasSuffix(st.Problem.Why, want) {
+		t.Errorf("why %q, want it to end %q", st.Problem.Why, want)
+	}
 	return h, st
 }
 

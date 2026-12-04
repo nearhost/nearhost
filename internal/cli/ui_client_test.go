@@ -21,6 +21,7 @@ import (
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/hosts"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/tui"
 )
@@ -625,6 +626,12 @@ func newHostsHarness(t *testing.T, askErr error) *hostsHarness {
 // not "".
 func newHostsHarnessOf(t *testing.T, askErr error, cfg string) *hostsHarness {
 	t.Helper()
+	return newHostsHarnessWith(t, askErr, cfg, hostsWaitStatus())
+}
+
+// newHostsHarnessWith is newHostsHarnessOf with web's state at first st.
+func newHostsHarnessWith(t *testing.T, askErr error, cfg string, web engine.ProjectStatus) *hostsHarness {
+	t.Helper()
 	h := &hostsHarness{mirrorHarness: newMirrorHarness(t), root: &hostsRoot{askErr: askErr}}
 	h.path = filepath.Join(t.TempDir(), "hosts")
 	if err := os.WriteFile(h.path, []byte("127.0.0.1 localhost\n"), 0o644); err != nil {
@@ -637,7 +644,7 @@ func newHostsHarnessOf(t *testing.T, askErr error, cfg string) *hostsHarness {
 		if cfg != "" {
 			st.Config = cfg
 		}
-		st.Projects["web"] = hostsWaitStatus()
+		st.Projects["web"] = web
 	})
 	h.core.onHosts = func(st *control.State) {
 		st.Projects["web"] = engine.ProjectStatus{State: engine.StateRunning}
@@ -706,6 +713,89 @@ func TestHostsCancelledIsNotAskedAgainUntilAStart(t *testing.T) {
 	}
 	if st := h.b.Status("web"); st.State != engine.StateRunning {
 		t.Errorf("web is %+v after the start", st)
+	}
+}
+
+// hostsWarnedStatus is web as a networked core starts it despite the hosts
+// file's refusal: running, with the hosts warning.
+func hostsWarnedStatus() engine.ProjectStatus {
+	m := report.Warnf(report.HostsNeedsUpdate, "web.test isn't in the hosts file.").
+		Step("Update the hosts file in a terminal:", engine.HostsUpdateCommand)
+	return engine.ProjectStatus{State: engine.StateRunning, Message: m.Title, Problem: m}
+}
+
+// On a networked core a project the hosts file refused runs with the hosts
+// warning. The interface fixes the hosts file for it as for one left
+// stopped: it asks for the password once, writes the block and tells the
+// core, which clears the warning.
+func TestHostsFixedForARunningWarnedProject(t *testing.T) {
+	h := newHostsHarnessWith(t, nil, "", hostsWarnedStatus())
+	testutil.WaitUntil(t, 10*time.Second, func() bool {
+		st := h.b.Status("web")
+		return st.State == engine.StateRunning && st.Problem == nil
+	}, "web to run with no warning")
+	if n := h.root.times(); n != 1 {
+		t.Errorf("asked for the password %d times, want once", n)
+	}
+	if data, _ := os.ReadFile(h.path); !strings.Contains(string(data), "127.0.0.1 web.test") {
+		t.Errorf("the hosts file:\n%s", data)
+	}
+	if got := h.core.asked(); !slices.Contains(got, "HostsChanged") {
+		t.Errorf("the core was asked %q, not told the hosts file changed", got)
+	}
+}
+
+// A running project with the hosts warning is shown running while the fix
+// asks for the password, not starting: it runs.
+func TestHostsStatusLeavesAWarnedProjectRunning(t *testing.T) {
+	b := &clientBackend{hosts: newClientHosts()}
+	b.hosts.fixing["web"] = true
+	st := hostsWarnedStatus()
+	if got := b.hostsStatus("web", st); got.State != engine.StateRunning || got.Problem != st.Problem {
+		t.Errorf("hostsStatus = %+v, want it as the core has it", got)
+	}
+}
+
+// A refused fix leaves a running project with the hosts warning running: its
+// event says why, with no state, and the password is not asked for again.
+func TestHostsRefusedLeavesAWarnedProjectRunning(t *testing.T) {
+	h := newHostsHarnessWith(t, tui.ErrPasswordCancelled, "", engine.ProjectStatus{State: engine.StateRunning})
+	events, unsubscribe := h.b.Events().Subscribe(64)
+	defer unsubscribe()
+	h.core.set(func(st *control.State) { st.Projects["web"] = hostsWarnedStatus() })
+	ev := engine.Event{Message: "something happened"}
+	seq := h.hub.Publish(control.Envelope{Kind: control.KindEvent, Event: &ev})
+	testutil.WaitUntil(t, 10*time.Second, func() bool { return h.b.mirror.seq() >= seq }, "the state after the event")
+	testutil.WaitUntil(t, 10*time.Second, func() bool { return h.root.times() == 1 }, "the password to be asked for")
+	var refusal *engine.Event
+	deadline := time.After(10 * time.Second)
+	for refusal == nil {
+		select {
+		case ev := <-events:
+			if ev.Project == "web" && ev.Report != nil {
+				refusal = &ev
+			}
+		case <-deadline:
+			t.Fatal("no event for the refusal")
+		}
+	}
+	if refusal.State != "" || !strings.Contains(refusal.Message, "you cancelled the password") {
+		t.Errorf("the refusal's event is %+v, want one with no state that says why", *refusal)
+	}
+	if st := h.b.Status("web"); st.State != engine.StateRunning || !engine.IsHostsWarning(st.Problem) {
+		t.Errorf("web is %+v, want running with the hosts warning", st)
+	}
+	if slices.Contains(h.core.asked(), "HostsChanged") {
+		t.Error("the core was told the hosts file changed")
+	}
+	// Each state the core sends asks the fixer to look again; the refusal
+	// stands.
+	h.b.hostsChanged()
+	seq = h.hub.Publish(control.Envelope{Kind: control.KindEvent, Event: &ev})
+	testutil.WaitUntil(t, 10*time.Second, func() bool { return h.b.mirror.seq() >= seq }, "the state after the event")
+	time.Sleep(2 * refreshEvery)
+	if n := h.root.times(); n != 1 {
+		t.Errorf("asked for the password %d times after a refusal, want once", n)
 	}
 }
 
