@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/hosts"
 	"github.com/nearhost/nearhost/internal/proxy"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
@@ -529,6 +531,33 @@ func TestDoctorSuitsTheAgentsFixToTheProblem(t *testing.T) {
 	if !strings.Contains(out, "warn  agents on mini   make /home/dev/.nearhost: permission denied") ||
 		!strings.Contains(out, "can write ~/.nearhost") || strings.Contains(out, "AllowStreamLocalForwarding") {
 		t.Fatalf("doctor printed:\n%s", out)
+	}
+}
+
+// Agents on a Windows server are never told to change sshd_config: the
+// server itself is the problem.
+func TestDoctorSaysAgentsOnAWindowsServerNeedAnotherServer(t *testing.T) {
+	doctorConfig(t)
+	b := healthy().backend()
+	b.checkAgents = func(context.Context, config.Server) error {
+		return &transport.AgentError{Problem: transport.AgentWindows, Msg: "mini.lan runs Windows, which Nearhost does not support as a server"}
+	}
+	out, _ := execute(t, newDoctorCmd(b), "doctor")
+	if !strings.Contains(out, "warn  agents on mini   mini.lan runs Windows") ||
+		!strings.Contains(out, "Use a macOS or Linux machine as the server.") || strings.Contains(out, "AllowStreamLocalForwarding") {
+		t.Fatalf("doctor printed:\n%s", out)
+	}
+}
+
+// A server whose shell is Windows' cmd refuses the check's command `true`.
+// Doctor says the server runs Windows, not that ssh cannot reach it.
+func TestDoctorNamesAWindowsServer(t *testing.T) {
+	c, _ := fakeClient(t, "FAKE_SSH_CHECK_REFUSE='true' is not recognized as an internal or external command,")
+	got := checkServer(context.Background(), doctorBackend{checkServer: c.check}, config.Server{Name: "mini", SSHHost: "mini.lan"})
+	want := []report.Step{{Text: "Use a macOS or Linux machine as the server."}}
+	if got.level != levelFail || got.code != report.AgentsWindowsServer ||
+		got.detail != "mini.lan runs Windows, which Nearhost does not support as a server" || !slices.Equal(got.fixSteps(), want) {
+		t.Errorf("check = %+v, want a failure that names Windows", got)
 	}
 }
 

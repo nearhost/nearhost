@@ -116,6 +116,7 @@ func TestDoctorRowCodes(t *testing.T) {
 	}{
 		{&transport.AgentError{Problem: transport.AgentNotReady, Msg: "could not ready ~/.nearhost"}, report.AgentsNotReady},
 		{&transport.AgentError{Problem: transport.AgentTooLong, Msg: "too long"}, report.AgentsPathTooLong},
+		{&transport.AgentError{Problem: transport.AgentWindows, Msg: "runs Windows"}, report.AgentsWindowsServer},
 		{&transport.AgentError{Msg: "refused"}, report.AgentsRefused},
 		{errors.New("refused"), report.AgentsRefused},
 	} {

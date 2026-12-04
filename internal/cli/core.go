@@ -559,10 +559,10 @@ func (c *coreBackend) Stop() { c.stop() }
 // HostsChanged starts again, side by side, every enabled project that a start
 // left in error, or stopped with a reason, which only a refused hosts file
 // gives (see upPrinter.steps). A running project that a networked core
-// started despite a refused hosts file (see engine.IsHostsWarning) is not
-// started again: its hosts are rechecked, which clears the warning once the
-// file is right. It returns without waiting for them: the client does not
-// wait long, and a start can take a while.
+// started despite a refused hosts file (see engine.IsHostsWarning), enabled
+// or started by hand, is not started again: its hosts are rechecked, which
+// clears the warning once the file is right. It returns without waiting for
+// them: the client does not wait long, and a start can take a while.
 func (c *coreBackend) HostsChanged(context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -570,9 +570,6 @@ func (c *coreBackend) HostsChanged(context.Context) {
 		return
 	}
 	for _, p := range c.eng.Config().Projects {
-		if !p.Enabled {
-			continue
-		}
 		st := c.eng.Status(p.Name)
 		if st.State == engine.StateRunning && engine.IsHostsWarning(st.Problem) {
 			c.retries.Add(1)
@@ -580,6 +577,9 @@ func (c *coreBackend) HostsChanged(context.Context) {
 				defer c.retries.Done()
 				c.eng.RecheckHosts(c.ctx, p.Name) // the outcome is the project's warning
 			}()
+			continue
+		}
+		if !p.Enabled {
 			continue
 		}
 		if st.State != engine.StateError && (st.State != engine.StateStopped || st.Message == "") {

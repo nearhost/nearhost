@@ -17,7 +17,9 @@ import (
 // hosts file lacks stopped, with errHostsNeedTerminal as its problem. The
 // interface has a terminal, so it brings the hosts block up to date itself,
 // asking for the password in its box as it always has, then tells the core,
-// which starts the projects again.
+// which starts the projects again. A networked core starts such a project
+// all the same, with the hosts warning: the interface fixes the file for it
+// too, and the core, told, rechecks its hosts, which clears the warning.
 //
 // A refusal (a cancelled password box, three wrong passwords, a declined
 // Windows prompt) stands as a start's did in the interface's own engine (see
@@ -81,6 +83,23 @@ func (b *clientBackend) waitsOnHosts(name string) bool {
 	return waitsForTerminal(b.mirror.status(name))
 }
 
+// fixesHosts reports whether the fixer brings the hosts file up to date for
+// the project: one the core left stopped waiting on it, or one a networked
+// core started despite its refusal, which runs with the hosts warning.
+func (b *clientBackend) fixesHosts(name string) bool {
+	st := b.mirror.status(name)
+	return waitsForTerminal(st) || warnedForTerminal(st)
+}
+
+// warnedForTerminal reports whether st is a project a networked core started
+// despite the hosts file's refusal (see engine.IsHostsWarning) whose warning
+// says to run `nearhost hosts update`. It runs, so the interface shows it as
+// it is while the fix asks for the password.
+func warnedForTerminal(st engine.ProjectStatus) bool {
+	return st.State == engine.StateRunning && engine.IsHostsWarning(st.Problem) &&
+		slices.ContainsFunc(st.Problem.Fix, func(s report.Step) bool { return s.Command == engine.HostsUpdateCommand })
+}
+
 // waitsForTerminal reports whether st is a project the core left stopped
 // with errHostsNeedTerminal: its problem is hosts.needs-update with a step
 // that runs `nearhost hosts update`, which only that refusal has.
@@ -139,7 +158,7 @@ func (b *clientBackend) fixHostsAsked(ctx context.Context, asked time.Time, star
 	var standing error
 	h.mu.Lock()
 	for _, p := range cfg.Projects {
-		if !p.Enabled || !b.waitsOnHosts(p.Name) {
+		if !p.Enabled || !b.fixesHosts(p.Name) {
 			continue
 		}
 		if r, ok := h.refused[p.Name]; ok && (asked.IsZero() || !asked.After(r.at)) {
@@ -148,11 +167,12 @@ func (b *clientBackend) fixHostsAsked(ctx context.Context, asked time.Time, star
 		}
 		ask = append(ask, p)
 	}
-	// A refusal is forgotten once its project no longer waits: it runs, or
-	// is no longer to be served.
+	// A refusal is forgotten once its project no longer waits: it runs with
+	// no hosts warning, or is no longer to be served.
 	for name := range h.refused {
 		p, ok := cfg.Project(name)
-		if !ok || !p.Enabled || b.mirror.status(name).State == engine.StateRunning {
+		st := b.mirror.status(name)
+		if !ok || !p.Enabled || (st.State == engine.StateRunning && !warnedForTerminal(st)) {
 			delete(h.refused, name)
 		}
 	}
@@ -188,10 +208,16 @@ func (b *clientBackend) fixHostsAsked(ctx context.Context, asked time.Time, star
 			h.mu.Unlock()
 			// A start's refusal is its error, which the interface logs; the
 			// fixer's is logged here, as the engine's start logged it.
+			// A project that runs with the hosts warning still runs: its
+			// event says why and changes no state.
 			if asked.IsZero() {
 				for _, p := range ask {
 					m := hostsNotFixed(p.Name, err)
-					b.bus.Publish(engine.Event{Time: at, Project: p.Name, State: engine.StateStopped, Message: m.Title, Report: m})
+					ev := engine.Event{Time: at, Project: p.Name, State: engine.StateStopped, Message: m.Title, Report: m}
+					if warnedForTerminal(b.mirror.status(p.Name)) {
+						ev.State = ""
+					}
+					b.bus.Publish(ev)
 				}
 			}
 		}

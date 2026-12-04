@@ -230,6 +230,13 @@ func TestAgentReportsAWindowsServer(t *testing.T) {
 	if strings.Contains(readLog(t, log), "-O forward -R") {
 		t.Fatalf("forwarded to Windows:\n%s", readLog(t, log))
 	}
+	// The probe never prompts, nor takes the master's place: with the
+	// master gone it fails instead of connecting on its own.
+	for _, line := range strings.Split(readLog(t, log), "\n") {
+		if strings.HasSuffix(line, " uname -s") && (!strings.Contains(line, "-o BatchMode=yes") || !strings.Contains(line, "-o ControlMaster=no")) {
+			t.Errorf("the probe ran as %q", line)
+		}
+	}
 }
 
 func TestAgentIgnoresAnotherProbeFailure(t *testing.T) {
