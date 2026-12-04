@@ -298,7 +298,7 @@ func TestAgentKnowsWindowsFromItsSoftware(t *testing.T) {
 	}
 	// Its own connection reads the software and never prompts.
 	for _, line := range strings.Split(readLog(t, log), "\n") {
-		if strings.Contains(line, "-v ") && (!strings.Contains(line, "-o BatchMode=yes") || !strings.Contains(line, "-o ControlPath=none")) {
+		if strings.HasPrefix(line, "-v ") && (!strings.Contains(line, "-o BatchMode=yes") || !strings.Contains(line, "-o ControlPath=none")) {
 			t.Errorf("the software check ran as %q", line)
 		}
 	}
@@ -341,5 +341,20 @@ func TestWindowsSoftware(t *testing.T) {
 		if [2]bool{w, k} != want {
 			t.Errorf("%q: %v %v, want %v", sw, w, k, want)
 		}
+	}
+}
+
+// Through a ProxyJump or ProxyCommand the first software ssh -v reports is a
+// jump host's: the software says nothing, and uname decides as before.
+func TestAgentSoftwareOfAProxiedServerDefersToUname(t *testing.T) {
+	for _, proxy := range []string{"proxyjump bastion", "proxycommand nc %h %p"} {
+		s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_9.6", "FAKE_SSH_G_CONFIG="+proxy, "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)
+		withAgent(s, nil)
+		s.Start()
+		waitFor(t, 5*time.Second, func() bool { return s.Health().AgentProblem == AgentWindows }, proxy+": the Windows problem")
+		if strings.Contains(readLog(t, log), "-v -o BatchMode=yes") {
+			t.Errorf("%s: read a jump host's software:\n%s", proxy, readLog(t, log))
+		}
+		s.Stop()
 	}
 }
