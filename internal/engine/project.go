@@ -748,10 +748,20 @@ func HostsProblem(name string, err error) *report.Message {
 
 // hostsWarning is HostsProblem as a warning: the refusal of the hosts file
 // that a project on a networked core starts despite, its network name
-// needing no hosts entry.
+// needing no hosts entry. Starting a running project again does nothing,
+// so the steps that say to retry are left out; updating the hosts file
+// from a terminal clears the warning (see RecheckHosts), and is the first
+// step unless err's own fix already runs it. err's other steps follow.
 func hostsWarning(name string, err error) *report.Message {
 	m := HostsProblem(name, err)
-	return retitle(m, m.Title, report.Warning)
+	w := retitle(m, m.Title, report.Warning)
+	w.Fix = slices.DeleteFunc(w.Fix, func(s report.Step) bool {
+		return s.Command == "" && (s.Text == RetryText || s.Text == RetryThenText)
+	})
+	if !slices.ContainsFunc(w.Fix, func(s report.Step) bool { return s.Command == HostsUpdateCommand }) {
+		w.Fix = slices.Insert(w.Fix, 0, report.Step{Text: "Update the hosts file in a terminal:", Command: HostsUpdateCommand})
+	}
+	return w
 }
 
 // IsHostsWarning reports whether m, the problem of a running project, is a

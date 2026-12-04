@@ -909,6 +909,16 @@ func startNetworkedRefused(t *testing.T, refusal error) (*harness, ProjectStatus
 	if st.Problem == nil || st.Problem.Level != report.Warning {
 		t.Fatalf("problem %+v, want a warning", st.Problem)
 	}
+	// Starting a running project again does nothing: the warning says to
+	// update the hosts file instead.
+	for _, s := range st.Problem.Fix {
+		if s.Text == RetryText || s.Text == RetryThenText {
+			t.Errorf("the warning says to start the project again: %+v", st.Problem.Fix)
+		}
+	}
+	if !slices.ContainsFunc(st.Problem.Fix, func(s report.Step) bool { return s.Command == "nearhost hosts update" }) {
+		t.Errorf("fix %+v, want a step that runs nearhost hosts update", st.Problem.Fix)
+	}
 	return h, st
 }
 
@@ -919,6 +929,11 @@ func TestNetworkedProjectStartsWhenHostsRefuse(t *testing.T) {
 	if st.Problem.Code != report.HostsNeedsUpdate {
 		t.Errorf("code %s, want %s", st.Problem.Code, report.HostsNeedsUpdate)
 	}
+	// The update comes first, and the refusal's own alternative follows.
+	fix := st.Problem.Fix
+	if len(fix) != 2 || fix[0].Command != HostsUpdateCommand || !strings.HasPrefix(fix[1].Text, "Or add its hosts") {
+		t.Errorf("fix %+v, want the update, then adding the hosts by hand", fix)
+	}
 }
 
 // A read-only hosts file is a warning too, keeping its code and its fix.
@@ -928,9 +943,12 @@ func TestNetworkedProjectStartsWhenHostsAreReadOnly(t *testing.T) {
 	if st.Problem.Code != report.HostsReadOnly {
 		t.Errorf("code %s, want %s", st.Problem.Code, report.HostsReadOnly)
 	}
-	want := HostsProblem("app", refusal).Fix
+	want := []report.Step{
+		{Text: "Update the hosts file in a terminal:", Command: "nearhost hosts update"},
+		{Text: "Make it writable:", Command: "sudo chmod u+w /etc/hosts"},
+	}
 	if !slices.Equal(st.Problem.Fix, want) {
-		t.Errorf("fix %+v, want HostsProblem's %+v", st.Problem.Fix, want)
+		t.Errorf("fix %+v, want the update, then the refusal's own fix %+v", st.Problem.Fix, want)
 	}
 }
 
