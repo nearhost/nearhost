@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.18.0](https://github.com/nearhost/nearhost/compare/v0.17.0...v0.18.0) (2026-12-07)
+
+
+### Features
+
+* bring an installed Herdr panel up to date when Nearhost starts ([#768](https://github.com/nearhost/nearhost/issues/768)) ([a59c72d](https://github.com/nearhost/nearhost/commit/a59c72d62f0ce8e9e8856b9e7289f8d7fa1d5901))
+* install Nearhost's Herdr panel into Herdr's mods folder ([#766](https://github.com/nearhost/nearhost/issues/766)) ([58e887c](https://github.com/nearhost/nearhost/commit/58e887c524dc86635ee861b00f5b3a18c29d731b))
+* nearhost herdr install, uninstall and status ([#767](https://github.com/nearhost/nearhost/issues/767)) ([e6dea51](https://github.com/nearhost/nearhost/commit/e6dea51904a44fb1ceac252f27081cf260f8abce))
+
+
+### Bug Fixes
+
+* **cli:** keep a later hosts warning, and log a running warning as a block ([#764](https://github.com/nearhost/nearhost/issues/764)) ([75d4c5f](https://github.com/nearhost/nearhost/commit/75d4c5ffd83936e6795bb7f2d1e43a7d2f995189))
+* **cli:** print the hosts warning once when up starts a networked project ([#758](https://github.com/nearhost/nearhost/issues/758)) ([0067787](https://github.com/nearhost/nearhost/commit/006778790da3f31c71a2f21d807778a99b4c87c3))
+* **pair:** skip more virtual bridges in the profile addresses ([#759](https://github.com/nearhost/nearhost/issues/759)) ([1a8dd4d](https://github.com/nearhost/nearhost/commit/1a8dd4d85e5bf111fdb1e9a05df052460ccf1de7))
+* **skill:** say tablet for a paired device ([#760](https://github.com/nearhost/nearhost/issues/760)) ([9ee78a1](https://github.com/nearhost/nearhost/commit/9ee78a1e3c341cb5471a9a489884b43d35e50de7))
+* **skill:** tidy the core choice and close-all edge cases ([#761](https://github.com/nearhost/nearhost/issues/761)) ([74ff8b2](https://github.com/nearhost/nearhost/commit/74ff8b25d99018fb543b3da85e6320cbdfd84324))
+* **tui:** show a running project's warning in the warning colour ([#757](https://github.com/nearhost/nearhost/issues/757)) ([53530dd](https://github.com/nearhost/nearhost/commit/53530dd4b8f016616440e7d91970513083f3c0e3))
+
 ## [0.17.0](https://github.com/nearhost/nearhost/compare/v0.16.0...v0.17.0) (2026-12-07)
 
 
