@@ -474,7 +474,11 @@ func (m *Model) enter() tea.Cmd {
 // wheel moves the selection when the pointer is over the sidebar, and
 // scrolls the log when it is over the main panel. With a form open, a notch
 // anywhere is up or down in the form, which moves the selection of its list.
+// A notch on the toast does nothing, as a click there does.
 func (m *Model) wheel(mouse tea.Mouse) tea.Cmd {
+	if m.onToast(point{mouse.X, mouse.Y}) {
+		return nil // the toast hides what is under it
+	}
 	if m.password != nil || m.quitBox != nil || m.alertBox != nil {
 		return nil
 	}
@@ -491,7 +495,7 @@ func (m *Model) wheel(mouse tea.Mouse) tea.Cmd {
 		return nil
 	}
 	if m.logView == nil {
-		if a, ok := tagAt(m.screenLines(), point{mouse.X, mouse.Y}); ok && a.list == "sidebar" && (a.kind == actItem || a.kind == actScroll) {
+		if a, ok := tagAt(m.screenLines(), point{mouse.X, mouse.Y}); ok && (a.list == "sidebar" && (a.kind == actItem || a.kind == actScroll) || a.list == filterList) {
 			switch mouse.Button {
 			case tea.MouseWheelUp:
 				m.move(-1)

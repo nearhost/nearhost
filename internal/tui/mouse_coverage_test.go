@@ -108,6 +108,9 @@ func mainControls(t *testing.T, c *controls, m *Model) {
 	// it, and the pinned rows below it.
 	all, list := m.sideLines(m.sideWidth()), m.listHeight(height)
 	top := sidebarTop(all, m.sel, list)
+	if (m.filtering || m.query() != "") && top == 0 {
+		c.field(filterList, filterField)
+	}
 	for _, l := range all[top:min(top+list, len(all))] {
 		if l.key != "" {
 			c.list("sidebar", l.key)

@@ -133,6 +133,12 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 		ms.lastAt = time.Time{}
 		return m.copySelection()
 	}
+	if m.onToast(ms.to) {
+		// The toast hides what is under it, so a click on it does nothing
+		// there.
+		ms.lastAt, ms.lastTag = time.Time{}, action{}
+		return nil
+	}
 	lines := m.screenLines()
 	// The second click of a double-click on a control: the first did what
 	// the control does, and may have changed what is under the pointer, as
@@ -142,7 +148,9 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 	second := ms.to == ms.lastClick && ms.lastTag != (action{}) && at.Sub(ms.lastAt) <= doubleClick
 	if a, ok := tagAt(lines, ms.to); ok {
 		// A control: a second click on it soon after the first is a
-		// double-click, for the controls that take one.
+		// double-click, for the controls that take one. On a key, every
+		// click of a quick run after the first is part of the same
+		// double-click, so a triple-click presses the key once.
 		double := second && a == ms.lastTag
 		if second && !double {
 			ms.lastAt, ms.lastTag = time.Time{}, action{}
@@ -150,7 +158,7 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 		}
 		ms.lastClick, ms.lastAt, ms.lastTag = ms.to, at, a
 		ms.pending, ms.pendingAt = "", time.Time{} // an address needs its two clicks in a row
-		if double {
+		if double && a.kind != actKey {
 			ms.lastAt = time.Time{}
 		}
 		return m.clickAction(a, double)

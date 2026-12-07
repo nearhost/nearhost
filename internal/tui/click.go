@@ -28,7 +28,7 @@ func (m *Model) clickAction(a action, double bool) tea.Cmd {
 		// The alert box takes a click on a key and nothing else: it has no
 		// items, fields or anything to scroll.
 		return m.clickKey(a, double)
-	case m.quitBox != nil:
+	case m.quitBox != nil && !m.quitting:
 		// The quit box takes a click on a key or one of its items. The
 		// second click of a double-click on an item does nothing: the first
 		// chose or ticked it.
@@ -49,6 +49,9 @@ func (m *Model) clickAction(a action, double bool) tea.Cmd {
 		return m.form.click(a, double)
 	case m.logView != nil:
 		return m.clickKey(a, double)
+	}
+	if a.kind == actField && a.list == filterList {
+		return m.clickFilter(a)
 	}
 	if a.kind == actItem {
 		switch a.list {
