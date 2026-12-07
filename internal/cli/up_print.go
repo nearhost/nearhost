@@ -29,6 +29,9 @@ type upPrinter struct {
 	advise bool
 	// shown is the last state line printed for each project.
 	shown map[string]string
+	// stateWarned is the title of the warning the last state line of each
+	// running project printed, until the event that repeats it is skipped.
+	stateWarned map[string]string
 	// keepRunning is set for a core that keeps going with nothing to
 	// serve and that Ctrl-C does not reach, as it runs in the background:
 	// the summary then never says it is stopping, nor to press Ctrl-C, and
@@ -74,14 +77,22 @@ func (p *upPrinter) writeEvent(ev engine.Event) {
 		msg = strings.TrimPrefix(msg, ev.Server+": ") // the session names itself
 	}
 	if ev.State == "" {
+		if ev.Report != nil && ev.Project != "" && p.stateWarned[ev.Project] == ev.Report.Title {
+			delete(p.stateWarned, ev.Project)
+			return // the state line just printed this warning
+		}
 		msg = proxy.PlainLog(msg)
 	} else {
+		// A running project's warning, such as a refused hosts file on a
+		// networked core, is the reason of its state line; the event of its
+		// own that follows says the same, so it is skipped (see below).
+		if p.stateWarned == nil {
+			p.stateWarned = map[string]string{}
+		}
 		if ev.State == engine.StateRunning && ev.Report != nil && ev.Report.Level == report.Warning {
-			// A running project's warning, such as a refused hosts file on a
-			// networked core, comes as an event of its own right after; the
-			// state line leaves it to that, so it is printed once.
-			msg = "state: " + string(ev.State)
-			ev.Report = nil
+			p.stateWarned[ev.Project] = ev.Report.Title
+		} else {
+			delete(p.stateWarned, ev.Project)
 		}
 		// The same state comes again when its reason changes (a server that
 		// keeps failing differently, a port whose holder was found): each
@@ -119,6 +130,10 @@ func (p *upPrinter) writeEvent(ev engine.Event) {
 	} else if ev.State == "" && ev.Report != nil {
 		// In a terminal, a warning or an error is an event line like any
 		// other, which keeps its time, with what to do under it.
+		p.writeSteps(ev.Report.Fix)
+	}
+	if ev.State == engine.StateRunning && p.stateWarned[ev.Project] != "" && ev.Report != nil {
+		// The warning's own event is skipped, so its steps go here.
 		p.writeSteps(ev.Report.Fix)
 	}
 	if ev.State != "" && p.advise {
