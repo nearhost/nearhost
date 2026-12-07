@@ -6,6 +6,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -243,10 +244,23 @@ func TestOrderProfileAddrs(t *testing.T) {
 		{name: "virbr0", up: true, addrs: []netip.Addr{a("192.168.122.1")}},
 		{name: "vEthernet (WSL)", up: true, addrs: []netip.Addr{a("172.30.0.1")}},
 		{name: "br-1234", up: true, addrs: []netip.Addr{a("172.18.0.1")}},
+		{name: "podman1", up: true, addrs: []netip.Addr{a("10.88.0.1")}},
+		{name: "cni0", up: true, addrs: []netip.Addr{a("10.244.0.1")}},
+		{name: "flannel.1", up: true, addrs: []netip.Addr{a("10.244.1.0")}},
+		{name: "lxcbr0", up: true, addrs: []netip.Addr{a("10.0.3.1")}},
+		{name: "lxdbr0", up: true, addrs: []netip.Addr{a("10.60.0.1")}},
+		{name: "bridge100", up: true, addrs: []netip.Addr{a("192.168.64.1")}},
 		{name: "wlan0", up: false, addrs: []netip.Addr{a("10.9.9.9")}},
 		{name: "tailscale0", up: true, addrs: []netip.Addr{a("100.101.102.103")}},
 		{name: "eth0", up: true, addrs: []netip.Addr{a("192.168.77.5")}},
 	}
+	// macOS skips its bridges; elsewhere bridge100 may be the real network.
+	profileGOOS = "linux"
+	t.Cleanup(func() { profileGOOS = runtime.GOOS })
+	if got := orderProfileAddrs(ifaces, nil); !slices.Contains(got, a("192.168.64.1")) {
+		t.Errorf("on linux a bridge named bridge100 was skipped: %v", got)
+	}
+	profileGOOS = "darwin"
 	got := orderProfileAddrs(ifaces, []netip.Addr{a("192.168.77.5"), a("10.1.1.1")})
 	want := []netip.Addr{a("192.168.77.5"), a("100.101.102.103")}
 	if !slices.Equal(got, want) {
@@ -254,5 +268,23 @@ func TestOrderProfileAddrs(t *testing.T) {
 	}
 	if got := orderProfileAddrs(ifaces, nil); !slices.Equal(got, []netip.Addr{a("100.101.102.103"), a("192.168.77.5")}) {
 		t.Errorf("no primary: %v", got)
+	}
+}
+
+// An address on two interfaces is listed once, whether or not it is primary.
+func TestOrderProfileAddrsListsAnAddressOnce(t *testing.T) {
+	a := netip.MustParseAddr
+	ifaces := []ifaceAddrs{
+		{name: "en0", up: true, addrs: []netip.Addr{a("192.168.77.5"), a("100.64.0.2")}},
+		{name: "en1", up: true, addrs: []netip.Addr{a("192.168.77.5"), a("10.0.0.7")}},
+		{name: "utun4", up: true, addrs: []netip.Addr{a("100.64.0.2")}},
+	}
+	want := []netip.Addr{a("192.168.77.5"), a("100.64.0.2"), a("10.0.0.7")}
+	if got := orderProfileAddrs(ifaces, nil); !slices.Equal(got, want) {
+		t.Errorf("no primary: got %v, want %v", got, want)
+	}
+	want = []netip.Addr{a("192.168.77.5"), a("100.64.0.2"), a("10.0.0.7")}
+	if got := orderProfileAddrs(ifaces, []netip.Addr{a("192.168.77.5"), a("192.168.77.5")}); !slices.Equal(got, want) {
+		t.Errorf("primary: got %v, want %v", got, want)
 	}
 }

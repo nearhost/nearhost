@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -271,7 +272,18 @@ type ifaceAddrs struct {
 
 // bridgePrefixes start the names of virtual interfaces that only containers
 // and virtual machines on this machine can reach.
-var bridgePrefixes = []string{"docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "vethernet"}
+var bridgePrefixes = []string{"docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "vethernet",
+	"podman", "cni", "flannel", "lxcbr", "lxdbr"}
+
+// darwinBridgePrefix starts the names of the bridges macOS makes for Internet
+// Sharing and virtual machines, such as bridge100. It is skipped on macOS
+// only: elsewhere a bridge named bridge0 can be the real network, which a
+// machine bridges its ethernet into.
+const darwinBridgePrefix = "bridge"
+
+// profileGOOS is the operating system whose interface names are skipped, a
+// var so tests can pick one.
+var profileGOOS = runtime.GOOS
 
 // orderProfileAddrs flattens the addresses of the interfaces that are up and
 // are not virtual bridges, and puts the primary addresses (the default
@@ -283,14 +295,19 @@ func orderProfileAddrs(ifaces []ifaceAddrs, primary []netip.Addr) []netip.Addr {
 			continue
 		}
 		name := strings.ToLower(ifc.name)
-		if slices.ContainsFunc(bridgePrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
+		if slices.ContainsFunc(bridgePrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) ||
+			profileGOOS == "darwin" && strings.HasPrefix(name, darwinBridgePrefix) {
 			continue
 		}
-		out = append(out, ifc.addrs...)
+		for _, a := range ifc.addrs {
+			if !slices.Contains(out, a) { // one address on two interfaces is listed once
+				out = append(out, a)
+			}
+		}
 	}
 	var first []netip.Addr
 	for _, p := range primary {
-		if i := slices.Index(out, p); i >= 0 {
+		if i := slices.Index(out, p); i >= 0 && !slices.Contains(first, p) {
 			first = append(first, p)
 			out = slices.Delete(out, i, i+1)
 		}
