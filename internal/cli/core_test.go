@@ -276,7 +276,13 @@ func TestUpLogsAnInvalidConfigAndKeepsServing(t *testing.T) {
 	u.noHosts = true
 	u.start()
 	u.waitFor("Serving until interrupted")
-	if err := os.WriteFile(u.cfgPath, []byte("projects: [oops\n"), 0o644); err != nil {
+	// Written whole and renamed into place: a write in place can be seen
+	// empty first, which the watcher reports as a change of its own.
+	tmp := u.cfgPath + ".new"
+	if err := os.WriteFile(tmp, []byte("projects: [oops\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, u.cfgPath); err != nil {
 		t.Fatal(err)
 	}
 	const kept = "; still serving the last good config\n"
