@@ -397,6 +397,7 @@ func TestRerunAfterADroppedFileWasRemoved(t *testing.T) {
 		t.Fatalf("installing again: %+v, %v", st, err)
 	}
 }
+
 // recorded writes a herdr.json naming home and returns its path.
 func recorded(t *testing.T, home string) string {
 	t.Helper()
@@ -471,6 +472,25 @@ func TestCatchUpSkips(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(modDir(home), "main.js")); !os.IsNotExist(err) {
 			t.Fatalf("CatchUp wrote into a foreign folder: %v", err)
+		}
+	})
+	t.Run("older", func(t *testing.T) {
+		// A core from an older binary, such as a stable build beside a
+		// beta, leaves a newer panel alone.
+		home := herdrHome(t)
+		mustInstall(t, home, panel("0.3.0-beta.1", "main.js"))
+		if m := CatchUp(recorded(t, home), next); m != nil {
+			t.Fatalf("CatchUp = %v", m)
+		}
+		if st := inspect(t, home); st.Version != "0.3.0-beta.1" {
+			t.Fatalf("Inspect = %+v", st)
+		}
+	})
+	t.Run("beta to release", func(t *testing.T) {
+		home := herdrHome(t)
+		mustInstall(t, home, panel("0.2.0-beta.3", "main.js"))
+		if m := CatchUp(recorded(t, home), next); m == nil || m.Code != report.HerdrUpdated {
+			t.Fatalf("CatchUp = %v", m)
 		}
 	})
 	t.Run("same version", func(t *testing.T) {

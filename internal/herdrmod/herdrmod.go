@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/nearhost/herdr"
+	"golang.org/x/mod/semver"
 
 	"github.com/nearhost/nearhost/internal/report"
 )
@@ -364,11 +365,18 @@ func RecordedHome(statePath string) string {
 	return home
 }
 
+// newer reports whether version a is newer than b, by semver. A version
+// that isn't semver is never newer, so an odd marker is left alone.
+func newer(a, b string) bool {
+	a, b = "v"+strings.TrimPrefix(a, "v"), "v"+strings.TrimPrefix(b, "v")
+	return semver.IsValid(a) && semver.IsValid(b) && semver.Compare(a, b) > 0
+}
+
 // CatchUp brings the panel installed in the Herdr home statePath records up
 // to p, for a Nearhost that starts after an update. It returns what to log,
-// or nil when it did nothing. It never creates a panel, and leaves a linked,
-// foreign or missing one alone without a word; a panel changed by hand is
-// left alone with a note.
+// or nil when it did nothing. It never creates a panel or puts an older
+// one in place of a newer one, and leaves a linked, foreign or missing one
+// alone without a word; a panel changed by hand is left alone with a note.
 func CatchUp(statePath string, p Panel) *report.Message {
 	home := RecordedHome(statePath)
 	if home == "" {
@@ -384,7 +392,7 @@ func CatchUp(statePath string, p Panel) *report.Message {
 		return report.Notef(report.HerdrChanged, "The Herdr panel was changed by hand, so it wasn't updated.").
 			Because("%s differs from what Nearhost installed: %s.", st.Dir, strings.Join(st.Changed, ", ")).
 			Step("To replace it with this Nearhost's panel:", "nearhost herdr install --force")
-	case st.Kind != Installed, st.Version == p.Version:
+	case st.Kind != Installed, !newer(p.Version, st.Version):
 		return nil
 	}
 	if _, err := Install(home, p, false); err != nil {
