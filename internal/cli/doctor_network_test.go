@@ -6,7 +6,6 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"net/netip"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -255,18 +254,15 @@ func TestOrderProfileAddrs(t *testing.T) {
 		{name: "eth0", up: true, addrs: []netip.Addr{a("192.168.77.5")}},
 	}
 	// macOS skips its bridges; elsewhere bridge100 may be the real network.
-	profileGOOS = "linux"
-	t.Cleanup(func() { profileGOOS = runtime.GOOS })
-	if got := orderProfileAddrs(ifaces, nil); !slices.Contains(got, a("192.168.64.1")) {
+	if got := orderProfileAddrs("linux", ifaces, nil); !slices.Contains(got, a("192.168.64.1")) {
 		t.Errorf("on linux a bridge named bridge100 was skipped: %v", got)
 	}
-	profileGOOS = "darwin"
-	got := orderProfileAddrs(ifaces, []netip.Addr{a("192.168.77.5"), a("10.1.1.1")})
+	got := orderProfileAddrs("darwin", ifaces, []netip.Addr{a("192.168.77.5"), a("10.1.1.1")})
 	want := []netip.Addr{a("192.168.77.5"), a("100.101.102.103")}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if got := orderProfileAddrs(ifaces, nil); !slices.Equal(got, []netip.Addr{a("100.101.102.103"), a("192.168.77.5")}) {
+	if got := orderProfileAddrs("darwin", ifaces, nil); !slices.Equal(got, []netip.Addr{a("100.101.102.103"), a("192.168.77.5")}) {
 		t.Errorf("no primary: %v", got)
 	}
 }
@@ -280,11 +276,25 @@ func TestOrderProfileAddrsListsAnAddressOnce(t *testing.T) {
 		{name: "utun4", up: true, addrs: []netip.Addr{a("100.64.0.2")}},
 	}
 	want := []netip.Addr{a("192.168.77.5"), a("100.64.0.2"), a("10.0.0.7")}
-	if got := orderProfileAddrs(ifaces, nil); !slices.Equal(got, want) {
+	if got := orderProfileAddrs("darwin", ifaces, nil); !slices.Equal(got, want) {
 		t.Errorf("no primary: got %v, want %v", got, want)
 	}
 	want = []netip.Addr{a("192.168.77.5"), a("100.64.0.2"), a("10.0.0.7")}
-	if got := orderProfileAddrs(ifaces, []netip.Addr{a("192.168.77.5"), a("192.168.77.5")}); !slices.Equal(got, want) {
+	if got := orderProfileAddrs("darwin", ifaces, []netip.Addr{a("192.168.77.5"), a("192.168.77.5")}); !slices.Equal(got, want) {
 		t.Errorf("primary: got %v, want %v", got, want)
+	}
+}
+
+// The interface that holds the default route's address stays, though its name
+// is a bridge's: a Mac on a Thunderbolt Bridge.
+func TestOrderProfileAddrsKeepsTheInterfaceOfThePrimaryAddress(t *testing.T) {
+	a := netip.MustParseAddr
+	ifaces := []ifaceAddrs{
+		{name: "bridge0", up: true, addrs: []netip.Addr{a("192.168.1.9")}},
+		{name: "bridge100", up: true, addrs: []netip.Addr{a("192.168.64.1")}},
+	}
+	want := []netip.Addr{a("192.168.1.9")}
+	if got := orderProfileAddrs("darwin", ifaces, []netip.Addr{a("192.168.1.9")}); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }

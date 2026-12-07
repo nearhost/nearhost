@@ -260,7 +260,7 @@ func profileAddrs() []netip.Addr {
 			conn.Close()
 		}
 	}
-	return orderProfileAddrs(cands, primary)
+	return orderProfileAddrs(runtime.GOOS, cands, primary)
 }
 
 // ifaceAddrs is an interface's name, whether it is up and its addresses.
@@ -281,22 +281,21 @@ var bridgePrefixes = []string{"docker", "br-", "veth", "virbr", "vmnet", "vboxne
 // machine bridges its ethernet into.
 const darwinBridgePrefix = "bridge"
 
-// profileGOOS is the operating system whose interface names are skipped, a
-// var so tests can pick one.
-var profileGOOS = runtime.GOOS
-
 // orderProfileAddrs flattens the addresses of the interfaces that are up and
-// are not virtual bridges, and puts the primary addresses (the default
+// are not virtual bridges on goos (one that holds a primary address is kept), and puts the primary addresses (the default
 // route's source) first when they are among them.
-func orderProfileAddrs(ifaces []ifaceAddrs, primary []netip.Addr) []netip.Addr {
+func orderProfileAddrs(goos string, ifaces []ifaceAddrs, primary []netip.Addr) []netip.Addr {
 	var out []netip.Addr
 	for _, ifc := range ifaces {
 		if !ifc.up {
 			continue
 		}
 		name := strings.ToLower(ifc.name)
-		if slices.ContainsFunc(bridgePrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) ||
-			profileGOOS == "darwin" && strings.HasPrefix(name, darwinBridgePrefix) {
+		virtual := slices.ContainsFunc(bridgePrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) ||
+			goos == "darwin" && strings.HasPrefix(name, darwinBridgePrefix)
+		// The default route's own interface stays, whatever it is called: a
+		// Mac on a Thunderbolt Bridge reaches the network through bridge0.
+		if virtual && !slices.ContainsFunc(ifc.addrs, func(a netip.Addr) bool { return slices.Contains(primary, a) }) {
 			continue
 		}
 		for _, a := range ifc.addrs {
