@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -319,6 +320,24 @@ func TestTextFieldClickAtClamps(t *testing.T) {
 		f.clickAt(c.at)
 		if f.cur != c.want {
 			t.Errorf("clickAt(%d) put the cursor at %d, want %d", c.at, f.cur, c.want)
+		}
+	}
+}
+
+// An unfocused field, even an empty one, has a tagged cell after its text,
+// so a click there reaches the field with the end of the text as the place.
+func TestTextFieldEndCellWithoutFocus(t *testing.T) {
+	for _, value := range []string{"", "héllo"} {
+		f := &textField{}
+		f.set(value)
+		n := len([]rune(value))
+		lines := uv.NewStyledString(f.viewTagged(false, "l", "i")).Lines(ansi.WcWidth)
+		if len(lines) != 1 {
+			t.Fatalf("%q drew %d lines", value, len(lines))
+		}
+		a, ok := tagAt(lines, point{n, 0})
+		if !ok || a.kind != actField || a.at != n {
+			t.Errorf("%q: the cell after the text is %v, %v; want a field at %d", value, a, ok, n)
 		}
 	}
 }

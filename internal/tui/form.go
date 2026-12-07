@@ -166,8 +166,7 @@ func (f *textField) view(focused bool) string {
 // viewTagged draws the field as view does, with each character's cell a
 // click on item id of list at that character's index in runes, and the cell
 // after the text, one at the end of the text: the cursor's bar, or a blank
-// when the cursor is elsewhere. That cell is drawn only while the field has
-// the focus.
+// when the field has no focus or the cursor is elsewhere.
 func (f *textField) viewTagged(focused bool, list, id string) string {
 	cur := -1
 	if focused {
@@ -188,11 +187,11 @@ func (f *textField) viewTagged(focused bool, list, id string) string {
 		}
 		i++
 	}
+	end := " " // a click past the end
 	if focused && cur == i {
-		sb.WriteString(tagField(list, id, i, styleBeacon.Render("▏")))
-	} else if focused {
-		sb.WriteString(tagField(list, id, i, " ")) // a click past the end
+		end = styleBeacon.Render("▏")
 	}
+	sb.WriteString(tagField(list, id, i, end))
 	return sb.String()
 }
 

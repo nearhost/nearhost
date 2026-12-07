@@ -385,6 +385,21 @@ func TestWheelOverSidebarMovesSelection(t *testing.T) {
 	}
 }
 
+// The tags behind an open box are gone, so only the box's own controls act.
+func TestNoTagsBehindABox(t *testing.T) {
+	m, _ := serverFormModel(t)
+	x, y := sideRow(t, m, "website")
+	if a, ok := tagAt(m.screenLines(), point{x + 1, y}); ok {
+		t.Errorf("the sidebar row behind the form has the tag %v", a)
+	}
+	q, _ := askingModel(t)
+	press(q, "q")
+	x, y = sideRow(t, q, "website")
+	if a, ok := tagAt(q.screenLines(), point{x + 1, y}); ok {
+		t.Errorf("the sidebar row behind the quit box has the tag %v", a)
+	}
+}
+
 // With a form open, a click on a sidebar row behind it does nothing: the
 // tags behind a box are gone, so the selection and the form stay.
 func TestClickBehindABoxDoesNothing(t *testing.T) {
