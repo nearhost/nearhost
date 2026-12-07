@@ -706,3 +706,22 @@ func TestEngineOptionsCarryTheVersion(t *testing.T) {
 		t.Errorf("Version = %q, want %q", opts.Version, Version)
 	}
 }
+
+// On a networked config a refused hosts file is only a warning: the project
+// runs, and up prints the warning once.
+func TestUpOnANetworkedConfigPrintsTheHostsWarningOnce(t *testing.T) {
+	u := newUpRun(t, &config.Config{
+		Projects: []config.Project{localProject("one", testutil.Upstream(t, "one"), true)},
+		Network:  &config.Network{Domain: "lab.example.dev", Certificates: "ca"},
+	})
+	u.hostsErr = errors.New("sudo: a password is required")
+	u.start()
+	u.waitFor("Serving until")
+	out := u.out.String()
+	if n := strings.Count(out, "the hosts file was not updated"); n != 1 {
+		t.Errorf("the hosts warning was printed %d times:\n%s", n, out)
+	}
+	if err := u.stop(); err != nil {
+		t.Fatalf("up returned %v", err)
+	}
+}
