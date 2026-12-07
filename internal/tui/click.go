@@ -28,7 +28,24 @@ func (m *Model) clickAction(a action, double bool) tea.Cmd {
 	case m.logView != nil:
 		return m.clickKey(a, double)
 	}
+	if a.kind == actItem && a.list == "sidebar" {
+		return m.clickSidebar(a, double)
+	}
 	return m.clickKey(a, double)
+}
+
+// clickSidebar selects the row of a click on the sidebar. The second click
+// of a double-click on a server's row also collapses or expands it; on any
+// other row it does nothing more, as a double-click never starts or stops a
+// project.
+func (m *Model) clickSidebar(a action, double bool) tea.Cmd {
+	m.selectRow(a.id)
+	if double {
+		if kind, name := m.selected(); kind == rowServer {
+			m.collapsed[name] = !m.collapsed[name]
+		}
+	}
+	return nil
 }
 
 // clickKey presses the key of a click on a key, and does nothing for any

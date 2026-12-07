@@ -6,7 +6,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
+	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/engine"
 )
 
@@ -255,5 +257,133 @@ func TestDoubleClickOnABoxKeyStopsAtTheBox(t *testing.T) {
 	run(m, click(m, x, y))
 	if !m.showHelp {
 		t.Error("a later click on the control did nothing")
+	}
+}
+
+// sideRow is where the sidebar row that shows text is on the screen.
+func sideRow(t *testing.T, m *Model, text string) (int, int) {
+	t.Helper()
+	for y, l := range strings.Split(screen(m), "\n") {
+		if i := strings.Index(l, text); i >= 0 && ansi.StringWidth(l[:i]) < m.sideWidth() {
+			return ansi.StringWidth(l[:i]), y
+		}
+	}
+	t.Fatalf("%q is not in the sidebar:\n%s", text, screen(m))
+	return 0, 0
+}
+
+// A click on a row of the sidebar selects it: a project, a server, Home
+// and the pinned rows.
+func TestClickSidebarRowSelects(t *testing.T) {
+	for _, c := range []struct{ text, key string }{
+		{"website", rowKey(rowProject, "website")},
+		{"mini", rowKey(rowServer, "mini")},
+		{"passthroughs", "passthroughs"},
+		{"documents", "documents"},
+		{"home", homeKey},
+	} {
+		m := sized(newFake(t, sampleConfig()))
+		m.sel = rowKey(rowProject, "myapp")
+		x, y := sideRow(t, m, c.text)
+		run(m, click(m, x+1, y))
+		if m.sel != c.key {
+			t.Errorf("a click on %q selected %q, want %q", c.text, m.sel, c.key)
+		}
+		// Anywhere along the row.
+		m.sel = rowKey(rowProject, "myapp")
+		run(m, click(m, m.sideWidth()-1, y))
+		if m.sel != c.key {
+			t.Errorf("a click at the end of the %q row selected %q, want %q", c.text, m.sel, c.key)
+		}
+	}
+}
+
+// A double-click on a server's row collapses it, and another expands it.
+func TestDoubleClickServerCollapses(t *testing.T) {
+	m := sized(newFake(t, sampleConfig()))
+	stopClock(m)
+	x, y := sideRow(t, m, "mini")
+	run(m, click(m, x, y))
+	if m.collapsed["mini"] {
+		t.Fatal("one click collapsed the server")
+	}
+	run(m, click(m, x, y))
+	if !m.collapsed["mini"] || m.sel != rowKey(rowServer, "mini") {
+		t.Fatalf("a double-click left collapsed=%v, selected %q", m.collapsed["mini"], m.sel)
+	}
+	m.now = func() time.Time { return time.Now().Add(time.Hour) }
+	stopClock(m)
+	run(m, click(m, x, y))
+	run(m, click(m, x, y))
+	if m.collapsed["mini"] {
+		t.Error("a second double-click did not expand the server")
+	}
+}
+
+// A double-click on a running project leaves it running and selected.
+func TestDoubleClickRunningProjectDoesNotStop(t *testing.T) {
+	f := newFake(t, sampleConfig())
+	f.setState("website", engine.ProjectStatus{State: engine.StateRunning})
+	m := sized(f)
+	stopClock(m)
+	x, y := sideRow(t, m, "website")
+	run(m, click(m, x, y))
+	run(m, click(m, x, y))
+	if len(f.stopped) != 0 || len(f.started) != 0 {
+		t.Errorf("stopped %v, started %v", f.stopped, f.started)
+	}
+	if m.sel != rowKey(rowProject, "website") {
+		t.Errorf("selected %q", m.sel)
+	}
+}
+
+// A double-click on a project row copies no word.
+func TestDoubleClickRowCopiesNoWord(t *testing.T) {
+	m := sized(newFake(t, sampleConfig()))
+	stopClock(m)
+	x, y := sideRow(t, m, "website")
+	run(m, click(m, x+1, y))
+	if got := clipboard(click(m, x+1, y)); got != "" {
+		t.Errorf("the double-click copied %q", got)
+	}
+}
+
+// One notch of the wheel over the sidebar moves the selection as down and up
+// do, over a row or a blank line, and leaves the log where selectRow put it.
+func TestWheelOverSidebarMovesSelection(t *testing.T) {
+	m := sized(newFake(t, sampleConfig()))
+	_, y := sideRow(t, m, "website")
+	m.Update(tea.MouseWheelMsg{X: 3, Y: y, Button: tea.MouseWheelDown})
+	if m.sel != rowKey(rowServer, config.LocalServer) {
+		t.Fatalf("selected %q after one notch down", m.sel)
+	}
+	m.Update(tea.MouseWheelMsg{X: 3, Y: y, Button: tea.MouseWheelDown})
+	if m.sel != rowKey(rowProject, "website") || m.scroll != 0 {
+		t.Fatalf("selected %q, scroll %d", m.sel, m.scroll)
+	}
+	// The blank line under Home.
+	m.Update(tea.MouseWheelMsg{X: 3, Y: bodyTop + 1, Button: tea.MouseWheelUp})
+	if m.sel != rowKey(rowServer, config.LocalServer) {
+		t.Errorf("a notch up over the blank line selected %q", m.sel)
+	}
+	// Over the main panel the wheel still scrolls the log.
+	m.sel = rowKey(rowProject, "website")
+	m.Update(tea.MouseWheelMsg{X: m.mainX() + 5, Y: bodyTop + 3, Button: tea.MouseWheelDown})
+	if m.sel != rowKey(rowProject, "website") {
+		t.Errorf("the wheel over the main panel moved the selection to %q", m.sel)
+	}
+}
+
+// While filtering, a click on a filtered row selects it.
+func TestClickFilterLine(t *testing.T) {
+	m := sized(newFake(t, sampleConfig()))
+	press(m, "/")
+	for _, r := range "app" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	x, y := sideRow(t, m, "myapp")
+	run(m, click(m, x, y))
+	if m.sel != rowKey(rowProject, "myapp") {
+		t.Errorf("selected %q", m.sel)
 	}
 }

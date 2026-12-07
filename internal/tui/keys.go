@@ -453,24 +453,22 @@ func (m *Model) enter() tea.Cmd {
 	return nil
 }
 
-// sidebarRowAt is the key of the sidebar row a click at mouse is on, while
-// no box covers the sidebar, or "".
-func (m *Model) sidebarRowAt(mouse tea.Mouse) string {
-	if mouse.Button != tea.MouseLeft || m.quitting || m.form != nil || m.password != nil || m.quitBox != nil || m.alertBox != nil ||
-		m.logView != nil || m.small() || m.empty() {
-		return ""
-	}
-	y := mouse.Y - bodyTop
-	if mouse.X >= m.sideWidth() || y >= m.bodyHeight() {
-		return ""
-	}
-	return m.sidebarKeyAt(y)
-}
-
-// wheel scrolls the log when the pointer is over the main panel.
+// wheel moves the selection when the pointer is over the sidebar, and
+// scrolls the log when it is over the main panel.
 func (m *Model) wheel(mouse tea.Mouse) {
 	if m.password != nil || m.quitBox != nil || m.alertBox != nil {
 		return
+	}
+	if m.logView == nil && m.form == nil {
+		if a, ok := tagAt(m.screenLines(), point{mouse.X, mouse.Y}); ok && a.list == "sidebar" && (a.kind == actItem || a.kind == actScroll) {
+			switch mouse.Button {
+			case tea.MouseWheelUp:
+				m.move(-1)
+			case tea.MouseWheelDown:
+				m.move(1)
+			}
+			return
+		}
 	}
 	if m.logView != nil && m.form == nil {
 		m.logWheel(mouse)

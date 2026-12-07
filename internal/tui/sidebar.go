@@ -112,7 +112,7 @@ type sideLine struct {
 // Home, on the main panel's first line, a blank line, then each server with
 // its projects. The pinned rows are drawn apart, below the list.
 func (m *Model) sideLines(width int) []sideLine {
-	blank := sideLine{draw: func(bool) string { return strings.Repeat(" ", width) }}
+	blank := sideLine{draw: func(bool) string { return blankLine(width) }}
 	var lines []sideLine
 	if m.filtering || m.query() != "" {
 		for _, l := range m.filterLines(width) {
@@ -123,7 +123,7 @@ func (m *Model) sideLines(width int) []sideLine {
 		if r.kind == rowPasses || r.kind == rowDocs {
 			continue
 		}
-		lines = append(lines, sideLine{key: r.key(), draw: func(selected bool) string { return m.rowLine(r, width, selected) }})
+		lines = append(lines, sideLine{key: r.key(), draw: func(selected bool) string { return m.taggedRow(r, width, selected) }})
 		if r.kind == rowHome {
 			lines = append(lines, blank)
 		}
@@ -159,14 +159,14 @@ func (m *Model) sidebar(width, height int) ([]string, []string) {
 		out = append(out, l.draw(l.key == m.sel))
 	}
 	for len(out) < list {
-		out = append(out, strings.Repeat(" ", width))
+		out = append(out, blankLine(width))
 	}
 	bar := scrollbar(top, len(all), list)
 	if m.pinned(height) {
-		out = append(out, strings.Repeat(" ", width))
+		out = append(out, blankLine(width))
 		for _, k := range []rowKind{rowPasses, rowDocs} {
 			r := row{kind: k}
-			out = append(out, m.rowLine(r, width, r.key() == m.sel))
+			out = append(out, m.taggedRow(r, width, r.key() == m.sel))
 		}
 		for range 3 {
 			bar = append(bar, " ")
@@ -186,25 +186,13 @@ func sidebarTop(all []sideLine, sel string, height int) int {
 	return 0
 }
 
-// sidebarKeyAt is the key of the row drawn on line y of the sidebar, or ""
-// for none.
-func (m *Model) sidebarKeyAt(y int) string {
-	height := m.bodyHeight()
-	list := m.listHeight(height)
-	if m.pinned(height) && y >= list {
-		switch y - list {
-		case 1:
-			return rowKey(rowPasses, "")
-		case 2:
-			return rowKey(rowDocs, "")
-		}
-		return ""
-	}
-	all := m.sideLines(m.sideWidth())
-	if i := sidebarTop(all, m.sel, list) + y; y >= 0 && i < len(all) {
-		return all[i].key
-	}
-	return ""
+// blankLine is a blank line of the sidebar, width wide, where the wheel
+// moves the selection.
+func blankLine(width int) string { return tagScroll("sidebar", strings.Repeat(" ", width)) }
+
+// taggedRow draws a row of the sidebar as a click on the row.
+func (m *Model) taggedRow(r row, width int, selected bool) string {
+	return tagItem("sidebar", r.key(), m.rowLine(r, width, selected))
 }
 
 // rowLine draws a row of the sidebar, width wide.
