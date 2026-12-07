@@ -247,15 +247,31 @@ func TestRunningProjectWithWarningShowsItsWordAsAWarning(t *testing.T) {
 		t.Fatalf("no row for %s", name)
 		return ""
 	}
-	if r := rowOf("website"); !strings.Contains(r, styleAmber.Render("running")) || !strings.Contains(r, glyph(markRunning).String()) {
+	if r := rowOf("website"); !strings.Contains(r, styleAmber.Render("running !")) || !strings.Contains(r, glyph(markRunning).String()) {
 		t.Errorf("warning row %q: want running dot and amber word", r)
 	}
-	if r := rowOf("myapp"); strings.Contains(r, styleAmber.Render("running")) {
+	if r := rowOf("myapp"); strings.Contains(r, "running !") {
 		t.Errorf("error-level row %q has the warning style", r)
 	}
+	// Under NO_COLOR the marker still shows, in the wide row and the panel.
+	noColour(m)
+	if r := ansi.Strip(m.sidebarRowFor(t, "website")); !strings.Contains(r, "running !") {
+		t.Errorf("no-colour warning row %q has no marker", r)
+	}
+	if panel := ansi.Strip(strings.Join(m.projectPanel("website", 100), "\n")); !strings.Contains(panel, "running !") {
+		t.Errorf("no-colour panel has no marker:\n%s", panel)
+	}
+	// Narrow, the marker has its own cell, which a long name cannot cut off.
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	if r := ansi.Strip(m.sidebarRowFor(t, "website")); !strings.Contains(r, "website !") {
+	if r := ansi.Strip(m.sidebarRowFor(t, "website")); !strings.HasSuffix(strings.TrimRight(r, " "), "!") {
 		t.Errorf("narrow warning row %q has no marker", r)
+	}
+	long := strings.Repeat("long", 20)
+	f.cfg.Projects[0].Name = long
+	f.setState(long, engine.ProjectStatus{State: engine.StateRunning, Problem: warn})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 25})
+	if r := ansi.Strip(m.sidebarRowFor(t, "longlong")); !strings.HasSuffix(strings.TrimRight(r, " "), "!") {
+		t.Errorf("narrow row of a long name %q has no marker", r)
 	}
 }
 

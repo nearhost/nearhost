@@ -27,7 +27,7 @@ func (m *Model) projectPanel(name string, width int) []string {
 	title := styleTitle.Render(clean(p.Name)) + "  " + styleBeacon.Underline(true).Hyperlink(url).Render(url)
 	state := m.projectDot(st).String() + " " + string(st.State)
 	if runningWarning(st) {
-		state = m.projectDot(st).String() + " " + styleAmber.Render(string(st.State))
+		state = m.projectDot(st).String() + " " + styleAmber.Render(string(st.State) + " !")
 	}
 	if up := m.uptime(name); up != "" {
 		state += styleDim.Render(" · up " + up)

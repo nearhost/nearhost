@@ -293,14 +293,15 @@ func (m *Model) rowLine(r row, width int, selected bool) string {
 	warned := runningWarning(status)
 	if m.narrow() {
 		if warned {
-			left = append(left, seg{styleAmber, " !"})
+			// On its own, so a long name cannot cut it off.
+			return renderRow(left, []seg{{styleAmber, "!"}}, width, selected)
 		}
 		return renderRow(left, nil, width, selected)
 	}
 	word := seg{dot.style, string(st)}
 	switch {
 	case warned: // the dot stays running; the word carries the warning
-		word.style = styleAmber
+		word.style, word.text = styleAmber, word.text+" !" // not by colour alone
 	case status.Pending != nil: // the word stays amber with the dot
 	case selected && st == engine.StateRunning:
 		word.style = styleRunning
