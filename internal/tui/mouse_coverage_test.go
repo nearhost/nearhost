@@ -1,12 +1,15 @@
 package tui
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nearhost/nearhost/internal/config"
@@ -38,6 +41,11 @@ func (c *controls) indexes(list string, n int) {
 // field adds the field id of list.
 func (c *controls) field(list, id string) { c.fields = append(c.fields, [2]string{list, id}) }
 
+// seen is what the walk of TestEveryControlIsTagged reached: each step
+// of the two forms with steps, each kind of sidebar row, and each form
+// type, so that one it does not reach fails the test.
+var seen = map[string]bool{}
+
 // shownKeys are the keys the state shows, as the surface on top holds
 // them: the password box, the alert, the quit box or a form, the log or
 // its help, the main screen's help, or the footer.
@@ -50,14 +58,7 @@ func shownKeys(m *Model) []footerItem {
 	case m.logView != nil && m.showHelp:
 		return helpItems(logHelpGroups())
 	case m.logView != nil:
-		// The log's footer shows as many keys as fit, in their order.
-		items := logFooterItems()
-		room := m.width - 3 - ansi.StringWidth(m.logName())
-		n := 0
-		for n < len(items) && itemsWidth(items[:n+1]) <= room {
-			n++
-		}
-		return items[:n]
+		return m.logFooterShown()
 	case m.showHelp:
 		return helpItems(helpGroups)
 	}
@@ -77,7 +78,8 @@ func helpItems(groups []helpGroup) []footerItem {
 
 // shownControls are the lists and fields the state draws, as its surfaces
 // hold them.
-func shownControls(m *Model) controls {
+func shownControls(t *testing.T, m *Model) controls {
+	t.Helper()
 	var c controls
 	switch {
 	case m.password != nil:
@@ -86,17 +88,18 @@ func shownControls(m *Model) controls {
 	case m.quitBox != nil:
 		c.list(quitList, quitStop, quitLeaveItem, quitRemember)
 	case m.form != nil:
-		formControls(&c, m.form)
+		formControls(t, &c, m.form)
 	case m.logView != nil, m.empty():
 		// The log's entries are found from the frame, not from tags.
 	default:
-		mainControls(&c, m)
+		mainControls(t, &c, m)
 	}
 	return c
 }
 
 // mainControls are the sidebar's rows and those of the main panel.
-func mainControls(c *controls, m *Model) {
+func mainControls(t *testing.T, c *controls, m *Model) {
+	t.Helper()
 	height := m.bodyHeight()
 	if height == 0 {
 		return // the help hides the body
@@ -114,7 +117,9 @@ func mainControls(c *controls, m *Model) {
 		c.list("sidebar", row{kind: rowPasses}.key(), row{kind: rowDocs}.key())
 	}
 	kind, name := m.selected()
+	seen[fmt.Sprintf("row kind %d", kind)] = true
 	switch kind {
+	case rowHome:
 	case rowProject:
 		p, _ := m.cfg.Project(name)
 		for i, r := range p.Routes {
@@ -126,13 +131,19 @@ func mainControls(c *controls, m *Model) {
 		list := map[rowKind]string{rowPasses: "pass", rowDocs: "doc", rowServer: "grant"}[kind]
 		rows, _ := m.panelRows()
 		c.indexes(list, len(rows))
+	default:
+		t.Errorf("no controls are known for the panel of a row of kind %d", kind)
 	}
 }
 
-// formControls are the lists and fields of the open form's step.
-func formControls(c *controls, f form) {
+// formControls are the lists and fields of the open form's step. A form
+// type, or a step, it does not know fails the test.
+func formControls(t *testing.T, c *controls, f form) {
+	t.Helper()
+	seen[fmt.Sprintf("%T", f)] = true
 	switch f := f.(type) {
 	case *serverForm:
+		seen[fmt.Sprintf("server step %d", f.step)] = true
 		switch f.step {
 		case serverStepHost:
 			c.field(serverList, hostField)
@@ -142,12 +153,17 @@ func formControls(c *controls, f form) {
 		case serverStepName:
 			c.field(serverList, hostField)
 			c.field(serverList, nameField)
+		case serverStepCheck:
+			// The fields are plain text while the check runs or failed.
+		default:
+			t.Errorf("no controls are known for step %d of the server form", f.step)
 		}
 	case *projectForm:
 		if f.sub != nil {
-			formControls(c, f.sub)
+			formControls(t, c, f.sub)
 			return
 		}
+		seen[fmt.Sprintf("project step %d", f.step)] = true
 		switch f.step {
 		case projectStepServer:
 			c.indexes(serversList, len(f.servers)+1) // the last is New server…
@@ -175,11 +191,23 @@ func formControls(c *controls, f form) {
 		case projectStepDetails:
 			c.field(detailsList, nameItem)
 			c.field(detailsList, aliasItem)
+		case projectStepConfirm:
+			// The last look has keys alone.
+		default:
+			t.Errorf("no controls are known for step %d of the project form", f.step)
 		}
 	case *connectForm:
 		c.indexes(connectList, len(f.names))
+	case *changeForm, *confirmForm, *docForm, *passForm, *firstRunForm, *treeForm, *revokeForm:
+		// Keys alone.
+	default:
+		t.Errorf("no controls are known for the form %T", f)
 	}
 }
+
+// keysOnlyForms are the form types with keys alone, which the walk must
+// each reach.
+var keysOnlyForms = []form{&changeForm{}, &confirmForm{}, &docForm{}, &passForm{}, &firstRunForm{}, &treeForm{}, &revokeForm{}}
 
 // checkTagged fails unless every control the state shows is drawn as one:
 // each key it shows has a key's tag on the cells of its key and of what
@@ -231,20 +259,27 @@ func checkTagged(t *testing.T, state string, m *Model) {
 		}
 	}
 
-	items, fields := map[[2]string]bool{}, map[[2]string]bool{}
-	for _, l := range lines {
+	// Where each row's tag is: a cell of it on each line it is on.
+	items, fields := map[[2]string]map[int]int{}, map[[2]string]bool{}
+	for y, l := range lines {
 		for x := range l {
 			a, ok := parseTag(l[x].Link.URL)
 			switch {
 			case !ok:
 			case a.kind == actItem:
-				items[[2]string{a.list, a.id}] = true
+				id := [2]string{a.list, a.id}
+				if items[id] == nil {
+					items[id] = map[int]int{}
+				}
+				if _, ok := items[id][y]; !ok {
+					items[id][y] = x
+				}
 			case a.kind == actField:
 				fields[[2]string{a.list, a.id}] = true
 			}
 		}
 	}
-	want := shownControls(m)
+	want := shownControls(t, m)
 	lists := make([]string, 0, len(want.items))
 	for list := range want.items {
 		lists = append(lists, list)
@@ -252,8 +287,14 @@ func checkTagged(t *testing.T, state string, m *Model) {
 	slices.Sort(lists)
 	for _, list := range lists {
 		for _, id := range want.items[list] {
-			if !items[[2]string{list, id}] {
+			at := items[[2]string{list, id}]
+			if at == nil {
 				t.Errorf("%s: row %s of the list %s is not a control:\n%s", state, id, list, screen(m))
+			}
+			for y, x := range at {
+				if !wholeRow(m, lines, y, x) {
+					t.Errorf("%s: row %s of the list %s is a control on only part of line %d:\n%s", state, id, list, y, screen(m))
+				}
 			}
 		}
 	}
@@ -264,10 +305,35 @@ func checkTagged(t *testing.T, state string, m *Model) {
 	}
 }
 
+// wholeRow reports whether the tag at x on line y covers its row's text on
+// the line: the first and the last cell of text in the panel or box that
+// holds it, leaving out the cells of other controls, such as a route's
+// role marks or the other suggestions, have the tag.
+func wholeRow(m *Model, lines []uv.Line, y, x int) bool {
+	url := lines[y][x].Link.URL
+	lo, hi := m.spanAt(lines, point{x, y})
+	first, last := -1, -1
+	for i := lo; i < min(hi, len(lines[y])); i++ {
+		c := lines[y][i]
+		if strings.TrimSpace(c.Content) == "" {
+			continue
+		}
+		if _, other := parseTag(c.Link.URL); other && c.Link.URL != url {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		last = i
+	}
+	return first >= 0 && lines[y][first].Link.URL == url && lines[y][last].Link.URL == url
+}
+
 // Every control drawn, in every state the interface has, is drawn as one,
 // so a click reaches it: the keys a state shows, the rows of its lists and
 // its fields, all read from what the state holds.
 func TestEveryControlIsTagged(t *testing.T) {
+	clear(seen)
 	t.Run("main", func(t *testing.T) {
 		f := newFake(t, sampleConfig())
 		m := sized(f)
@@ -402,6 +468,69 @@ func TestEveryControlIsTagged(t *testing.T) {
 		checkTagged(t, "confirm step", m)
 	})
 
+	t.Run("project form with an approval", func(t *testing.T) {
+		m, f, files := projectFormModel(t)
+		files.drafts["/work/here"] = Draft{
+			Routes:     []config.Route{{Port: 8220, Role: config.RoleWeb, Label: "app", Hosts: []string{"app.local.dd.io"}}},
+			Nearhostrc: &config.RcSnapshot{SHA256: "abc", Routes: []config.Route{{Port: 8220, Role: config.RoleWeb, Hosts: []string{"app.local.dd.io"}}}},
+		}
+		f.forms.public = map[string]string{"app.local.dd.io": "93.184.216.34"}
+		toPath(t, m, 0)
+		settle(m, press(m, "enter"))
+		press(m, "enter")
+		settle(m, press(m, "enter"))
+		if !slices.Contains(m.footerItems(), footerItem{"enter", "approve and save"}) {
+			t.Fatalf("the confirm step asks no approval: %v", m.footerItems())
+		}
+		checkTagged(t, "confirm step with an approval", m)
+	})
+
+	t.Run("edit project", func(t *testing.T) {
+		m, _, _ := editModel(t)
+		pf, ok := m.form.(*projectForm)
+		if !ok || pf.step != projectStepRoutes {
+			t.Fatalf("e opened %T", m.form)
+		}
+		checkTagged(t, "edit routes", m)
+		press(m, "enter")
+		checkTagged(t, "edit details", m)
+		settle(m, press(m, "enter"))
+		checkTagged(t, "edit confirm", m)
+
+		// A project whose folder has gone stops on its path, which this
+		// step only reads again.
+		f := newFake(t, sampleConfig())
+		f.forms.files = &fakeFiles{home: "/home/dev", dirs: map[string]bool{}}
+		m = sized(f)
+		m.selectRow(rowKey(rowProject, "myapp"))
+		settle(m, press(m, "e"))
+		if pf, ok := m.form.(*projectForm); !ok || pf.step != projectStepPath {
+			t.Fatalf("e on a gone folder opened %T", m.form)
+		}
+		checkTagged(t, "edit path", m)
+	})
+
+	t.Run("edit server", func(t *testing.T) {
+		m, _ := serverRowModel(t)
+		settle(m, press(m, "e"))
+		if _, ok := m.form.(*serverForm); !ok {
+			t.Fatalf("e opened %T", m.form)
+		}
+		checkTagged(t, "edit host", m)
+		press(m, "enter")
+		checkTagged(t, "edit name", m)
+	})
+
+	t.Run("narrow main footer", func(t *testing.T) {
+		m := New(newFake(t, sampleConfig()), "/work/here")
+		m.Update(tea.WindowSizeMsg{Width: minWidth, Height: 24})
+		m.selectRow(rowKey(rowProject, "myapp"))
+		if !slices.Contains(m.shownFooterItems(m.footerRoom()), footerItem{"?", "more"}) {
+			t.Fatalf("the footer at %d columns has no ? more: %v", minWidth, m.shownFooterItems(m.footerRoom()))
+		}
+		checkTagged(t, "narrow footer", m)
+	})
+
 	t.Run("project form without ports", func(t *testing.T) {
 		m, _, files := projectFormModel(t)
 		files.drafts["/work/here"] = Draft{}
@@ -455,4 +584,25 @@ func TestEveryControlIsTagged(t *testing.T) {
 		typeText(m, "pw")
 		checkTagged(t, "password box", m)
 	})
+
+	// The walk reached every step, kind of row and form, so that a new one
+	// it does not know fails above.
+	var want []string
+	for step := projectStepServer; step <= projectStepConfirm; step++ {
+		want = append(want, fmt.Sprintf("project step %d", step))
+	}
+	for step := serverStepHost; step <= serverStepCheck; step++ {
+		want = append(want, fmt.Sprintf("server step %d", step))
+	}
+	for kind := rowHome; kind <= rowDocs; kind++ {
+		want = append(want, fmt.Sprintf("row kind %d", kind))
+	}
+	for _, f := range append(keysOnlyForms, &connectForm{}, &serverForm{}, &projectForm{}) {
+		want = append(want, fmt.Sprintf("%T", f))
+	}
+	for _, w := range want {
+		if !seen[w] {
+			t.Errorf("the walk never reached %s", w)
+		}
+	}
 }

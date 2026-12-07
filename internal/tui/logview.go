@@ -466,8 +466,13 @@ func (m *Model) logScreen() string {
 		return strings.Join(append(out, m.logHelp()), "\n")
 	}
 	right := styleDim.Render(m.logName())
-	m.help.SetWidth(m.width - 3 - ansi.StringWidth(m.logName()))
-	return strings.Join(append(out, m.bar(m.help.ShortHelpView(bindings(logFooterItems())), right)), "\n")
+	m.help.SetWidth(m.logFooterRoom())
+	footKeys := m.logFooterShown()
+	keys := m.help.ShortHelpView(bindings(footKeys))
+	if len(footKeys) < len(logViewKeys) && itemsWidth(footKeys)+2 < m.logFooterRoom() {
+		keys += " " + styleDim.Render("…") // there are more keys, as the help would say
+	}
+	return strings.Join(append(out, m.bar(keys, right)), "\n")
 }
 
 // logKey is one key of the full-screen log: the group the full help lists
@@ -492,6 +497,21 @@ func logFooterItems() []footerItem {
 		items[i] = footerItem{k.key, k.label}
 	}
 	return items
+}
+
+// logFooterRoom is the width the log's footer has for its keys, beside the
+// name of the row whose log is shown.
+func (m *Model) logFooterRoom() int { return m.width - 3 - ansi.StringWidth(m.logName()) }
+
+// logFooterShown are the log's keys its footer shows: as many as fit in
+// its room, in their order, as the footer's help would cut them.
+func (m *Model) logFooterShown() []footerItem {
+	items, room := logFooterItems(), m.logFooterRoom()
+	n := 0
+	for n < len(items) && itemsWidth(items[:n+1]) <= room {
+		n++
+	}
+	return items[:n]
 }
 
 // logHelpGroups are the log's keys by group, in the order the groups first
