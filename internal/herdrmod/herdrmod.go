@@ -150,7 +150,7 @@ func Install(herdrHome string, p Panel, force bool) (State, error) {
 		return st, writeFailed(st.Dir, err)
 	}
 	st = alreadyNew(st, p)
-	if err := refuse(st, force, "nearhost herdr install --force"); err != nil {
+	if err := refuse(st, force, installing); err != nil {
 		return st, err
 	}
 	old := map[string]string{}
@@ -227,7 +227,7 @@ func Uninstall(herdrHome string, force bool) error {
 	if st.Kind == Missing {
 		return nil
 	}
-	if err := refuse(st, force, "nearhost herdr uninstall --force"); err != nil {
+	if err := refuse(st, force, removing); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(st.Dir); err != nil {
@@ -236,10 +236,23 @@ func Uninstall(herdrHome string, force bool) error {
 	return nil
 }
 
+// action is what Install or Uninstall would do, in the words its refusals
+// use.
+type action struct {
+	wont   string // "won't overwrite"
+	step   string // "To replace them with Nearhost's panel:"
+	stepIt string // the same for a whole folder
+	forced string // the command that overrides the refusal
+}
+
+var (
+	installing = action{"won't overwrite", "To replace them with Nearhost's panel:", "To replace it with Nearhost's panel:", "nearhost herdr install --force"}
+	removing   = action{"won't remove", "To remove them anyway:", "To remove it anyway:", "nearhost herdr uninstall --force"}
+)
+
 // refuse returns the message for a folder Nearhost won't write into: a
-// linked one always, and a changed or foreign one without force. forced is
-// the command that overrides it.
-func refuse(st State, force bool, forced string) error {
+// linked one always, and a changed or foreign one without force.
+func refuse(st State, force bool, a action) error {
 	switch {
 	case st.Kind == Linked:
 		target, _ := os.Readlink(st.Dir)
@@ -247,12 +260,12 @@ func refuse(st State, force bool, forced string) error {
 			Because("It links to %s. Update it there, or remove the link to let Nearhost install its own.", target)
 	case st.Kind == Changed && !force:
 		return report.Errorf(report.HerdrChanged, "The Herdr panel was changed by hand: %s.", strings.Join(st.Changed, ", ")).
-			Because("Nearhost won't overwrite changes to %s.", st.Dir).
-			Step("To replace them with Nearhost's panel:", forced)
+			Because("Nearhost %s changes made to %s.", a.wont, st.Dir).
+			Step(a.step, a.forced)
 	case st.Kind == Foreign && !force:
 		return report.Errorf(report.HerdrForeign, "%s wasn't installed by Nearhost.", st.Dir).
-			Because("Nearhost won't overwrite a panel it didn't install.").
-			Step("To replace it with Nearhost's panel:", forced)
+			Because("Nearhost %s a panel it didn't install.", a.wont).
+			Step(a.stepIt, a.forced)
 	}
 	return nil
 }

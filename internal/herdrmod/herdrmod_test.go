@@ -302,8 +302,12 @@ func TestUninstall(t *testing.T) {
 		home := herdrHome(t)
 		mustInstall(t, home, panel("0.1.0", "main.js"))
 		os.WriteFile(filepath.Join(modDir(home), "main.js"), []byte("edited"), 0o644)
-		if got := codeOf(t, Uninstall(home, false)); got != report.HerdrChanged {
+		err := Uninstall(home, false)
+		if got := codeOf(t, err); got != report.HerdrChanged {
 			t.Fatalf("code = %s", got)
+		}
+		if msg := err.Error(); !strings.Contains(msg, "remove") || strings.Contains(msg, "overwrite") || strings.Contains(msg, "replace") {
+			t.Fatalf("an uninstall's refusal speaks of installing: %s", msg)
 		}
 		if err := Uninstall(home, true); err != nil {
 			t.Fatal(err)
