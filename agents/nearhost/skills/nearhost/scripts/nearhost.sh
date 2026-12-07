@@ -215,7 +215,7 @@ pick_core() {
 		if ($1 == 0)
 			how = "the laptop, over SSH"
 		else if ($4 == 1)
-			how = "this machine, networked, for a paired device such as an iPad"
+			how = "this machine, networked, for a paired device such as a tablet"
 		else
 			how = "this machine"
 		if (ENVIRON["REMOTE"] != "")

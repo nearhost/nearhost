@@ -453,7 +453,7 @@ func TestScriptAsksWhereWhenNoneIsAttached(t *testing.T) {
 				func(home string) string {
 					return "Nearhost answers here from 2 machines, and no app or interface is open on either. Ask the user which to use:\n" +
 						"1. artemis (the laptop, over SSH): NEARHOST_SOCKET=" + sockPath(home, "bbbbbb") + "\n" +
-						"2. leto (this machine, networked, for a paired device such as an iPad): NEARHOST_SOCKET=" + sockPath(home, "aaaaaa") + "\n"
+						"2. leto (this machine, networked, for a paired device such as a tablet): NEARHOST_SOCKET=" + sockPath(home, "aaaaaa") + "\n"
 				}},
 			{"not networked", []core{{"aaaaaa", config.LocalServer, "leto.lan", false, false}, {"bbbbbb", "mini", "artemis.local", false, false}},
 				func(home string) string {
@@ -466,7 +466,7 @@ func TestScriptAsksWhereWhenNoneIsAttached(t *testing.T) {
 					return "Nearhost answers here from 3 machines, and no app or interface is open on any. Ask the user which to use:\n" +
 						"1. artemis (the laptop, over SSH): NEARHOST_SOCKET=" + sockPath(home, "cccccc") + "\n" +
 						"2. mini (the laptop, over SSH): NEARHOST_SOCKET=" + sockPath(home, "bbbbbb") + "\n" +
-						"3. leto (this machine, networked, for a paired device such as an iPad): NEARHOST_SOCKET=" + sockPath(home, "aaaaaa") + "\n"
+						"3. leto (this machine, networked, for a paired device such as a tablet): NEARHOST_SOCKET=" + sockPath(home, "aaaaaa") + "\n"
 				}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -544,7 +544,7 @@ func TestScriptOnSaysItCannotChooseALaptop(t *testing.T) {
 		r := shell.run(t, home, env, "passthrough", "3000", "--on", "apollo")
 		if r.code != 4 || !strings.Contains(r.stderr, "--on cannot choose between them") ||
 			!strings.Contains(r.stderr, "Ask the user to open Nearhost's app or page on the one to use, then ask again.\n") ||
-			!strings.Contains(r.stderr, "\n1. artemis (the laptop, over SSH)\n2. apollo (this machine, networked, for a paired device such as an iPad)\n") ||
+			!strings.Contains(r.stderr, "\n1. artemis (the laptop, over SSH)\n2. apollo (this machine, networked, for a paired device such as a tablet)\n") ||
 			strings.Contains(r.stderr, "NEARHOST_SOCKET") {
 			t.Fatalf("%+v", r)
 		}
