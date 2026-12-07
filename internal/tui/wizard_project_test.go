@@ -854,7 +854,8 @@ func TestClickRouteRowSelectsOnly(t *testing.T) {
 }
 
 // A click on › on the selected row changes the role as → does, and one on
-// ‹ as ← does. The second click of a double-click on a mark does nothing.
+// ‹ as ← does. The marks step on every click, so a double-click steps
+// twice.
 func TestClickRoleMarks(t *testing.T) {
 	m, pf := routesFormModel(t)
 	keys, kf := routesFormModel(t)
@@ -877,13 +878,21 @@ func TestClickRoleMarks(t *testing.T) {
 			t.Fatalf("after %s: clicks made %+v (row %d), keys %+v (row %d)", step.mark, pf.routes, pf.routeRow, kf.routes, kf.routeRow)
 		}
 	}
-	// A double-click moves the role once.
-	x, y = find(t, m, "‹ "+string(pf.routes[pf.routeRow].Role)+" ›")
+	// A double-click on › steps twice.
+	role := string(pf.routes[pf.routeRow].Role)
+	x, y = find(t, m, "‹ "+role+" ›")
+	x += ansi.StringWidth("‹ " + role + " ")
 	run(m, click(m, x, y))
+	if r := string(pf.routes[pf.routeRow].Role); r != role {
+		// The role's name changed width, and the mark moved with it.
+		x2, _ := find(t, m, "‹ "+r+" ›")
+		x = x2 + ansi.StringWidth("‹ "+r+" ")
+	}
 	run(m, click(m, x, y))
-	press(keys, "left")
-	if !reflect.DeepEqual(pf.routes, kf.routes) {
-		t.Errorf("a double-click on ‹ made %+v, one ← %+v", pf.routes, kf.routes)
+	press(keys, "right")
+	press(keys, "right")
+	if !reflect.DeepEqual(pf.routes, kf.routes) || pf.routeRow != kf.routeRow {
+		t.Errorf("a double-click on › made %+v (row %d), two → %+v (row %d)", pf.routes, pf.routeRow, kf.routes, kf.routeRow)
 	}
 }
 
@@ -930,8 +939,8 @@ func TestClickApprovalRowSelectsOnly(t *testing.T) {
 	}
 }
 
-// A click on a registry answer selects it, and a double-click answers with
-// it, as enter does.
+// A click or a double-click on a registry answer only selects it: answering
+// writes the config, which a double-click never does.
 func TestClickRegistryChoice(t *testing.T) {
 	m, f, _ := projectFormModel(t)
 	stopClock(m)
@@ -946,8 +955,8 @@ func TestClickRegistryChoice(t *testing.T) {
 		t.Fatalf("a click on No left choice %d on step %d", pf.choice, pf.step)
 	}
 	settle(m, click(m, x, y))
-	if len(f.forms.answers) != 1 || f.forms.answers[0] != RegistryNo {
-		t.Errorf("a double-click on No answered %v", f.forms.answers)
+	if len(f.forms.answers) != 0 || pf.choice != 1 || pf.step != projectStepRegistry || pf.busy != "" {
+		t.Errorf("a double-click on No answered %v, left choice %d on step %d, busy %q", f.forms.answers, pf.choice, pf.step, pf.busy)
 	}
 }
 
@@ -975,6 +984,7 @@ func TestClickPathSuggestion(t *testing.T) {
 // A click in the path puts the cursor there, so typing goes there.
 func TestClickPathFieldMovesCursor(t *testing.T) {
 	m, _, _ := projectFormModel(t)
+	stopClock(m)
 	toPath(t, m, 1)
 	typeText(m, "code")
 	x, y := find(t, m, "path      ~/code")
@@ -990,6 +1000,7 @@ func TestClickPathFieldMovesCursor(t *testing.T) {
 // cursor there.
 func TestClickWebPortField(t *testing.T) {
 	m, _, files := projectFormModel(t)
+	stopClock(m)
 	files.drafts["/work/here"] = Draft{}
 	toPath(t, m, 0)
 	settle(m, press(m, "enter"))
@@ -999,5 +1010,86 @@ func TestClickWebPortField(t *testing.T) {
 	typeText(m, "8")
 	if v := m.form.(*projectForm).webPort.value; v != "8300" {
 		t.Errorf("typing after a click at the start of the web port made %q", v)
+	}
+}
+
+// The rest of a suggestion follows the path's cursor bar with no blank
+// cell of its own, and each of its cells is a click at the end of the path.
+// With nothing after the path, its blank end cell takes that click. (The
+// rest only shows with the cursor at the end: completion works there only.)
+func TestClickPathSuggestionRestPutsTheCursorAtTheEnd(t *testing.T) {
+	m, _, _ := projectFormModel(t)
+	stopClock(m)
+	toPath(t, m, 1)
+	typeSettled(m, "code/b")
+	wantScreen(t, m, "path      ~/code/b▏lob/ ")
+	pf := m.form.(*projectForm)
+	x, y := find(t, m, "path      ~/code/b▏lob/")
+	x += labelWidth + ansi.StringWidth("~/code/b▏")
+	lines := m.screenLines()
+	for dx := range len("lob/") {
+		if a, ok := tagAt(lines, point{x + dx, y}); !ok || a.list != pathField || a.at != len("~/code/b") {
+			t.Fatalf("cell %d of the rest of the suggestion has the tag %+v", dx, a)
+		}
+	}
+	if a, ok := tagAt(lines, point{x + len("lob/"), y}); ok {
+		t.Fatalf("the cell after the suggestion has the tag %+v", a)
+	}
+	run(m, click(m, x+1, y))
+	typeText(m, "x")
+	if pf.path.value != "~/code/bx" {
+		t.Fatalf("typing after a click on the suggestion made %q", pf.path.value)
+	}
+
+	press(m, "ctrl+u")
+	typeSettled(m, "~/zz") // nothing matches, so nothing follows
+	press(m, "left")
+	x, y = find(t, m, "path      ~/zz")
+	if s := screen(m); !strings.Contains(s, "path      ~/zz ") {
+		t.Fatalf("no blank end cell after the path:\n%s", s)
+	}
+	run(m, click(m, x+labelWidth+len("~/zz"), y))
+	typeText(m, "q")
+	if pf.path.value != "~/zzq" {
+		t.Errorf("typing after a click past the end made %q", pf.path.value)
+	}
+}
+
+// A click in the name or the alias puts the focus and the cursor there.
+func TestClickNameAndAliasFields(t *testing.T) {
+	m, pf := routesFormModel(t)
+	press(m, "enter")
+	if pf.step != projectStepDetails {
+		t.Fatalf("not on the name step: step %d, err %q", pf.step, pf.err)
+	}
+	alias := pf.alias.value
+	x, y := find(t, m, "alias     https://")
+	run(m, click(m, x+labelWidth+len("https://"), y))
+	typeText(m, "x")
+	if pf.focus != 1 || pf.alias.value != "x"+alias {
+		t.Fatalf("typing after a click at the start of the alias left focus %d, alias %q", pf.focus, pf.alias.value)
+	}
+	x, y = find(t, m, "name      blog")
+	run(m, click(m, x+labelWidth, y))
+	typeText(m, "my")
+	if pf.focus != 0 || pf.name.value != "myblog" {
+		t.Errorf("typing after a click at the start of the name left focus %d, name %q", pf.focus, pf.name.value)
+	}
+}
+
+// A click in the hosts field, open with h, puts the cursor there.
+func TestClickHostsField(t *testing.T) {
+	m, pf := routesFormModel(t)
+	press(m, "h") // 80 is web
+	if !pf.editingHosts {
+		t.Fatalf("h did not open the hosts: err %q", pf.err)
+	}
+	press(m, "ctrl+u")
+	typeText(m, "ab.test")
+	x, y := find(t, m, "hosts     ab.test")
+	run(m, click(m, x+labelWidth+1, y))
+	typeText(m, "x")
+	if pf.hosts.value != "axb.test" {
+		t.Errorf("typing after a click in the hosts made %q", pf.hosts.value)
 	}
 }
