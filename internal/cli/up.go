@@ -58,7 +58,7 @@ type upBackend struct {
 	// agents reaches what the agent API needs; a zero one serves no agents.
 	agents agentsBackend
 	// herdr brings an installed Herdr panel up to date and returns what to
-	// log, or nil; nil, as on Windows, does nothing.
+	// log, or nil; nil does nothing.
 	herdr func() *report.Message
 	// shutdown stops the engine once up has been interrupted, giving up
 	// when ctx ends: eng.Shutdown, which tests hold open for a second

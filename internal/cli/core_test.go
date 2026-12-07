@@ -1032,8 +1032,14 @@ func TestCoreCatchesUpHerdr(t *testing.T) {
 
 // The production core catches up everywhere but Windows.
 func TestSystemCoreCatchesUpHerdrExceptOnWindows(t *testing.T) {
-	if systemHerdrCatchUp("windows") != nil {
-		t.Error("a Windows core catches up the Herdr panel")
+	// Set everywhere, as every seam of a system backend is, but a no-op on
+	// Windows.
+	win := systemHerdrCatchUp("windows")
+	if win == nil {
+		t.Fatal("the Windows seam is unset")
+	}
+	if m := win(); m != nil {
+		t.Errorf("a Windows core catches up the Herdr panel: %v", m)
 	}
 	if systemHerdrCatchUp("darwin") == nil || systemHerdrCatchUp("linux") == nil {
 		t.Error("a macOS or Linux core doesn't catch up the Herdr panel")

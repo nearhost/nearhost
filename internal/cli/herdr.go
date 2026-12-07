@@ -257,11 +257,11 @@ func nonBlankLines(s string) []string {
 }
 
 // systemHerdrCatchUp returns what a core starting on goos runs to bring an
-// installed Herdr panel up to date: nil on Windows, where the panel isn't
-// supported.
+// installed Herdr panel up to date; on Windows, where the panel isn't
+// supported, it does nothing.
 func systemHerdrCatchUp(goos string) func() *report.Message {
 	if goos == "windows" {
-		return nil
+		return func() *report.Message { return nil }
 	}
 	return func() *report.Message {
 		path, err := config.HerdrPath()
