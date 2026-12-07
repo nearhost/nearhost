@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -126,7 +127,6 @@ func (m *Model) connectFromEmpty(name string) tea.Cmd {
 
 // connectForm asks which server the first-run screen connects.
 type connectForm struct {
-	noClicks
 	names []string
 	at    int
 }
@@ -157,13 +157,30 @@ func (f *connectForm) lines(width int) []string {
 	lines := wrap("Nearhost connects it for this run, so that an agent there can ask to add its project.", width)
 	lines = append(lines, "")
 	for i, n := range f.names {
+		mark := "  "
 		if i == f.at {
-			lines = append(lines, styleBeacon.Render("▸ ")+clean(n))
-		} else {
-			lines = append(lines, "  "+clean(n))
+			mark = styleBeacon.Render("▸ ")
 		}
+		lines = append(lines, tagItem(connectList, strconv.Itoa(i), mark+clean(n)))
 	}
 	return lines
+}
+
+// connectList is the tag of the connect form's rows, whose ids are their
+// indexes.
+const connectList = "connect"
+
+// click selects the server clicked. A double-click only selects it too:
+// enter connects the server, which starts something, as a double-click
+// never does.
+func (f *connectForm) click(a action, _ bool) tea.Cmd {
+	if a.kind != actItem || a.list != connectList {
+		return nil
+	}
+	if i, err := strconv.Atoi(a.id); err == nil && i >= 0 && i < len(f.names) {
+		f.at = i
+	}
+	return nil
 }
 
 func (f *connectForm) keys() []footerItem {
