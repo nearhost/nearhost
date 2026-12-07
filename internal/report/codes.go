@@ -156,6 +156,7 @@ const (
 	HerdrForeign               Code = "herdr.foreign"
 	HerdrUnsupported           Code = "herdr.unsupported"
 	HerdrWriteFailed           Code = "herdr.write-failed"
+	HerdrCheckFailed           Code = "herdr.check-failed"
 	AgentsUnavailable          Code = "agents.unavailable"
 	AgentsApprovalWaiting      Code = "agents.approval-waiting"
 	AgentsGrantsPruned         Code = "agents.grants-pruned"
@@ -438,6 +439,7 @@ var catalogRows = []catalogRow{
 	{HerdrForeign, Error, 409, "Herdr already has a nearhost panel that Nearhost didn't install."},
 	{HerdrUnsupported, Error, 501, "The Herdr panel isn't supported on this system yet."},
 	{HerdrWriteFailed, Error, 500, "Nearhost couldn't write the Herdr panel's files."},
+	{HerdrCheckFailed, Warning, 0, "Herdr's own check of the installed panel failed, so Herdr may not show it."},
 	{AgentsUnavailable, Warning, 0, "Coding agents on a server cannot reach Nearhost."},
 	{AgentsApprovalWaiting, Info, 0, "A coding agent asks for something that waits for approval in the interface."},
 	{AgentsGrantsPruned, Info, 0, "Grants of projects that are gone were removed."},
