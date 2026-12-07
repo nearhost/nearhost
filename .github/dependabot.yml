@@ -6,6 +6,11 @@ updates:
       interval: weekly
     commit-message:
       prefix: build
+    ignore:
+      # pflag 1.1.0 prints every bool flag as --name[=true|false] in help, with no way to
+      # turn it off (spf13/pflag#454). Stay on 1.0.x until there is one.
+      - dependency-name: github.com/spf13/pflag
+        versions: [">= 1.1.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
