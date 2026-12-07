@@ -76,6 +76,13 @@ func (p *upPrinter) writeEvent(ev engine.Event) {
 	if ev.State == "" {
 		msg = proxy.PlainLog(msg)
 	} else {
+		if ev.State == engine.StateRunning && ev.Report != nil && ev.Report.Level == report.Warning {
+			// A running project's warning, such as a refused hosts file on a
+			// networked core, comes as an event of its own right after; the
+			// state line leaves it to that, so it is printed once.
+			msg = "state: " + string(ev.State)
+			ev.Report = nil
+		}
 		// The same state comes again when its reason changes (a server that
 		// keeps failing differently, a port whose holder was found): each
 		// distinct line is printed, a repeated one is not.
