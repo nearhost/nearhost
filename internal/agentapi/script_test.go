@@ -662,6 +662,141 @@ func TestScriptFollowsAnIdToItsCore(t *testing.T) {
 	})
 }
 
+// A follow-up by id tries each Nearhost in turn while the answer is a 404:
+// here the first two do not know the id and the third does, with nothing
+// chosen and with another chosen by use.
+func TestScriptFollowsAnIdPastCoresThatDoNotKnowIt(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		for _, chosen := range []bool{false, true} {
+			t.Run(fmt.Sprint("chosen=", chosen), func(t *testing.T) {
+				home := shortDir(t)
+				scriptCore(t, home, core{"aaaaaa", "mini", "artemis", false, false})
+				scriptCore(t, home, core{"bbbbbb", "mini", "berlin", false, false})
+				c := scriptCore(t, home, core{"cccccc", config.LocalServer, "leto", false, false})
+				app := filepath.Join(home, "app")
+				os.Mkdir(app, 0o755)
+				r := shell.run(t, home, []string{"NEARHOST_SOCKET=" + sockPath(home, "cccccc")}, "propose", app)
+				m := proposalID.FindStringSubmatch(r.stdout)
+				if m == nil {
+					t.Fatalf("propose: %+v", r)
+				}
+				env := claudeEnv
+				if chosen {
+					if r := shell.run(t, home, env, "use", sockPath(home, "aaaaaa")); r.code != 0 {
+						t.Fatalf("use: %+v", r)
+					}
+				}
+				go func() {
+					time.Sleep(200 * time.Millisecond)
+					c.Accept(m[1], "myapp")
+				}()
+				r = shell.run(t, home, env, "wait", m[1])
+				if r.code != 0 || !strings.Contains(r.stdout, `"state":"accepted"`) {
+					t.Fatalf("wait: %+v", r)
+				}
+			})
+		}
+	})
+}
+
+// use keeps the socket as an absolute path, whatever directory it was run
+// in, and the end of the session forgets the choice.
+func TestScriptUseKeepsAnAbsolutePathUntilTheSessionEnds(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		scriptCore(t, home, core{"aaaaaa", "mini", "artemis", false, false})
+		scriptCore(t, home, core{"bbbbbb", config.LocalServer, "leto", false, false})
+		cf := filepath.Join(home, ".local", "state", "nearhost", "chosen", "s1")
+		for _, arg := range []string{
+			filepath.Join(".nearhost", "bbbbbb.sock"),
+			"." + string(filepath.Separator) + filepath.Join(".nearhost", "bbbbbb.sock"),
+		} {
+			if r := shell.run(t, home, claudeEnv, "use", arg); r.code != 0 {
+				t.Fatalf("use %s: %+v", arg, r)
+			}
+			data, err := os.ReadFile(cf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.TrimSpace(string(data))
+			want, _ := filepath.EvalSymlinks(sockPath(home, "bbbbbb"))
+			if gotReal, _ := filepath.EvalSymlinks(got); !filepath.IsAbs(got) || gotReal != want || strings.Contains(got, string(filepath.Separator)+"."+string(filepath.Separator)) {
+				t.Fatalf("use %s keeps the choice as %q, want the absolute %q", arg, got, want)
+			}
+		}
+		if r := shell.run(t, home, claudeEnv, "passthrough-close", "--session", "s1"); r.code != 0 {
+			t.Fatalf("close: %+v", r)
+		}
+		if _, err := os.Stat(cf); !os.IsNotExist(err) {
+			t.Errorf("the choice is left after the session ended: %v", err)
+		}
+	})
+}
+
+// fakeCurl is a directory with a curl that logs its arguments and exits with
+// FAKE_CURL_RC, answering 204, and a uname that says os.
+func fakeCurl(t *testing.T, os_ string) (dir, log string) {
+	t.Helper()
+	dir = shortDir(t)
+	log = filepath.Join(dir, "curl.log")
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("curl", `echo "$*" >> "`+log+`"
+[ "${FAKE_CURL_RC:-0}" = 0 ] || exit "$FAKE_CURL_RC"
+printf '\n204'
+`)
+	write("uname", "echo "+os_+"\n")
+	return dir, log
+}
+
+// A close that times out may have closed nothing, so it fails and is tried
+// again; a socket nothing listens on is left by a Nearhost that ended.
+func TestScriptOnCloseFailsOnATimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("--on runs nearhost.sh on a POSIX host")
+	}
+	home := shortDir(t)
+	deadSocket(t, home, "aaaaaa")
+	bin, _ := fakeCurl(t, "Linux")
+	env := []string{"SSH_CONNECTION=10.0.0.2 50000 10.0.0.9 22", "PATH=" + bin + ":/usr/bin:/bin"}
+	args := []string{"--remote", "claude-code", "s1", "passthrough-close", "--session", "s1"}
+	if r := shScript.run(t, home, append(env, "FAKE_CURL_RC=28"), args...); r.code != 1 {
+		t.Fatalf("a timeout: %+v", r)
+	}
+	if r := shScript.run(t, home, append(env, "FAKE_CURL_RC=7"), args...); r.code != 0 {
+		t.Fatalf("nothing listening: %+v", r)
+	}
+}
+
+// Git Bash on Windows sees a Windows Nearhost's socket as a plain file: it is
+// still asked to close a session's passthroughs, and a plain file elsewhere
+// is not.
+func TestScriptCloseAsksWindowsSocketsInGitBash(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("--on runs nearhost.sh on a POSIX host")
+	}
+	for _, tc := range []struct {
+		uname string
+		asked bool
+	}{{"MINGW64_NT-10.0", true}, {"Linux", false}} {
+		t.Run(tc.uname, func(t *testing.T) {
+			home := shortDir(t)
+			os.MkdirAll(filepath.Join(home, ".nearhost"), 0o700)
+			os.WriteFile(sockPath(home, "aaaaaa"), nil, 0o600)
+			bin, log := fakeCurl(t, tc.uname)
+			env := []string{"SSH_CONNECTION=10.0.0.2 50000 10.0.0.9 22", "PATH=" + bin + ":/usr/bin:/bin"}
+			r := shScript.run(t, home, env, "--remote", "claude-code", "s1", "passthrough-close", "--session", "s1")
+			data, _ := os.ReadFile(log)
+			if asked := strings.Contains(string(data), "DELETE"); r.code != 0 || asked != tc.asked {
+				t.Fatalf("%+v: curl log %q, want asked=%v", r, data, tc.asked)
+			}
+		})
+	}
+}
+
 func TestScriptFollowsAPassthroughToItsCore(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell scriptShell) {
 		home := shortDir(t)

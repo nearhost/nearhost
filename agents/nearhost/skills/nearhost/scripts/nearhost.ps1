@@ -307,7 +307,23 @@ function Find-Socket {
 		$script:Sock = $env:NEARHOST_SOCKET
 		$script:Hello = $script:Body
 	} elseif (Use-Chosen) {
-		$null = $true
+		# A follow-up by id may be for an id another Nearhost issued, as
+		# before the choice: Invoke-Follow looks on the others when the
+		# chosen one does not know it.
+		if ($script:Follow) {
+			$chosenSock = $script:Sock
+			$chosenHello = $script:Hello
+			$script:Order = @([pscustomobject]@{ Sock = $chosenSock; Hello = $chosenHello })
+			$others = @(Get-ChildItem -LiteralPath $NearhostDir -Filter '*.sock' -Force -ErrorAction SilentlyContinue |
+				Where-Object { -not $_.PSIsContainer -and $_.FullName -ne $chosenSock } | Sort-Object Name)
+			foreach ($o in $others) {
+				if ((Invoke-Api -Sock $o.FullName -Limit 2 -Arguments @('http://nearhost/v1')) -and $script:Status -eq '200') {
+					$script:Order += [pscustomobject]@{ Sock = $o.FullName; Hello = $script:Body }
+				}
+			}
+			$script:Sock = $chosenSock
+			$script:Hello = $chosenHello
+		}
 	} else {
 		$count = 0
 		# Cores holds each Nearhost that answers: the laptop's, forwarded over
@@ -1149,6 +1165,10 @@ switch -CaseSensitive ($cmd) {
 		if (-not $script:Curl) {
 			Exit-Script 2 'curl is needed to reach Nearhost and is not installed here. Install curl, then run this again.'
 		}
+		# The choice outlives this directory, so it is kept as an absolute path.
+		if (-not (Test-AbsolutePath $first)) {
+			$first = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($first)
+		}
 		if (-not (Invoke-Api -Sock $first -Limit 2 -Arguments @('http://nearhost/v1')) -or $script:Status -ne '200') {
 			Exit-Script 2 "Nothing answers on ${first}: run the command again to see the choices."
 		}
@@ -1417,6 +1437,8 @@ switch -CaseSensitive ($cmd) {
 			if (-not (Test-PlainWord $sid)) {
 				exit 0
 			}
+			# The session is over, and so is its choice of a Nearhost.
+			Remove-Item -LiteralPath (Join-Path (Join-Path (Get-StateDirectory) 'chosen') $sid) -Force -ErrorAction SilentlyContinue
 			Close-Session $sid
 			exit 0
 		}

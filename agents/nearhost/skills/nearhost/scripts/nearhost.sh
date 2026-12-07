@@ -98,7 +98,8 @@ text_field() {
 }
 
 # call SOCKET SECONDS CURL-ARGS... sets STATUS and BODY, or fails when
-# nothing answers on SOCKET. A Nearhost on Windows answers only requests
+# nothing answers on SOCKET, leaving curl's exit status in CURL_RC: 28 is a
+# timeout, which a socket that is there but slow gives. A Nearhost on Windows answers only requests
 # with its token, which it leaves beside the socket as a header line: curl
 # reads it from the file, so the token never shows on a command line.
 call() {
@@ -109,7 +110,11 @@ call() {
 	if [ -r "$headers" ]; then
 		set -- -H "@$headers" "$@"
 	fi
-	out=$(curl -sS --unix-socket "$sock" --max-time "$limit" -w '\n%{http_code}' "$@" 2>/dev/null) || return 1
+	CURL_RC=0
+	out=$(curl -sS --unix-socket "$sock" --max-time "$limit" -w '\n%{http_code}' "$@" 2>/dev/null) || {
+		CURL_RC=$?
+		return 1
+	}
 	STATUS=$(printf '%s\n' "$out" | tail -n 1)
 	BODY=$(printf '%s\n' "$out" | sed '$d')
 }
@@ -270,7 +275,23 @@ find_socket() {
 		SOCK=$NEARHOST_SOCKET
 		HELLO=$BODY
 	elif use_chosen; then
-		:
+		# A follow-up by id may be for an id another Nearhost issued, as
+		# before the choice: follow_id looks on the others when the chosen
+		# one does not know it.
+		if [ -n "${FOLLOW:-}" ]; then
+			sock_1=$SOCK hello_1=$HELLO
+			ORDER=1
+			n=1
+			for s in "$HOME"/.nearhost/*.sock; do
+				[ -S "$s" ] || continue
+				[ "$s" = "$SOCK" ] && continue
+				call "$s" 2 http://nearhost/v1 && [ "$STATUS" = 200 ] || continue
+				n=$((n + 1))
+				eval "sock_$n=\$s hello_$n=\$BODY"
+				ORDER="$ORDER $n"
+			done
+			SOCK=$sock_1 HELLO=$hello_1
+		fi
 	else
 		found=0
 		# cores holds a line for each Nearhost that answers: forwarded (0,
@@ -677,6 +698,16 @@ save_session() {
 	(umask 077 && printf '%s\n' "$target" >>"$sm")
 }
 
+# is_socket PATH succeeds when PATH is a socket. Git Bash on Windows sees a
+# Windows Nearhost's socket as a plain file, so there a file counts.
+is_socket() {
+	[ -S "$1" ] && return 0
+	case $(uname -s 2>/dev/null) in
+	MINGW* | MSYS* | CYGWIN*) [ -f "$1" ] ;;
+	*) return 1 ;;
+	esac
+}
+
 # close_socket SOCK SESSION closes SESSION's passthroughs on the Nearhost at
 # SOCK, and fails unless that Nearhost confirms it. A socket that is gone
 # succeeds: that Nearhost is not running, and its passthroughs ended with it.
@@ -686,7 +717,7 @@ save_session() {
 close_socket() {
 	case $1 in
 	[A-Za-z]:[\\/]*) [ -e "$1" ] || return 0 ;;
-	*) [ -S "$1" ] || return 0 ;;
+	*) is_socket "$1" || return 0 ;;
 	esac
 	command -v curl >/dev/null 2>&1 || return 1
 	call "$1" 1 -X DELETE "http://nearhost/v1/passthroughs?session=$2" && [ "$STATUS" = 204 ]
@@ -695,7 +726,9 @@ close_socket() {
 # close_all SESSION closes SESSION's passthroughs on every Nearhost that
 # answers in ~/.nearhost, or on NEARHOST_SOCKET's alone when it is set, and
 # fails unless each accepts it. One that wants a token this machine lacks,
-# or lacks the call (404), has none of them.
+# or lacks the call (404), has none of them. A socket nothing is listening on
+# is left by a Nearhost that ended, and has none either; one that does not
+# answer within the second (a timeout) may have them still, so it fails.
 close_all() {
 	command -v curl >/dev/null 2>&1 || return 1
 	ca_rc=0
@@ -707,8 +740,11 @@ close_all() {
 	ca_sid=$1
 	shift
 	for ca_s in "$@"; do
-		[ -S "$ca_s" ] || continue
-		call "$ca_s" 1 -X DELETE "http://nearhost/v1/passthroughs?session=$ca_sid" || continue
+		is_socket "$ca_s" || continue
+		if ! call "$ca_s" 1 -X DELETE "http://nearhost/v1/passthroughs?session=$ca_sid"; then
+			[ "$CURL_RC" = 28 ] && ca_rc=1
+			continue
+		fi
 		case $STATUS in
 		204 | 401 | 404) ;;
 		*) ca_rc=1 ;;
@@ -794,7 +830,7 @@ close_session() {
 	# the marker missed may be on any. Their answers change nothing kept.
 	extra=""
 	for s in "$HOME"/.nearhost/*.sock; do
-		[ -S "$s" ] || continue
+		is_socket "$s" || continue
 		grep -Fqx -- "$s" "$marker" 2>/dev/null && continue
 		(close_socket "$s" "$1") </dev/null >/dev/null 2>&1 &
 		extra="$extra $!"
@@ -974,12 +1010,18 @@ use)
 	[ $# -eq 1 ] && [ -n "$1" ] || die 1 "use needs the socket of the Nearhost to use, as a NEARHOST_SOCKET= choice printed it"
 	cf=$(chosen_file) || die 1 "use needs an agent session to remember the choice in, and there is none here: set NEARHOST_SOCKET=$1 on each run instead."
 	command -v curl >/dev/null 2>&1 || die 2 "curl is needed to reach Nearhost and is not installed here. Install curl, then run this again."
-	call "$1" 2 http://nearhost/v1 && [ "$STATUS" = 200 ] || die 2 "Nothing answers on $1: run the command again to see the choices."
+	# The choice outlives this directory, so it is kept as an absolute path.
+	case $1 in
+	/* | [A-Za-z]:[\\/]*) chosen_sock=$1 ;;
+	./*) chosen_sock=$(pwd)/${1#./} ;;
+	*) chosen_sock=$(pwd)/$1 ;;
+	esac
+	call "$chosen_sock" 2 http://nearhost/v1 && [ "$STATUS" = 200 ] || die 2 "Nothing answers on $1: run the command again to see the choices."
 	machine=$(text_field machine "$BODY")
 	[ -n "$machine" ] || machine=$(text_field laptop "$BODY")
 	machine=${machine%%.*}
 	private_dir "$(state_dir)" "$(state_dir)/chosen" || die 1 "Could not keep the choice in $(state_dir)/chosen."
-	private_file "$cf" "$1" || die 1 "Could not keep the choice in $cf."
+	private_file "$cf" "$chosen_sock" || die 1 "Could not keep the choice in $cf."
 	printf 'Using Nearhost on %s for the rest of this session.\n' "${machine:-?}"
 	;;
 socket)
@@ -1202,6 +1244,10 @@ passthrough-close)
 	if [ "${1:-}" = --session ]; then
 		sid=${2:-}
 		plain_word "$sid" || exit 0
+		if [ -z "$REMOTE" ]; then
+			# The session is over, and so is its choice of a Nearhost.
+			rm -f "$(state_dir)/chosen/$sid"
+		fi
 		if [ -n "$REMOTE" ]; then
 			# Run by --on from the agent's machine, which keeps the marker:
 			# the exit status says whether the close needs trying again.
