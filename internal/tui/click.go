@@ -56,7 +56,7 @@ func (m *Model) clickAction(a action, double bool) tea.Cmd {
 			return m.clickSidebar(a, double)
 		case "route":
 			return m.clickRoute(a)
-		case "pass", "doc":
+		case "pass", "doc", "grant":
 			return m.clickPassRow(a, double)
 		}
 	}
@@ -78,16 +78,20 @@ func (m *Model) clickRoute(a action) tea.Cmd {
 	return nil
 }
 
-// clickPassRow gives the passthroughs or documents panel's rows the focus
-// with the clicked row selected. The second click of a double-click opens
-// the row, as o does: a passthrough in the browser, a tree's newest
-// document. It never closes or removes one, which x alone does. When the
-// rows moved between the two clicks, so that the second fell on another
-// row, the second only selects it.
+// clickPassRow gives the rows of the passthroughs or documents panel, or
+// a server panel's grants, the focus with the clicked row selected. The
+// second click of a double-click on a passthrough or a tree opens it, as o
+// does: a passthrough in the browser, a tree's newest document; on a grant
+// it does nothing more. It never closes, removes or revokes one, which x
+// alone does. When the rows moved between the two clicks, so that the
+// second fell on another row, the second only selects it.
 func (m *Model) clickPassRow(a action, double bool) tea.Cmd {
 	want := rowPasses
-	if a.list == "doc" {
+	switch a.list {
+	case "doc":
 		want = rowDocs
+	case "grant":
+		want = rowServer
 	}
 	kind, _ := m.selected()
 	i, err := strconv.Atoi(a.id)
@@ -100,7 +104,7 @@ func (m *Model) clickPassRow(a action, double bool) tea.Cmd {
 	}
 	again := m.passFocus && m.passSel == rows[i].key()
 	m.focusPassRow(rows, i)
-	if !double || !again {
+	if !double || !again || want == rowServer {
 		return nil
 	}
 	cmd, _ := m.passKey("o")

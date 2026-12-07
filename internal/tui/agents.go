@@ -93,13 +93,8 @@ func (m *Model) agentsPanel(kind rowKind, width, height int) []string {
 	}
 	drawn := make([][]string, len(rows))
 	for i, r := range rows {
-		// Each line of a row, to the panel's edge, is a click on it. A
-		// blank line follows each row, the last row's too, dropped below.
-		id := strconv.Itoa(i)
-		for _, l := range m.agentRow(r, width, m.passFocus && i == m.passRow) {
-			drawn[i] = append(drawn[i], tagItem(list, id, l+strings.Repeat(" ", max(width-ansi.StringWidth(l), 0))))
-		}
-		drawn[i] = append(drawn[i], "")
+		// A blank line follows each row, the last row's too, dropped below.
+		drawn[i] = append(m.agentRow(r, width, m.passFocus && i == m.passRow), "")
 	}
 	room := height - len(lines)
 	from, to := 0, len(rows)
@@ -110,7 +105,8 @@ func (m *Model) agentsPanel(kind rowKind, width, height int) []string {
 		lines = append(lines, "  "+styleDim.Render(fmt.Sprintf("+%d more", from)))
 	}
 	for i := from; i < to; i++ {
-		lines = append(lines, drawn[i]...)
+		// Each line of a row shown, to the panel's edge, is a click on it.
+		lines = append(lines, tagLines(list, strconv.Itoa(i), drawn[i], width)...)
 	}
 	if to < len(rows) {
 		lines = append(lines, "  "+styleDim.Render(fmt.Sprintf("+%d more", len(rows)-to)))

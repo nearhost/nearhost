@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -315,18 +316,30 @@ func renderRow(left, right []seg, width int, selected bool) string {
 // renderRowTagged draws a row as renderRow does, with every cell of it a
 // click on the item id of list, but for a piece whose text has a tag of its
 // own, which keeps that tag: a link cannot hold another. An empty list
-// leaves the row without a tag.
+// leaves the row without a tag. A row with no tag of its own inside is
+// drawn inside the one tag; only a row with one has a tag for each piece.
 func renderRowTagged(list, id string, left, right []seg, width int, selected bool) string {
+	inner := false
+	if list != "" {
+		inner = slices.ContainsFunc(left, hasTag) || slices.ContainsFunc(right, hasTag)
+	}
+	var open string
+	if list != "" {
+		open = tagOpen(actItem, list, id)
+	}
 	paint := func(sg seg) string {
 		if selected {
 			sg.style = sg.style.Background(colourSelected)
 		}
-		if list != "" && !strings.Contains(sg.text, tagScheme) {
-			return tagItem(list, id, sg.style.Render(sg.text))
+		if inner && !hasTag(sg) {
+			return open + sg.style.Render(sg.text) + ansi.ResetHyperlink()
 		}
 		return sg.style.Render(sg.text)
 	}
 	var b strings.Builder
+	if list != "" && !inner {
+		b.WriteString(open)
+	}
 	if selected {
 		b.WriteString(paint(seg{styleBeacon, "▌"}))
 	} else {
@@ -354,8 +367,14 @@ func renderRowTagged(list, id string, left, right []seg, width int, selected boo
 		b.WriteString(paint(sg))
 	}
 	b.WriteString(paint(seg{styleText, " "}))
+	if list != "" && !inner {
+		b.WriteString(ansi.ResetHyperlink())
+	}
 	return b.String()
 }
+
+// hasTag reports whether the piece's text has a tag of its own.
+func hasTag(sg seg) bool { return strings.Contains(sg.text, tagScheme) }
 
 func segsWidth(segs []seg) int {
 	w := 0

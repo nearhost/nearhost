@@ -480,6 +480,19 @@ func TestClickRouteRowEntersRouteFocus(t *testing.T) {
 	}
 }
 
+// The first column of a route row that is not selected, where the selected
+// row has its beacon, is part of the row.
+func TestClickRouteRowFirstColumn(t *testing.T) {
+	m := sized(newFake(t, sampleConfig()))
+	m.sel = rowKey(rowProject, "myapp")
+	_, y := mainRow(t, m, "vite (VITE_PORT)")
+	x, _ := mainRow(t, m, "port")
+	run(m, click(m, x-1, y))
+	if !m.routeFocus || m.routeRow != 1 {
+		t.Errorf("a click on the row's first column left focus %v, row %d", m.routeFocus, m.routeRow)
+	}
+}
+
 // A click on a document row selects it, and a double-click opens it, as
 // enter does.
 func TestDoubleClickDocumentOpensIt(t *testing.T) {

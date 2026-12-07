@@ -505,12 +505,20 @@ func TestClickRowDoesNotRevoke(t *testing.T) {
 		t.Errorf("clicks on the passthroughs made the calls %q, opened %T", f.passCalls, m.form)
 	}
 
+	// A click on a server's grant selects it, as tab does; a double-click
+	// does nothing more.
 	m, f = passModel(t)
 	stopClock(m)
 	x, y := mainRow(t, m, "since 27 Oct")
+	if a, ok := tagAt(m.screenLines(), point{x, y}); !ok || a.list != "grant" {
+		t.Fatalf("the grant has the tag %v, %v", a, ok)
+	}
 	run(m, click(m, x, y))
+	if !m.passFocus || m.passRow != 0 || m.passSel != "grant passthrough claude-code" {
+		t.Errorf("a click on the grant left focus %v, row %d, sel %q", m.passFocus, m.passRow, m.passSel)
+	}
 	run(m, click(m, x, y))
-	if len(f.passCalls) != 0 || m.form != nil {
-		t.Errorf("clicks on the grant made the calls %q, opened %T", f.passCalls, m.form)
+	if len(f.passCalls) != 0 || m.form != nil || !m.passFocus {
+		t.Errorf("a double-click on the grant made the calls %q, opened %T, focus %v", f.passCalls, m.form, m.passFocus)
 	}
 }
