@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
@@ -224,4 +225,48 @@ func TestClickPinnedRow(t *testing.T) {
 	if m.sel != "documents" {
 		t.Errorf("selected %q", m.sel)
 	}
+}
+
+// A running project with a warning keeps the running dot, and its word is
+// drawn in the warning colour. An error-level problem on a running project
+// and a plain running one are drawn as before.
+func TestRunningProjectWithWarningShowsItsWordAsAWarning(t *testing.T) {
+	warn := report.Warnf(report.HostsReadOnly, "Could not update the hosts file.")
+	f := newFake(t, sampleConfig())
+	f.setState("website", engine.ProjectStatus{State: engine.StateRunning, Problem: warn})
+	f.setState("myapp", engine.ProjectStatus{State: engine.StateRunning, Problem: report.Errorf(report.Unexpected, "boom")})
+	m := New(f, "/work/here")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	side, _ := m.sidebar(m.sideWidth(), m.bodyHeight())
+	rowOf := func(name string) string {
+		for _, l := range side {
+			if strings.Contains(ansi.Strip(l), name) {
+				return l
+			}
+		}
+		t.Fatalf("no row for %s", name)
+		return ""
+	}
+	if r := rowOf("website"); !strings.Contains(r, styleAmber.Render("running")) || !strings.Contains(r, glyph(markRunning).String()) {
+		t.Errorf("warning row %q: want running dot and amber word", r)
+	}
+	if r := rowOf("myapp"); strings.Contains(r, styleAmber.Render("running")) {
+		t.Errorf("error-level row %q has the warning style", r)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if r := ansi.Strip(m.sidebarRowFor(t, "website")); !strings.Contains(r, "website !") {
+		t.Errorf("narrow warning row %q has no marker", r)
+	}
+}
+
+func (m *Model) sidebarRowFor(t *testing.T, name string) string {
+	t.Helper()
+	side, _ := m.sidebar(m.sideWidth(), m.bodyHeight())
+	for _, l := range side {
+		if strings.Contains(ansi.Strip(l), name) {
+			return l
+		}
+	}
+	t.Fatalf("no row for %s", name)
+	return ""
 }
