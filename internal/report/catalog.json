@@ -674,6 +674,11 @@
       "summary": "Nearhost couldn't write the Herdr panel's files."
     },
     {
+      "code": "herdr.check-failed",
+      "level": "warning",
+      "summary": "Herdr's own check of the installed panel failed, so Herdr may not show it."
+    },
+    {
       "code": "agents.unavailable",
       "level": "warning",
       "summary": "Coding agents on a server cannot reach Nearhost."
