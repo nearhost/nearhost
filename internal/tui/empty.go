@@ -126,6 +126,7 @@ func (m *Model) connectFromEmpty(name string) tea.Cmd {
 
 // connectForm asks which server the first-run screen connects.
 type connectForm struct {
+	noClicks
 	names []string
 	at    int
 }

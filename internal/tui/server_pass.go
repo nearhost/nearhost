@@ -424,6 +424,7 @@ func (m *Model) passClosed(msg passClosedMsg) {
 // revokeForm asks before taking back a grant, and takes it back on yes. It is
 // not a confirmForm, which edits the config file.
 type revokeForm struct {
+	noClicks
 	b                       Backend
 	w                       *worker
 	server, requester, kind string

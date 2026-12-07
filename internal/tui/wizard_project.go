@@ -47,6 +47,7 @@ var registryChoices = []struct {
 // finds (with the presets the registries suggest), the routes, the name and
 // alias, and a last look before it is saved.
 type projectForm struct {
+	noClicks
 	b   Backend
 	cfg *config.Config
 	dir string // where nearhost was started

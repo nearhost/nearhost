@@ -33,7 +33,16 @@ func (m *Model) clickAction(a action, double bool) tea.Cmd {
 		}
 		return m.clickKey(a, double)
 	case m.form != nil:
-		return m.clickKey(a, double)
+		// A form takes a click on a key as the key, and one on its items
+		// or fields as its own, under the same guard as the keys: a
+		// request box that has only just opened ignores it.
+		if a.kind == actKey {
+			return m.clickKey(a, double)
+		}
+		if m.guarding() || m.quitting {
+			return nil
+		}
+		return m.form.click(a, double)
 	case m.logView != nil:
 		return m.clickKey(a, double)
 	}

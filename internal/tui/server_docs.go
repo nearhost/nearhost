@@ -61,6 +61,7 @@ func (m *Model) treeOpened(msg treeOpenedMsg) {
 // treeForm asks before no longer serving a tree, and stops serving it on
 // yes.
 type treeForm struct {
+	noClicks
 	b      Backend
 	w      *worker
 	server string

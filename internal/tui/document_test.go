@@ -313,3 +313,17 @@ func TestDocNoDropsThatServersQueue(t *testing.T) {
 		t.Fatalf("log:\n%s", log)
 	}
 }
+
+// A click on y yes in a document request box answers yes, as the key does.
+func TestDocumentFormYesByClick(t *testing.T) {
+	m, f, _ := projectFormModel(t)
+	askDoc(m, docReq(m))
+	x, y := find(t, m, "y yes")
+	settle(m, click(m, x, y))
+	if got := f.documentCalls(); !slices.Equal(got, []string{"answer d1 1"}) {
+		t.Fatalf("calls %v", got)
+	}
+	if m.form != nil {
+		t.Errorf("form %T still open", m.form)
+	}
+}

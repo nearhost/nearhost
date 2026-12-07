@@ -627,7 +627,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.clearSelection() // the text under it moves
-		m.wheel(msg.Mouse())
+		return m, m.wheel(msg.Mouse())
 	default:
 		// The answers of a form's background steps.
 		if m.form != nil {

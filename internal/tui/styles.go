@@ -245,6 +245,11 @@ func field(label, value string, width int) []string {
 		if i == 0 {
 			lead = styleLabel.Render(label)
 		}
+		if strings.Contains(l, tagScheme) {
+			// A tagged value broken here leaves its last tag open, and
+			// the tag would run on over the box and the next line's lead.
+			l += ansi.ResetHyperlink()
+		}
 		out[i] = lead + l
 	}
 	return out

@@ -11,6 +11,7 @@ import (
 // firstRunForm explains the two password prompts and trusts the local CA.
 // It is shown once a session, when the system does not trust the CA.
 type firstRunForm struct {
+	noClicks
 	b    Backend
 	w    *worker
 	busy bool
