@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/nearhost/herdr"
+	"golang.org/x/mod/semver"
 
 	"github.com/nearhost/nearhost/internal/report"
 )
@@ -342,4 +343,70 @@ func hashFile(path string) (string, error) {
 func sum(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
+}
+
+// RecordedHome returns the Herdr home that statePath, herdr.json, records
+// the panel was installed in, or "" when there is none.
+func RecordedHome(statePath string) string {
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		return ""
+	}
+	var s struct {
+		Home string `json:"home"`
+	}
+	if json.Unmarshal(data, &s) != nil {
+		return ""
+	}
+	home := filepath.FromSlash(s.Home)
+	if !filepath.IsAbs(home) {
+		return ""
+	}
+	return home
+}
+
+// newer reports whether version a is newer than b, by semver. A version
+// that isn't semver is never newer, so an odd marker is left alone.
+func newer(a, b string) bool {
+	a, b = "v"+strings.TrimPrefix(a, "v"), "v"+strings.TrimPrefix(b, "v")
+	return semver.IsValid(a) && semver.IsValid(b) && semver.Compare(a, b) > 0
+}
+
+// CatchUp brings the panel installed in the Herdr home statePath records up
+// to p, for a Nearhost that starts after an update. It returns what to log,
+// or nil when it did nothing. It never creates a panel or puts an older
+// one in place of a newer one, and leaves a linked, foreign or missing one
+// alone without a word; a panel changed by hand is left alone with a note.
+func CatchUp(statePath string, p Panel) *report.Message {
+	home := RecordedHome(statePath)
+	if home == "" {
+		return nil
+	}
+	st, err := Inspect(home)
+	if err != nil {
+		return warnFailed(st.Dir, err)
+	}
+	st = alreadyNew(st, p)
+	switch {
+	case st.Kind == Changed:
+		return report.Notef(report.HerdrChanged, "The Herdr panel was changed by hand, so it wasn't updated.").
+			Because("%s differs from what Nearhost installed: %s.", st.Dir, strings.Join(st.Changed, ", ")).
+			Step("To replace it with this Nearhost's panel:", "nearhost herdr install --force")
+	case st.Kind != Installed, !newer(p.Version, st.Version):
+		return nil
+	}
+	if _, err := Install(home, p, false); err != nil {
+		if m, ok := report.As(err); ok && m.Code == report.HerdrWriteFailed {
+			m.Level = report.Warning
+			return m
+		}
+		return warnFailed(st.Dir, err)
+	}
+	return report.Notef(report.HerdrUpdated, "Updated the Herdr panel to %s.", p.Version)
+}
+
+func warnFailed(dir string, err error) *report.Message {
+	m, _ := report.As(writeFailed(dir, err))
+	m.Level = report.Warning
+	return m
 }
