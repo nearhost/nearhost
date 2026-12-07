@@ -54,9 +54,12 @@ func TestTagsRoundTrip(t *testing.T) {
 	}
 }
 
-// A web address is not a tag, nor is one with a kind it does not know.
+// A web address is not a tag, nor is one with a kind it does not know, or
+// with a part it needs left empty.
 func TestParseTagRejectsWebLinks(t *testing.T) {
-	for _, u := range []string{"https://x.test", "http://x.test", "", "nearhost-ui:", "nearhost-ui:what/x", "nearhost-ui:field/a/b/x"} {
+	for _, u := range []string{"https://x.test", "http://x.test", "", "nearhost-ui:", "nearhost-ui:what/x", "nearhost-ui:field/a/b/x",
+		"nearhost-ui:key/", "nearhost-ui:item//1", "nearhost-ui:item/rows/", "nearhost-ui:field//name/0", "nearhost-ui:field/form//0",
+		"nearhost-ui:scroll/"} {
 		if a, ok := parseTag(u); ok {
 			t.Errorf("parseTag(%q) = %+v", u, a)
 		}
@@ -128,7 +131,7 @@ func TestUntagKeepsWebLinks(t *testing.T) {
 // keyPress makes the key its name names.
 func TestKeyPressNames(t *testing.T) {
 	for _, n := range []string{"enter", "esc", "tab", "shift+tab", "space", "up", "down", "left", "right", "backspace",
-		"q", "/", "?", "n", "G", "1"} {
+		"pgup", "pgdown", "ctrl+r", "q", "/", "?", "n", "G", "1"} {
 		if got := keyPress(n).String(); got != n {
 			t.Errorf("keyPress(%q) is %q", n, got)
 		}

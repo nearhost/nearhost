@@ -90,9 +90,6 @@ func sameColour(a, b color.Color) bool {
 // openURL opens an address in the browser; tests replace it.
 var openURL = desktop.OpenURL
 
-// now is the time, for double-clicks; tests replace it.
-var now = time.Now
-
 // mouseDown starts a press: what it does is decided on release.
 func (m *Model) mouseDown(mouse tea.Mouse) {
 	if mouse.Button != tea.MouseLeft {
@@ -119,9 +116,8 @@ func (m *Model) mouseMove(mouse tea.Mouse) {
 // mouseUp ends a press: a drag copies what it selected, a click on a
 // control does what the control does, a click on a link the interface drew
 // opens it, and one on an address in log text opens it on a second click.
-// A click on a row or a key does what clicking there does, and a second
-// click on the same cell of anything else selects and copies the word
-// there.
+// A click on a sidebar row selects it, and a second click on the same cell
+// of anything else selects and copies the word there.
 func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 	ms := &m.mouse
 	if !ms.down || mouse.Button != tea.MouseLeft {
@@ -191,11 +187,12 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 		ms.pending, ms.pendingRow, ms.pendingY, ms.pendingLo, ms.pendingHi, ms.pendingAt = url, row, ms.to.y, lo, hi, at
 		return m.showToast(toast, false)
 	}
-	if m.clickable(mouse) {
+	if key := m.sidebarRowAt(mouse); key != "" {
 		ms.lastAt = time.Time{}
-		return m.click(mouse)
+		m.selectRow(key)
+		return nil
 	}
-	at := now()
+	at := m.now()
 	// A click on a control that has gone from under the pointer since is
 	// not the first of a double-click.
 	double := ms.to == ms.lastClick && prevTag == (action{}) && at.Sub(ms.lastAt) <= doubleClick

@@ -24,13 +24,77 @@ func brandHelp(h *help.Model) {
 	h.Styles.Ellipsis = styleDim
 }
 
-// bindings are footer items as key bindings, for the help to draw.
+// bindings are footer items as key bindings, for the help to draw. Each
+// key is drawn as a control that presses it, and so is what it does, which
+// presses the item's first key; the items in untaggedHelp are drawn plain.
 func bindings(items []footerItem) []key.Binding {
 	out := make([]key.Binding, len(items))
 	for i, it := range items {
-		out[i] = key.NewBinding(key.WithKeys(it.key), key.WithHelp(it.key, it.label))
+		k, label := it.key, it.label
+		if parts := keyParts(it.key); !untaggedHelp[it.key] && parts[0].key != "" {
+			var sb strings.Builder
+			for _, p := range parts {
+				if p.key == "" {
+					sb.WriteString(p.text)
+				} else {
+					sb.WriteString(tagKey(p.key, p.text))
+				}
+			}
+			k, label = sb.String(), tagKey(parts[0].key, it.label)
+		}
+		out[i] = key.NewBinding(key.WithKeys(it.key), key.WithHelp(k, label))
 	}
 	return out
+}
+
+// untaggedHelp are the help's items that are not keys, but what the mouse
+// does: a click on one does nothing.
+var untaggedHelp = map[string]bool{"drag": true, "2click": true, "click": true}
+
+// keyPart is a piece of a footer item's key as drawn: its text, and the
+// key a click on it presses, or "" for a slash between two keys.
+type keyPart struct{ text, key string }
+
+// keyGlyphs are the keys drawn as a glyph or a short name, by what is
+// drawn.
+var keyGlyphs = map[string]string{"↑": "up", "↓": "down", "←": "left", "→": "right", "pgdn": "pgdown"}
+
+// keyParts splits a footer item's key into the keys it names: ↑↓ into up
+// and down, ←→ and ←/→ into left and right, j/k into j and k, and s/esc
+// into s and esc, with each slash a part of its own that presses nothing.
+// A single key is one part.
+func keyParts(k string) []keyPart {
+	name := func(s string) string {
+		if g, ok := keyGlyphs[s]; ok {
+			return g
+		}
+		return s
+	}
+	if k == "/" || !strings.Contains(k, "/") {
+		runes := []rune(k)
+		arrows := len(runes) > 1
+		for _, r := range runes {
+			if _, ok := keyGlyphs[string(r)]; !ok {
+				arrows = false
+			}
+		}
+		if !arrows {
+			return []keyPart{{k, name(k)}}
+		}
+		parts := make([]keyPart, len(runes))
+		for i, r := range runes {
+			parts[i] = keyPart{string(r), name(string(r))}
+		}
+		return parts
+	}
+	var parts []keyPart
+	for i, s := range strings.Split(k, "/") {
+		if i > 0 {
+			parts = append(parts, keyPart{"/", ""})
+		}
+		parts = append(parts, keyPart{s, name(s)})
+	}
+	return parts
 }
 
 // helpGroup is a column of the full help.

@@ -88,17 +88,17 @@ func parseTag(u string) (action, bool) {
 			return action{kind: actKey, key: parts[0]}, true
 		}
 	case tagKinds[actItem]:
-		if len(parts) == 2 {
+		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
 			return action{kind: actItem, list: parts[0], id: parts[1]}, true
 		}
 	case tagKinds[actField]:
-		if len(parts) == 3 {
+		if len(parts) == 3 && parts[0] != "" && parts[1] != "" {
 			if at, err := strconv.Atoi(parts[2]); err == nil {
 				return action{kind: actField, list: parts[0], id: parts[1], at: at}, true
 			}
 		}
 	case tagKinds[actScroll]:
-		if len(parts) == 1 {
+		if len(parts) == 1 && parts[0] != "" {
 			return action{kind: actScroll, list: parts[0]}, true
 		}
 	}
@@ -158,7 +158,8 @@ func untag(content string) string {
 
 // keyPress is the key press its name names, as tea.Key's String names it:
 // "enter", "esc", "tab", "shift+tab", "space", "up", "down", "left",
-// "right", "backspace", or one character.
+// "right", "backspace", "pgup", "pgdown", ctrl+ and a character, or one
+// character.
 func keyPress(name string) tea.KeyPressMsg {
 	switch name {
 	case "enter":
@@ -181,6 +182,13 @@ func keyPress(name string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyRight}
 	case "backspace":
 		return tea.KeyPressMsg{Code: tea.KeyBackspace}
+	case "pgup":
+		return tea.KeyPressMsg{Code: tea.KeyPgUp}
+	case "pgdown":
+		return tea.KeyPressMsg{Code: tea.KeyPgDown}
+	}
+	if c, ok := strings.CutPrefix(name, "ctrl+"); ok && len([]rune(c)) == 1 {
+		return tea.KeyPressMsg{Code: []rune(c)[0], Mod: tea.ModCtrl}
 	}
 	r := []rune(name)
 	if len(r) != 1 {

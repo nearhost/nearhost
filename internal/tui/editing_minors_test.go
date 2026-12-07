@@ -4,31 +4,19 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	tea "charm.land/bubbletea/v2"
 )
-
-// footerX is the column of the footer action with key.
-func footerX(t *testing.T, m *Model, key string) int {
-	t.Helper()
-	for x := 0; x < m.width; x++ {
-		if m.footerKeyAt(x) == key {
-			return x
-		}
-	}
-	t.Fatalf("no %q in the footer", key)
-	return 0
-}
 
 // Footer actions clicked while the routes have the focus act on the routes.
 func TestFooterClicksActOnFocusedRoutes(t *testing.T) {
 	m, f := routesModel(t)
 	press(m, "down")
-	run(m, m.click(tea.Mouse{X: footerX(t, m, "space"), Y: 29, Button: tea.MouseLeft}))
+	x, y := find(t, m, "space loopback/ignore")
+	run(m, click(m, x, y))
 	if roleOf(f.cfg, "myapp", 5173) != "ignore" {
 		t.Errorf("clicking space left 5173 %s", roleOf(f.cfg, "myapp", 5173))
 	}
-	m.click(tea.Mouse{X: footerX(t, m, "tab"), Y: 29, Button: tea.MouseLeft})
+	x, y = find(t, m, "tab done")
+	run(m, click(m, x, y))
 	if m.routeFocus {
 		t.Error("clicking tab done left the focus on the routes")
 	}
