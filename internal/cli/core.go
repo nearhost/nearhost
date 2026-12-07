@@ -65,6 +65,13 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// Before anything reads the CA's directory, so this run serves from
 	// where it lands.
 	migrateCA(sink)
+	// A panel installed by an older Nearhost gets this one's, so it speaks
+	// the API this core serves.
+	if b.herdr != nil {
+		if m := b.herdr(); m != nil {
+			sink.Report(m)
+		}
+	}
 	// The watcher looks at the file before it is read, so a change saved
 	// from here on is applied once the watcher runs, after the engine
 	// starts.

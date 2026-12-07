@@ -397,3 +397,99 @@ func TestRerunAfterADroppedFileWasRemoved(t *testing.T) {
 		t.Fatalf("installing again: %+v, %v", st, err)
 	}
 }
+// recorded writes a herdr.json naming home and returns its path.
+func recorded(t *testing.T, home string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "herdr.json")
+	if err := os.WriteFile(path, []byte(`{"home": "`+filepath.ToSlash(home)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCatchUpUpdates(t *testing.T) {
+	home := herdrHome(t)
+	mustInstall(t, home, panel("0.1.0", "main.js"))
+	m := CatchUp(recorded(t, home), panel("0.2.0", "main.js"))
+	if m == nil || m.Code != report.HerdrUpdated || m.Title != "Updated the Herdr panel to 0.2.0." {
+		t.Fatalf("CatchUp = %v", m)
+	}
+	if st := inspect(t, home); st.Kind != Installed || st.Version != "0.2.0" {
+		t.Fatalf("Inspect = %+v", st)
+	}
+}
+
+// A core started at login has no HERDR_APP_HOME; the recorded home is used.
+func TestCatchUpUsesTheRecordedHome(t *testing.T) {
+	t.Setenv("HERDR_APP_HOME", "")
+	home := herdrHome(t)
+	mustInstall(t, home, panel("0.1.0", "main.js"))
+	if m := CatchUp(recorded(t, home), panel("0.2.0", "main.js")); m == nil || m.Code != report.HerdrUpdated {
+		t.Fatalf("CatchUp = %v", m)
+	}
+}
+
+func TestCatchUpSkips(t *testing.T) {
+	next := panel("0.2.0", "main.js")
+	t.Run("no record", func(t *testing.T) {
+		if m := CatchUp(filepath.Join(t.TempDir(), "herdr.json"), next); m != nil {
+			t.Fatalf("CatchUp = %v", m)
+		}
+	})
+	t.Run("folder gone", func(t *testing.T) {
+		home := herdrHome(t)
+		if m := CatchUp(recorded(t, home), next); m != nil {
+			t.Fatalf("CatchUp = %v", m)
+		}
+		if _, err := os.Lstat(modDir(home)); !os.IsNotExist(err) {
+			t.Fatalf("CatchUp created a panel: %v", err)
+		}
+	})
+	t.Run("home gone", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "herdr-app")
+		if m := CatchUp(recorded(t, home), next); m != nil {
+			t.Fatalf("CatchUp = %v", m)
+		}
+		if _, err := os.Lstat(home); !os.IsNotExist(err) {
+			t.Fatalf("CatchUp created Herdr's home: %v", err)
+		}
+	})
+	t.Run("linked", func(t *testing.T) {
+		home := herdrHome(t)
+		if err := os.Symlink(t.TempDir(), modDir(home)); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+		if m := CatchUp(recorded(t, home), next); m != nil {
+			t.Fatalf("CatchUp = %v", m)
+		}
+	})
+	t.Run("foreign", func(t *testing.T) {
+		home := herdrHome(t)
+		os.MkdirAll(modDir(home), 0o755)
+		if m := CatchUp(recorded(t, home), next); m != nil {
+			t.Fatalf("CatchUp = %v", m)
+		}
+		if _, err := os.Stat(filepath.Join(modDir(home), "main.js")); !os.IsNotExist(err) {
+			t.Fatalf("CatchUp wrote into a foreign folder: %v", err)
+		}
+	})
+	t.Run("same version", func(t *testing.T) {
+		home := herdrHome(t)
+		mustInstall(t, home, panel("0.2.0", "main.js"))
+		if m := CatchUp(recorded(t, home), next); m != nil {
+			t.Fatalf("CatchUp = %v", m)
+		}
+	})
+	t.Run("changed", func(t *testing.T) {
+		home := herdrHome(t)
+		mustInstall(t, home, panel("0.1.0", "main.js"))
+		os.WriteFile(filepath.Join(modDir(home), "main.js"), []byte("edited"), 0o644)
+		m := CatchUp(recorded(t, home), next)
+		if m == nil || m.Code != report.HerdrChanged || m.Level != report.Info || m.Title != "The Herdr panel was changed by hand, so it wasn't updated." {
+			t.Fatalf("CatchUp = %v", m)
+		}
+		if b, _ := os.ReadFile(filepath.Join(modDir(home), "main.js")); string(b) != "edited" {
+			t.Fatalf("main.js = %q", b)
+		}
+	})
+}

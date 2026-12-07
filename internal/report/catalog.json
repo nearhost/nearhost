@@ -679,6 +679,11 @@
       "summary": "Herdr's own check of the installed panel failed, so Herdr may not show it."
     },
     {
+      "code": "herdr.updated",
+      "level": "info",
+      "summary": "Nearhost brought the Herdr panel up to date when it started after an update."
+    },
+    {
       "code": "agents.unavailable",
       "level": "warning",
       "summary": "Coding agents on a server cannot reach Nearhost."

@@ -343,3 +343,62 @@ func sum(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
+
+// RecordedHome returns the Herdr home that statePath, herdr.json, records
+// the panel was installed in, or "" when there is none.
+func RecordedHome(statePath string) string {
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		return ""
+	}
+	var s struct {
+		Home string `json:"home"`
+	}
+	if json.Unmarshal(data, &s) != nil {
+		return ""
+	}
+	home := filepath.FromSlash(s.Home)
+	if !filepath.IsAbs(home) {
+		return ""
+	}
+	return home
+}
+
+// CatchUp brings the panel installed in the Herdr home statePath records up
+// to p, for a Nearhost that starts after an update. It returns what to log,
+// or nil when it did nothing. It never creates a panel, and leaves a linked,
+// foreign or missing one alone without a word; a panel changed by hand is
+// left alone with a note.
+func CatchUp(statePath string, p Panel) *report.Message {
+	home := RecordedHome(statePath)
+	if home == "" {
+		return nil
+	}
+	st, err := Inspect(home)
+	if err != nil {
+		return warnFailed(st.Dir, err)
+	}
+	st = alreadyNew(st, p)
+	switch {
+	case st.Kind == Changed:
+		return report.Notef(report.HerdrChanged, "The Herdr panel was changed by hand, so it wasn't updated.").
+			Because("%s differs from what Nearhost installed: %s.", st.Dir, strings.Join(st.Changed, ", ")).
+			Step("To replace it with this Nearhost's panel:", "nearhost herdr install --force")
+	case st.Kind != Installed, st.Version == p.Version:
+		return nil
+	}
+	if _, err := Install(home, p, false); err != nil {
+		if m, ok := report.As(err); ok && m.Code == report.HerdrWriteFailed {
+			m.Level = report.Warning
+			return m
+		}
+		return warnFailed(st.Dir, err)
+	}
+	return report.Notef(report.HerdrUpdated, "Updated the Herdr panel to %s.", p.Version)
+}
+
+func warnFailed(dir string, err error) *report.Message {
+	m, _ := report.As(writeFailed(dir, err))
+	m.Level = report.Warning
+	return m
+}

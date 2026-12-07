@@ -119,15 +119,7 @@ func (b herdrBackend) recordedHome() string {
 	if err != nil {
 		return ""
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	var s herdrState
-	if json.Unmarshal(data, &s) != nil || !filepath.IsAbs(s.Home) {
-		return ""
-	}
-	return s.Home
+	return herdrmod.RecordedHome(path)
 }
 
 // herdrHome is the Herdr home to work in: the one the panel was installed
@@ -262,4 +254,20 @@ func nonBlankLines(s string) []string {
 		}
 	}
 	return lines
+}
+
+// systemHerdrCatchUp returns what a core starting on goos runs to bring an
+// installed Herdr panel up to date: nil on Windows, where the panel isn't
+// supported.
+func systemHerdrCatchUp(goos string) func() *report.Message {
+	if goos == "windows" {
+		return nil
+	}
+	return func() *report.Message {
+		path, err := config.HerdrPath()
+		if err != nil {
+			return nil
+		}
+		return herdrmod.CatchUp(path, herdrmod.Embedded())
+	}
 }

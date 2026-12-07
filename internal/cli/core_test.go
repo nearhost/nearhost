@@ -27,6 +27,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/herdrmod"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
@@ -997,5 +998,44 @@ func TestCoreHelloSaysWhileAClientIsAttached(t *testing.T) {
 	testutil.WaitUntil(t, 5*time.Second, func() bool { return hello()["attached"] == false }, "hello to say no client is attached")
 	if err := u.stop(); err != nil {
 		t.Fatalf("up returned %v; output:\n%s", err, u.out.String())
+	}
+}
+
+// A core that starts brings an installed Herdr panel up to date and logs it.
+func TestCoreCatchesUpHerdr(t *testing.T) {
+	home := filepath.Join(testutil.TempDir(t, "herdr"), "herdr-app")
+	if err := os.MkdirAll(filepath.Join(home, "mods"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := herdrmod.Install(home, testPanel("0.1.0"), false); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(testutil.TempDir(t, "state"), "herdr.json")
+	if err := os.WriteFile(state, []byte(`{"home": "`+filepath.ToSlash(home)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u := newUpRun(t, &config.Config{Projects: []config.Project{localProject("web", testutil.Upstream(t, "web"), true)}})
+	u.noHosts = true
+	u.adjust = func(b *upBackend) {
+		b.herdr = func() *report.Message { return herdrmod.CatchUp(state, testPanel("0.2.0")) }
+	}
+	u.start()
+	u.waitFor("Updated the Herdr panel to 0.2.0.")
+	if err := u.stop(); err != nil {
+		t.Fatalf("up returned %v; output:\n%s", err, u.out.String())
+	}
+	st, err := herdrmod.Inspect(home)
+	if err != nil || st.Version != "0.2.0" {
+		t.Fatalf("Inspect = %+v, %v", st, err)
+	}
+}
+
+// The production core catches up everywhere but Windows.
+func TestSystemCoreCatchesUpHerdrExceptOnWindows(t *testing.T) {
+	if systemHerdrCatchUp("windows") != nil {
+		t.Error("a Windows core catches up the Herdr panel")
+	}
+	if systemHerdrCatchUp("darwin") == nil || systemHerdrCatchUp("linux") == nil {
+		t.Error("a macOS or Linux core doesn't catch up the Herdr panel")
 	}
 }
