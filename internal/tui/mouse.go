@@ -133,11 +133,20 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 		return m.copySelection()
 	}
 	lines := m.screenLines()
+	// The second click of a double-click on a control: the first did what
+	// the control does, and may have changed what is under the pointer, as
+	// a key that closes a box does. The second goes to the same control or
+	// to nothing, never to what the first uncovered.
+	at := m.now()
+	second := ms.to == ms.lastClick && ms.lastTag != (action{}) && at.Sub(ms.lastAt) <= doubleClick
 	if a, ok := tagAt(lines, ms.to); ok {
 		// A control: a second click on it soon after the first is a
 		// double-click, for the controls that take one.
-		at := m.now()
-		double := ms.to == ms.lastClick && a == ms.lastTag && at.Sub(ms.lastAt) <= doubleClick
+		double := second && a == ms.lastTag
+		if second && !double {
+			ms.lastAt, ms.lastTag = time.Time{}, action{}
+			return nil
+		}
 		ms.lastClick, ms.lastAt, ms.lastTag = ms.to, at, a
 		ms.pending, ms.pendingAt = "", time.Time{} // an address needs its two clicks in a row
 		if double {
@@ -145,8 +154,11 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 		}
 		return m.clickAction(a, double)
 	}
-	prevTag := ms.lastTag
 	ms.lastTag = action{}
+	if second {
+		ms.lastAt = time.Time{}
+		return nil
+	}
 	if m.alertBox != nil && m.password == nil && !m.quitting {
 		// The alert waits for enter or esc, or a click on one of its
 		// controls; any other click does nothing.
@@ -192,10 +204,7 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 		m.selectRow(key)
 		return nil
 	}
-	at := m.now()
-	// A click on a control that has gone from under the pointer since is
-	// not the first of a double-click.
-	double := ms.to == ms.lastClick && prevTag == (action{}) && at.Sub(ms.lastAt) <= doubleClick
+	double := ms.to == ms.lastClick && at.Sub(ms.lastAt) <= doubleClick
 	ms.lastClick, ms.lastAt = ms.to, at
 	if !double {
 		return nil

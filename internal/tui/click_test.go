@@ -209,3 +209,51 @@ func TestClickOnAGoneControlCopiesNoWord(t *testing.T) {
 		t.Errorf("the click copied %q", got)
 	}
 }
+
+// A double-click on a key presses it once: on a running project's enter
+// stop it stops the project and does not start it again, though the
+// footer then says enter start in the same place.
+func TestDoubleClickOnAKeyPressesItOnce(t *testing.T) {
+	f := newFake(t, sampleConfig())
+	f.setState("website", engine.ProjectStatus{State: engine.StateRunning})
+	m := sized(f)
+	stopClock(m)
+	m.sel = rowKey(rowProject, "website")
+	x, y := find(t, m, "enter stop")
+	run(m, click(m, x, y))
+	f.setState("website", engine.ProjectStatus{State: engine.StateStopped})
+	wantScreen(t, m, "enter start")
+	run(m, click(m, x, y))
+	if strings.Join(f.stopped, " ") != "website" || len(f.started) != 0 {
+		t.Errorf("stopped %v, started %v", f.stopped, f.started)
+	}
+}
+
+// A double-click on a key that closes a box closes it, and the second
+// click does nothing to what the box covered, even a control.
+func TestDoubleClickOnABoxKeyStopsAtTheBox(t *testing.T) {
+	m := sized(newFake(t, sampleConfig()))
+	stopClock(m)
+	press(m, "s")
+	x, y := find(t, m, "esc cancel")
+	run(m, click(m, x, y))
+	if m.form != nil {
+		t.Fatalf("a click on esc cancel left %T open", m.form)
+	}
+	// What the box covered there is the help's key.
+	lines := strings.Split(m.content(), "\n")
+	lines[y] = strings.Repeat(" ", x) + tagKey("?", "? help")
+	drawWith(m, strings.Join(lines, "\n"))
+	if got := clipboard(click(m, x, y)); got != "" {
+		t.Errorf("the second click copied %q", got)
+	}
+	if m.showHelp || m.form != nil {
+		t.Errorf("the second click acted: help %v, form %T", m.showHelp, m.form)
+	}
+	// A click after the double-click's time does act.
+	wait(m, time.Second)
+	run(m, click(m, x, y))
+	if !m.showHelp {
+		t.Error("a later click on the control did nothing")
+	}
+}

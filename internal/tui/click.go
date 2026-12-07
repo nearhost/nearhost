@@ -14,7 +14,7 @@ import tea "charm.land/bubbletea/v2"
 func (m *Model) clickAction(a action, double bool) tea.Cmd {
 	switch {
 	case m.password != nil:
-		return m.clickKey(a)
+		return m.clickKey(a, double)
 	case m.alertBox != nil, m.quitBox != nil:
 		// The alert and quit boxes take a click on a key or an item and
 		// nothing else: they have no fields and nothing to scroll, so any
@@ -22,19 +22,21 @@ func (m *Model) clickAction(a action, double bool) tea.Cmd {
 		if a.kind != actKey && a.kind != actItem {
 			return nil
 		}
-		return m.clickKey(a)
+		return m.clickKey(a, double)
 	case m.form != nil:
-		return m.clickKey(a)
+		return m.clickKey(a, double)
 	case m.logView != nil:
-		return m.clickKey(a)
+		return m.clickKey(a, double)
 	}
-	return m.clickKey(a)
+	return m.clickKey(a, double)
 }
 
 // clickKey presses the key of a click on a key, and does nothing for any
-// other action.
-func (m *Model) clickKey(a action) tea.Cmd {
-	if a.kind != actKey {
+// other action. The second click of a double-click on a key does nothing:
+// the first pressed it, and a double-click never starts or stops a project
+// or changes anything twice.
+func (m *Model) clickKey(a action, double bool) tea.Cmd {
+	if a.kind != actKey || double {
 		return nil
 	}
 	return m.key(keyPress(a.key))
