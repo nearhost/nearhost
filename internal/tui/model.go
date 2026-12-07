@@ -51,6 +51,7 @@ type Model struct {
 	height    int
 	tallCells bool // the terminal's line height stretches cells; see cellsTall
 	mouse     mouseState
+	drawn     drawnScreen // the cells of the screen last read, for the mouse
 	toast     toastState
 	sel       string // key of the selected row
 	collapsed map[string]bool
@@ -359,6 +360,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.reloadConfig()
 	case tea.WindowSizeMsg:
 		m.clearSelection()
+		m.drawn = drawnScreen{}
 		wasSmall := m.small()
 		m.width, m.height = msg.Width, msg.Height
 		// A new font size resizes the window, so the cells may have changed.
@@ -703,9 +705,10 @@ func (m *Model) readMachine() tea.Cmd {
 	}
 }
 
-// View draws the screen, with any text selected with the mouse highlighted.
+// View draws the screen, with any text selected with the mouse highlighted,
+// and without the tags that say what a click does.
 func (m *Model) View() tea.View {
-	v := tea.NewView(m.withToast(m.highlight(m.content())))
+	v := tea.NewView(untag(m.withToast(m.highlight(m.content()))))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	return v
