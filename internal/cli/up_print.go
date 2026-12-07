@@ -86,6 +86,17 @@ func (p *upPrinter) writeEvent(ev engine.Event) {
 		// A running project's warning, such as a refused hosts file on a
 		// networked core, is the reason of its state line; the event of its
 		// own that follows says the same, so it is skipped (see below).
+		// The same state comes again when its reason changes (a server that
+		// keeps failing differently, a port whose holder was found): each
+		// distinct line is printed, a repeated one is not. A repeated line
+		// marks no warning as said, as nothing that follows it repeats it.
+		if p.shown == nil {
+			p.shown = map[string]string{}
+		}
+		if p.shown[ev.Project] == msg {
+			return
+		}
+		p.shown[ev.Project] = msg
 		if p.stateWarned == nil {
 			p.stateWarned = map[string]string{}
 		}
@@ -94,16 +105,6 @@ func (p *upPrinter) writeEvent(ev engine.Event) {
 		} else {
 			delete(p.stateWarned, ev.Project)
 		}
-		// The same state comes again when its reason changes (a server that
-		// keeps failing differently, a port whose holder was found): each
-		// distinct line is printed, a repeated one is not.
-		if p.shown == nil {
-			p.shown = map[string]string{}
-		}
-		if p.shown[ev.Project] == msg {
-			return
-		}
-		p.shown[ev.Project] = msg
 	}
 	pending := ev.State == "" && ev.Project != "" && strings.HasPrefix(ev.Message, engine.PendingPrefix)
 	if p.stamped && ev.State == "" && ev.Report != nil {
@@ -120,6 +121,16 @@ func (p *upPrinter) writeEvent(ev engine.Event) {
 	// The message can carry text from ssh or the server, and the source a
 	// project's name from a remote directory: neither may act on the
 	// terminal or start a line of its own.
+	stateWarning := ev.State == engine.StateRunning && ev.Report != nil && p.stateWarned[ev.Project] != ""
+	if p.stamped && stateWarning {
+		// In the log, the state line is plain and the warning it carries
+		// follows as the block its own event would have printed.
+		fmt.Fprintf(p.out, "[%s] %s\n", printable(source), printable(msg))
+		m := *ev.Report
+		m.Context, m.Fix = source, slices.Clone(m.Fix)
+		fmt.Fprintln(p.out, report.LogText(&m))
+		return
+	}
 	line := fmt.Sprintf("%s[%s] %s", p.codePrefix(ev.Report), printable(source), printable(msg))
 	if !p.stamped {
 		line = ev.Time.Format("15:04:05") + " " + line
@@ -132,7 +143,7 @@ func (p *upPrinter) writeEvent(ev engine.Event) {
 		// other, which keeps its time, with what to do under it.
 		p.writeSteps(ev.Report.Fix)
 	}
-	if ev.State == engine.StateRunning && p.stateWarned[ev.Project] != "" && ev.Report != nil {
+	if stateWarning {
 		// The warning's own event is skipped, so its steps go here.
 		p.writeSteps(ev.Report.Fix)
 	}
