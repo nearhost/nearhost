@@ -470,3 +470,47 @@ func TestGrantsShowKind(t *testing.T) {
 		t.Fatalf("revoked the wrong grant:\n%s", s)
 	}
 }
+
+// A click on a passthrough row only selects it; a double-click opens it in
+// the browser, as o does.
+func TestDoubleClickPassthroughOpensIt(t *testing.T) {
+	m, f := panelModel(t)
+	stopClock(m)
+	x, y := mainRow(t, m, "storybook")
+	run(m, click(m, x, y))
+	if !m.passFocus || m.passRow != 1 || m.passSel != "pass apollo-1" {
+		t.Fatalf("a click left focus %v, row %d, sel %q", m.passFocus, m.passRow, m.passSel)
+	}
+	if len(f.opened) != 0 {
+		t.Fatalf("one click opened %q", f.opened)
+	}
+	run(m, click(m, x, y))
+	if !slices.Equal(f.opened, []string{"http://localhost:5174"}) {
+		t.Errorf("a double-click opened %q", f.opened)
+	}
+}
+
+// No click or double-click on a passthrough or a grant revokes or closes
+// it: x stays the only way.
+func TestClickRowDoesNotRevoke(t *testing.T) {
+	m, f := panelModel(t)
+	stopClock(m)
+	for _, text := range []string{"storybook", "from leto"} {
+		x, y := mainRow(t, m, text)
+		run(m, click(m, x, y))
+		run(m, click(m, x, y))
+		wait(m, time.Second)
+	}
+	if len(f.passCalls) != 0 || m.form != nil {
+		t.Errorf("clicks on the passthroughs made the calls %q, opened %T", f.passCalls, m.form)
+	}
+
+	m, f = passModel(t)
+	stopClock(m)
+	x, y := mainRow(t, m, "since 27 Oct")
+	run(m, click(m, x, y))
+	run(m, click(m, x, y))
+	if len(f.passCalls) != 0 || m.form != nil {
+		t.Errorf("clicks on the grant made the calls %q, opened %T", f.passCalls, m.form)
+	}
+}
