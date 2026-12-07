@@ -282,8 +282,9 @@ var bridgePrefixes = []string{"docker", "br-", "veth", "virbr", "vmnet", "vboxne
 const darwinBridgePrefix = "bridge"
 
 // orderProfileAddrs flattens the addresses of the interfaces that are up and
-// are not virtual bridges on goos (one that holds a primary address is kept), and puts the primary addresses (the default
-// route's source) first when they are among them.
+// are not virtual bridges on goos. A virtual one that holds a primary address
+// (the default route's source) is kept. The primary addresses come first when
+// they are among them, and each address is listed once.
 func orderProfileAddrs(goos string, ifaces []ifaceAddrs, primary []netip.Addr) []netip.Addr {
 	var out []netip.Addr
 	for _, ifc := range ifaces {
