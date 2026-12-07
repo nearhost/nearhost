@@ -460,3 +460,133 @@ func TestLogViewDecodesBodiesOnce(t *testing.T) {
 		t.Errorf("decoded the bodies %d times over six frames, want 2", calls)
 	}
 }
+
+// logClickModel is logModel with a clock the test moves, and the opener
+// replaced.
+func logClickModel(t *testing.T, requests int) (*Model, *time.Time, *[]string) {
+	t.Helper()
+	opened := opens(t)
+	m, _ := logModel(t, requests)
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return at }
+	return m, &at, opened
+}
+
+// seqOf is the seq of the shown entry whose line holds text.
+func seqOf(t *testing.T, m *Model, text string) int {
+	t.Helper()
+	for _, e := range m.shown() {
+		if strings.Contains(strings.Join(entryLines(e, 200, false), "\n"), text) {
+			return e.seq
+		}
+	}
+	t.Fatalf("no entry holds %q", text)
+	return 0
+}
+
+// A click on a line of an entry moves the cursor to it and stops following,
+// as moving with the arrow keys does.
+func TestClickLogEntrySelects(t *testing.T) {
+	m, _, _ := logClickModel(t, 3)
+	run(m, clickText(t, m, "page=1"))
+	if v := m.logView; v.follow || v.cursor != seqOf(t, m, "page=1") || v.open != 0 {
+		t.Errorf("follow %v, cursor %d, open %d", v.follow, v.cursor, v.open)
+	}
+	wantScreen(t, m, "4 lines · paused")
+	// A click on the event above it, a line that is not a request, selects
+	// that instead.
+	run(m, clickText(t, m, "state: running"))
+	if v := m.logView; v.follow || v.cursor != seqOf(t, m, "state: running") {
+		t.Errorf("follow %v, cursor %d", v.follow, v.cursor)
+	}
+}
+
+// A double-click on a request opens it, as enter does, and a second
+// double-click leaves it open: a double-click only opens. Once it is open,
+// a double-click copies a word, as on other text.
+func TestDoubleClickRequestOpensIt(t *testing.T) {
+	m, at, _ := logClickModel(t, 3)
+	x, y := find(t, m, "page=1")
+	run(m, click(m, x, y))
+	run(m, click(m, x, y))
+	if v := m.logView; v.open != seqOf(t, m, "page=1") {
+		t.Fatalf("open %d", v.open)
+	}
+	wantScreen(t, m, "│ response 500 · application/json · 412 B")
+	*at = at.Add(time.Second)
+	run(m, click(m, x, y))
+	run(m, click(m, x, y))
+	if v := m.logView; v.open != seqOf(t, m, "page=1") {
+		t.Errorf("a second double-click closed the request: open %d", v.open)
+	}
+	// In the lines it opened, a double-click copies the word there.
+	*at = at.Add(time.Second)
+	hx, hy := find(t, m, "application/json · 412 B")
+	click(m, hx+2, hy)
+	if got := clipboard(click(m, hx+2, hy)); got != "application/json" {
+		t.Errorf("a double-click in the opened request copied %q", got)
+	}
+}
+
+// A double-click on an entry that is not a request copies the word there,
+// as it does on other text.
+func TestDoubleClickPlainEntryCopiesWord(t *testing.T) {
+	m, _, _ := logClickModel(t, 3)
+	x, y := find(t, m, "running")
+	if got := clipboard(click(m, x+2, y)); got != "" {
+		t.Errorf("one click copied %q", got)
+	}
+	if got := clipboard(click(m, x+2, y)); got != "running" {
+		t.Errorf("a double-click copied %q", got)
+	}
+	if m.logView.open != 0 {
+		t.Errorf("open %d", m.logView.open)
+	}
+}
+
+// An address in an entry still needs its second click, and that click
+// opens the address and not the request.
+func TestClickAddressInLogViewStillTwoClick(t *testing.T) {
+	m, _, opened := logClickModel(t, 3)
+	m.Update(eventMsg(engine.Event{Time: time.Date(2026, 10, 15, 12, 5, 0, 0, time.UTC), Project: "myapp", Server: "mini",
+		Message: request("GET", "/go?to=https://evil.example/x", 302)}))
+	press(m, "k") // the cursor leaves the request with the address
+	cursor := m.logView.cursor
+	x, y := find(t, m, "https://evil.example/x")
+	run(m, click(m, x+5, y))
+	if len(*opened) != 0 {
+		t.Fatalf("one click opened %v", *opened)
+	}
+	wantScreen(t, m, "Click again to open https://evil.example/x")
+	run(m, click(m, x+5, y))
+	if strings.Join(*opened, " ") != "https://evil.example/x" {
+		t.Errorf("the second click opened %v", *opened)
+	}
+	if v := m.logView; v.open != 0 || v.cursor != cursor {
+		t.Errorf("a click on the address opened %d and moved the cursor to %d", v.open, v.cursor)
+	}
+}
+
+// The replay prompt's y is a key a click presses.
+func TestClickReplayPromptSends(t *testing.T) {
+	m := capturedModel(t)
+	f := m.b.(*fakeBackend)
+	press(m, "k") // the kept POST
+	press(m, "r")
+	run(m, clickText(t, m, "y send"))
+	if strings.Join(f.edit.replayed, ",") != "ab12" {
+		t.Errorf("a click on y sent %v", f.edit.replayed)
+	}
+}
+
+// The hint under a paused log, G, is a key a click presses.
+func TestClickNewLinesHintFollows(t *testing.T) {
+	m, _ := logModel(t, 3)
+	press(m, "k")
+	m.Update(eventMsg(engine.Event{Time: time.Date(2026, 10, 15, 12, 5, 0, 0, time.UTC), Project: "myapp", Server: "mini",
+		Message: request("GET", "/new", 200)}))
+	run(m, clickText(t, m, "jump to the end"))
+	if !m.logView.follow {
+		t.Error("a click on the G hint did not follow")
+	}
+}

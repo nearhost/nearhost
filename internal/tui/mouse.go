@@ -116,8 +116,9 @@ func (m *Model) mouseMove(mouse tea.Mouse) {
 // mouseUp ends a press: a drag copies what it selected, a click on a
 // control does what the control does, a click on a link the interface drew
 // opens it, and one on an address in log text opens it on a second click.
-// A click on a sidebar row selects it, and a second click on the same cell
-// of anything else selects and copies the word there.
+// A click on an entry of the full-screen log selects it, and a second
+// click opens a request; a second click on the same cell of anything else
+// selects and copies the word there.
 func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 	ms := &m.mouse
 	if !ms.down || mouse.Button != tea.MouseLeft {
@@ -201,6 +202,14 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 	}
 	double := ms.to == ms.lastClick && at.Sub(ms.lastAt) <= doubleClick
 	ms.lastClick, ms.lastAt = ms.to, at
+	if m.logView != nil && m.form == nil && m.password == nil {
+		// An entry of the full-screen log: a click selects it, and a
+		// double-click on a request opens it.
+		if seq, ok := m.logEntryAt(ms.to.y); ok && m.clickLogEntry(seq, double) {
+			ms.lastAt = time.Time{}
+			return nil
+		}
+	}
 	if !double {
 		return nil
 	}

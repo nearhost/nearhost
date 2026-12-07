@@ -307,6 +307,57 @@ func (m *Model) logWheel(mouse tea.Mouse) {
 	}
 }
 
+// logTop is the screen row of the full-screen log's first line in view,
+// under the header and its rule, the tabs and a blank line.
+const logTop = 4
+
+// logEntryAt is the seq of the entry drawn on screen row y of the
+// full-screen log, from the lines of each entry and the first line in view
+// as logScreen recorded them for the frame on screen: log text carries no
+// tags, so this is how a click finds its entry.
+func (m *Model) logEntryAt(y int) (seq int, ok bool) {
+	v := m.logView
+	if v == nil || m.small() || y < logTop || y >= logTop+v.vp.Height() {
+		return 0, false
+	}
+	shown := m.shown()
+	line, start := v.yoff+y-logTop, 0
+	for i, n := range v.rows {
+		if i >= len(shown) {
+			break
+		}
+		if line < start+n {
+			return shown[i].seq, true
+		}
+		start += n
+	}
+	return 0, false
+}
+
+// clickLogEntry selects the entry seq, as moving to it with the arrow keys
+// does. The second click of a double-click on a request opens it, as enter
+// does, but never closes it: a double-click only opens. On a request
+// already open, as in the lines it opened, and on any other entry, a
+// double-click copies the word there as it would on other text. It reports
+// whether it opened the request.
+func (m *Model) clickLogEntry(seq int, double bool) bool {
+	v := m.logView
+	shown := m.shown()
+	for i, e := range shown {
+		if e.seq != seq {
+			continue
+		}
+		again := i == v.at(shown)
+		v.moveTo(shown, i)
+		if double && again && e.req != nil && v.open != seq {
+			v.open = seq
+			return true
+		}
+		return false
+	}
+	return false
+}
+
 // logScreen draws the full-screen log.
 func (m *Model) logScreen() string {
 	v := m.logView
@@ -402,12 +453,12 @@ func (m *Model) logScreen() string {
 	switch {
 	case v.confirm != 0:
 		out = append(out, m.bar(styleAmber.Render(m.confirmText()),
-			styleBeacon.Render("y")+" "+styleDim.Render("send · any other key keeps it")))
+			styleBeacon.Render(tagKey("y", "y"))+" "+styleDim.Render(tagKey("y", "send")+" · any other key keeps it")))
 	case v.said != "":
 		out = append(out, m.bar(v.said, ""))
 	case newer > 0:
 		out = append(out, m.bar(styleAmber.Render(fmt.Sprintf("▼ %d new lines below", newer)),
-			styleBeacon.Render("G")+" "+styleDim.Render("jump to the end and follow")))
+			styleBeacon.Render(tagKey("G", "G"))+" "+styleDim.Render(tagKey("G", "jump to the end and follow"))))
 	}
 	out = append(out, rule(m.width))
 	if m.showHelp {
