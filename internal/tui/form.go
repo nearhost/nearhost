@@ -163,6 +163,46 @@ func (f *textField) view(focused bool) string {
 	return clean(before) + styleBeacon.Reverse(true).Render(under) + clean(after[size:])
 }
 
+// viewTagged draws the field as view does, with each character's cell a
+// click on item id of list at that character's index in runes, and the cell
+// after the text, one at the end of the text: the cursor's bar, or a blank
+// when the cursor is elsewhere. That cell is drawn only while the field has
+// the focus.
+func (f *textField) viewTagged(focused bool, list, id string) string {
+	cur := -1
+	if focused {
+		cur = f.cursor()
+	}
+	var sb strings.Builder
+	i := 0
+	for _, r := range f.value {
+		cell := clean(string(r))
+		if i == cur {
+			if cell == "" {
+				cell = " " // a format character has no cell of its own
+			}
+			cell = styleBeacon.Reverse(true).Render(cell)
+		}
+		if cell != "" {
+			sb.WriteString(tagField(list, id, i, cell))
+		}
+		i++
+	}
+	if focused && cur == i {
+		sb.WriteString(tagField(list, id, i, styleBeacon.Render("▏")))
+	} else if focused {
+		sb.WriteString(tagField(list, id, i, " ")) // a click past the end
+	}
+	return sb.String()
+}
+
+// clickAt puts the cursor before the character at index at in runes, or at
+// the end of the text for an index beyond it.
+func (f *textField) clickAt(at int) {
+	f.cur = at
+	f.cursor()
+}
+
 // busyLine is the line a form shows while it waits for a background step.
 func busyLine(text string) string {
 	return styleAmber.Render("◐ ") + text

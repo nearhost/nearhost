@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -20,6 +21,12 @@ var (
 	ErrPasswordCancelled = errors.New("the password was cancelled")
 	// ErrThreeWrong is the answer after three refused passwords.
 	ErrThreeWrong = errors.New("three wrong passwords; nothing was changed")
+)
+
+// The list and field of the password box's tags.
+const (
+	passwordList  = "password"
+	passwordField = "password"
 )
 
 // passwordTries is how many passwords the box takes before it gives up, as
@@ -168,7 +175,7 @@ func (b *passwordBox) lines(width int) []string {
 	// Between words only: a reason ends in a path more often than not.
 	lines := strings.Split(ansi.Wrap(clean(b.why), width, ""), "\n")
 	lines = append(lines, "")
-	lines = append(lines, field("password", b.input.View(), width)...)
+	lines = append(lines, field("password", b.fieldView(), width)...)
 	if b.busy {
 		lines = append(lines, "", busyLine("Checking…"))
 	}
@@ -177,6 +184,25 @@ func (b *passwordBox) lines(width int) []string {
 		lines = append(lines, errorLines(b.err, width)...)
 	}
 	return lines
+}
+
+// fieldView draws the typed password as dots, with a cursor, each cell a
+// click that puts the cursor there.
+func (b *passwordBox) fieldView() string {
+	dots := textField{
+		value: strings.Repeat(string(b.input.EchoCharacter), utf8.RuneCountInString(b.input.Value())),
+		cur:   b.input.Position(),
+	}
+	return dots.viewTagged(true, passwordList, passwordField)
+}
+
+// clickField puts the cursor where a click in the field was, unless the
+// box is checking a password or has answered.
+func (b *passwordBox) clickField(a action) {
+	if b.busy || b.answered || a.list != passwordList || a.id != passwordField {
+		return
+	}
+	b.input.SetCursor(a.at)
 }
 
 func (b *passwordBox) keys() []footerItem {
