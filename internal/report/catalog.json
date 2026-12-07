@@ -639,6 +639,41 @@
       "summary": "The core is networked, so it opens nothing in a browser on its own machine."
     },
     {
+      "code": "herdr.no-home",
+      "level": "error",
+      "status": 404,
+      "summary": "Herdr's folder isn't there, so Nearhost has nowhere to put its panel."
+    },
+    {
+      "code": "herdr.linked",
+      "level": "info",
+      "summary": "The Herdr panel's folder is a link, such as a clone for development, so Nearhost leaves it alone."
+    },
+    {
+      "code": "herdr.changed",
+      "level": "error",
+      "status": 409,
+      "summary": "Files in the Herdr panel were changed by hand since Nearhost installed it."
+    },
+    {
+      "code": "herdr.foreign",
+      "level": "error",
+      "status": 409,
+      "summary": "Herdr already has a nearhost panel that Nearhost didn't install."
+    },
+    {
+      "code": "herdr.unsupported",
+      "level": "error",
+      "status": 501,
+      "summary": "The Herdr panel isn't supported on this system yet."
+    },
+    {
+      "code": "herdr.write-failed",
+      "level": "error",
+      "status": 500,
+      "summary": "Nearhost couldn't write the Herdr panel's files."
+    },
+    {
       "code": "agents.unavailable",
       "level": "warning",
       "summary": "Coding agents on a server cannot reach Nearhost."

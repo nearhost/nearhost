@@ -150,6 +150,12 @@ const (
 	HostsCoreNotTold           Code = "hosts.core-not-told"
 	DocumentsOpenFailed        Code = "documents.open-failed"
 	DocumentsOpenInApp         Code = "documents.open-in-app"
+	HerdrNoHome                Code = "herdr.no-home"
+	HerdrLinked                Code = "herdr.linked"
+	HerdrChanged               Code = "herdr.changed"
+	HerdrForeign               Code = "herdr.foreign"
+	HerdrUnsupported           Code = "herdr.unsupported"
+	HerdrWriteFailed           Code = "herdr.write-failed"
 	AgentsUnavailable          Code = "agents.unavailable"
 	AgentsApprovalWaiting      Code = "agents.approval-waiting"
 	AgentsGrantsPruned         Code = "agents.grants-pruned"
@@ -426,6 +432,12 @@ var catalogRows = []catalogRow{
 	{HostsCoreNotTold, Warning, 0, "The hosts file is updated, but the running Nearhost could not be told."},
 	{DocumentsOpenFailed, Warning, 0, "A document could not be opened in the browser; its address still works."},
 	{DocumentsOpenInApp, Error, 409, "The core is networked, so it opens nothing in a browser on its own machine."},
+	{HerdrNoHome, Error, 404, "Herdr's folder isn't there, so Nearhost has nowhere to put its panel."},
+	{HerdrLinked, Info, 0, "The Herdr panel's folder is a link, such as a clone for development, so Nearhost leaves it alone."},
+	{HerdrChanged, Error, 409, "Files in the Herdr panel were changed by hand since Nearhost installed it."},
+	{HerdrForeign, Error, 409, "Herdr already has a nearhost panel that Nearhost didn't install."},
+	{HerdrUnsupported, Error, 501, "The Herdr panel isn't supported on this system yet."},
+	{HerdrWriteFailed, Error, 500, "Nearhost couldn't write the Herdr panel's files."},
 	{AgentsUnavailable, Warning, 0, "Coding agents on a server cannot reach Nearhost."},
 	{AgentsApprovalWaiting, Info, 0, "A coding agent asks for something that waits for approval in the interface."},
 	{AgentsGrantsPruned, Info, 0, "Grants of projects that are gone were removed."},
