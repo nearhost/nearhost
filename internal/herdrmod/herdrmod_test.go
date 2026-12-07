@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -74,14 +75,15 @@ func inspect(t *testing.T, home string) State {
 }
 
 func TestHomeUsesTheVariable(t *testing.T) {
+	dir := t.TempDir()
 	getenv := func(k string) string {
 		if k == "HERDR_APP_HOME" {
-			return "/srv/herdr"
+			return dir
 		}
 		return ""
 	}
-	if got := Home(getenv, "/home/me"); got != "/srv/herdr" {
-		t.Fatalf("Home = %q, want /srv/herdr", got)
+	if got := Home(getenv, "/home/me"); got != dir {
+		t.Fatalf("Home = %q, want %q", got, dir)
 	}
 }
 
@@ -243,6 +245,9 @@ func TestHerdrFilesAreNotChanges(t *testing.T) {
 }
 
 func TestMarkerWrittenLast(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only folder doesn't stop writes on Windows, where the panel isn't supported")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root writes into read-only folders")
 	}
