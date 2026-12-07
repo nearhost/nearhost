@@ -49,7 +49,7 @@ func bindings(items []footerItem) []key.Binding {
 
 // untaggedHelp are the help's items that are not keys, but what the mouse
 // does: a click on one does nothing.
-var untaggedHelp = map[string]bool{"drag": true, "2click": true, "click": true}
+var untaggedHelp = map[string]bool{"drag": true, "2click": true, "click": true, "wheel": true}
 
 // keyPart is a piece of a footer item's key as drawn: its text, and the
 // key a click on it presses, or "" for a slash between two keys.
@@ -103,16 +103,19 @@ type helpGroup struct {
 	keys  []key.Binding
 }
 
-// helpGroups are every key of the main screen, in four columns.
+// helpGroups are every key of the main screen, in four columns. Two
+// columns hold the first two and the last two: the mouse's long group sits
+// over the short nearhost one, so the help still fits 20 rows.
 var helpGroups = []helpGroup{
 	{"move · mouse", bindings([]footerItem{{"j/k", "up and down"}, {"h", "home"}, {"tab", "routes, rows"}, {"/", "filter by name"}, {"esc", "clear filter"},
-		{"drag", "copy text"}, {"2click", "copy a word"}, {"click", "open an address"}})},
+		{"drag", "copy text"}, {"2click", "copy a word"}, {"2click", "open a row"}, {"click", "open an address"},
+		{"wheel", "scroll or move"}})},
+	{"nearhost", bindings([]footerItem{{"n", "add project"}, {"p", "review request"}, {"A", "always allow"}, {"l", "full-screen log"}, {"?", "close help"}, {"q", "quit"}})},
 	{"project", bindings([]footerItem{{"enter", "start or stop"}, {"o", "open in browser"}, {"e", "edit"}, {"d", "remove"}, {"y", "copy advice"},
 		{"i", "show or hide ignored ports"},
 		{"r", "re-read .nearhostrc"}, {"a", "review .nearhostrc"}})},
 	{"server", bindings([]footerItem{{"s", "add server"}, {"r", "reconnect"}, {"c", "connect or drop"}, {"e", "edit"}, {"d", "remove"},
 		{"tab", "always allowed"}, {"enter", "collapse"}, {"x", "revoke or remove"}})},
-	{"nearhost", bindings([]footerItem{{"n", "add project"}, {"p", "review request"}, {"A", "always allow"}, {"l", "full-screen log"}, {"?", "close help"}, {"q", "quit"}})},
 }
 
 // helpKeyWidth is the width of the keys' column in the full help.

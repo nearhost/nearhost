@@ -21,7 +21,7 @@ func TestFullHelp(t *testing.T) {
 	}
 	help := strings.Join(lines[30-helpRows(m.width):], "\n")
 	for _, want := range []string{"move", "project", "server", "nearhost", "j/k    up and down", "enter  start or stop", "r      reconnect", "o      open in browser", "q      quit",
-		"move · mouse", "drag   copy text", "2click copy a word", "click  open an address"} {
+		"move · mouse", "drag   copy text", "2click copy a word", "2click open a row", "click  open an address", "wheel  scroll or move"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help lacks %q:\n%s", want, help)
 		}

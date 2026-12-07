@@ -409,7 +409,12 @@ func (term *terminal) find(sub string) (x, y int) {
 // browser.
 func (term *terminal) click(sub string) {
 	term.t.Helper()
-	x, y := term.find(sub)
+	term.clickAt(term.find(sub))
+}
+
+// clickAt presses and lets go of the left mouse button at column x of row
+// y. Two clicks at one place in quick succession are a double-click.
+func (term *terminal) clickAt(x, y int) {
 	at := uv.Mouse{X: x, Y: y, Button: uv.MouseLeft}
 	term.emu.SendMouse(uv.MouseClickEvent(at))
 	term.emu.SendMouse(uv.MouseReleaseEvent(at))
