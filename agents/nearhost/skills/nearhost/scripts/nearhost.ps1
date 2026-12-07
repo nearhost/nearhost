@@ -232,7 +232,7 @@ function Select-Core($Cores) {
 		if ($c.Forwarded) {
 			$how = 'the laptop, over SSH'
 		} elseif ($c.Networked) {
-			$how = 'this machine, networked, for a paired device such as an iPad'
+			$how = 'this machine, networked, for a paired device such as a tablet'
 		} else {
 			$how = 'this machine'
 		}
