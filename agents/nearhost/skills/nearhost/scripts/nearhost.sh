@@ -1013,6 +1013,7 @@ use)
 	# The choice outlives this directory, so it is kept as an absolute path.
 	case $1 in
 	/* | [A-Za-z]:[\\/]*) chosen_sock=$1 ;;
+	./*) chosen_sock=$(pwd)/${1#./} ;;
 	*) chosen_sock=$(pwd)/$1 ;;
 	esac
 	call "$chosen_sock" 2 http://nearhost/v1 && [ "$STATUS" = 200 ] || die 2 "Nothing answers on $1: run the command again to see the choices."

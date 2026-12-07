@@ -1167,7 +1167,7 @@ switch -CaseSensitive ($cmd) {
 		}
 		# The choice outlives this directory, so it is kept as an absolute path.
 		if (-not (Test-AbsolutePath $first)) {
-			$first = Join-Path (Get-Location).Path $first
+			$first = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($first)
 		}
 		if (-not (Invoke-Api -Sock $first -Limit 2 -Arguments @('http://nearhost/v1')) -or $script:Status -ne '200') {
 			Exit-Script 2 "Nothing answers on ${first}: run the command again to see the choices."

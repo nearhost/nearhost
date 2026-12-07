@@ -706,18 +706,23 @@ func TestScriptUseKeepsAnAbsolutePathUntilTheSessionEnds(t *testing.T) {
 		home := shortDir(t)
 		scriptCore(t, home, core{"aaaaaa", "mini", "artemis", false, false})
 		scriptCore(t, home, core{"bbbbbb", config.LocalServer, "leto", false, false})
-		if r := shell.run(t, home, claudeEnv, "use", filepath.Join(".nearhost", "bbbbbb.sock")); r.code != 0 {
-			t.Fatalf("use: %+v", r)
-		}
 		cf := filepath.Join(home, ".local", "state", "nearhost", "chosen", "s1")
-		data, err := os.ReadFile(cf)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := strings.TrimSpace(string(data))
-		want, _ := filepath.EvalSymlinks(sockPath(home, "bbbbbb"))
-		if gotReal, _ := filepath.EvalSymlinks(got); !filepath.IsAbs(got) || gotReal != want {
-			t.Fatalf("the choice is kept as %q, want the absolute %q", got, want)
+		for _, arg := range []string{
+			filepath.Join(".nearhost", "bbbbbb.sock"),
+			"." + string(filepath.Separator) + filepath.Join(".nearhost", "bbbbbb.sock"),
+		} {
+			if r := shell.run(t, home, claudeEnv, "use", arg); r.code != 0 {
+				t.Fatalf("use %s: %+v", arg, r)
+			}
+			data, err := os.ReadFile(cf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.TrimSpace(string(data))
+			want, _ := filepath.EvalSymlinks(sockPath(home, "bbbbbb"))
+			if gotReal, _ := filepath.EvalSymlinks(got); !filepath.IsAbs(got) || gotReal != want || strings.Contains(got, string(filepath.Separator)+"."+string(filepath.Separator)) {
+				t.Fatalf("use %s keeps the choice as %q, want the absolute %q", arg, got, want)
+			}
 		}
 		if r := shell.run(t, home, claudeEnv, "passthrough-close", "--session", "s1"); r.code != 0 {
 			t.Fatalf("close: %+v", r)
