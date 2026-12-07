@@ -357,3 +357,43 @@ func TestEmbeddedIsThePanel(t *testing.T) {
 		t.Fatalf("mod.json: %v", err)
 	}
 }
+
+// A marker that names files outside the panel's folder is not trusted: the
+// folder counts as foreign, and nothing outside it is read or removed.
+func TestMarkerNamesStayInTheFolder(t *testing.T) {
+	home := herdrHome(t)
+	outside := filepath.Join(home, "precious")
+	if err := os.WriteFile(outside, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustInstall(t, home, panel("0.1.0", "main.js"))
+	m := loadMarker(t, home)
+	m.Files["../../precious"] = sum([]byte("keep"))
+	b, _ := json.Marshal(m)
+	if err := os.WriteFile(filepath.Join(modDir(home), markerName), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if st := inspect(t, home); st.Kind != Foreign {
+		t.Fatalf("Inspect = %+v, want Foreign", st)
+	}
+	if _, err := Install(home, panel("0.2.0", "main.js"), true); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(outside); err != nil || string(b) != "keep" {
+		t.Fatalf("a file outside the panel was touched: %q, %v", b, err)
+	}
+}
+
+// An install that removed a dropped file and then failed before its marker
+// is finished by installing again, without force.
+func TestRerunAfterADroppedFileWasRemoved(t *testing.T) {
+	home := herdrHome(t)
+	mustInstall(t, home, panel("0.1.0", "main.js", "old.js"))
+	// As if 0.2.0's install got as far as removing old.js.
+	os.WriteFile(filepath.Join(modDir(home), "main.js"), []byte("main.js 0.2.0"), 0o644)
+	os.Remove(filepath.Join(modDir(home), "old.js"))
+	st, err := Install(home, panel("0.2.0", "main.js"), false)
+	if err != nil || st.Kind != Installed || st.Version != "0.2.0" {
+		t.Fatalf("installing again: %+v, %v", st, err)
+	}
+}

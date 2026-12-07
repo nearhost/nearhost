@@ -205,7 +205,12 @@ func alreadyNew(st State, p Panel) State {
 	for _, name := range st.Changed {
 		want, err := fs.ReadFile(p.Files, name)
 		got, gerr := os.ReadFile(filepath.Join(st.Dir, filepath.FromSlash(name)))
-		if err != nil || gerr != nil || sum(got) != sum(want) {
+		switch {
+		case err == nil && gerr == nil && sum(got) == sum(want):
+			// Already p's.
+		case errors.Is(err, fs.ErrNotExist) && errors.Is(gerr, fs.ErrNotExist):
+			// p dropped it and an install already removed it.
+		default:
 			still = append(still, name)
 		}
 	}
@@ -304,8 +309,8 @@ func writeFile(path string, data []byte) error {
 	return err
 }
 
-// readMarker reads dir's marker; ok is false when there is none or it
-// can't be parsed.
+// readMarker reads dir's marker; ok is false when there is none, it can't
+// be parsed, or it names a file outside dir, which Nearhost never writes.
 func readMarker(dir string) (marker, bool, error) {
 	b, err := os.ReadFile(filepath.Join(dir, markerName))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -317,6 +322,11 @@ func readMarker(dir string) (marker, bool, error) {
 	var m marker
 	if json.Unmarshal(b, &m) != nil || m.Files == nil {
 		return marker{}, false, nil
+	}
+	for name := range m.Files {
+		if !fs.ValidPath(name) || name == "." || name == markerName {
+			return marker{}, false, nil
+		}
 	}
 	return m, true, nil
 }
