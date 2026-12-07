@@ -499,6 +499,74 @@ func TestClickLogEntrySelects(t *testing.T) {
 	if v := m.logView; v.follow || v.cursor != seqOf(t, m, "state: running") {
 		t.Errorf("follow %v, cursor %d", v.follow, v.cursor)
 	}
+	// A click on the newest entry follows again, as j onto it does.
+	run(m, clickText(t, m, "page=2"))
+	if !m.logView.follow {
+		t.Error("a click on the newest entry did not follow")
+	}
+	wantScreen(t, m, "4 lines · following")
+}
+
+// logEntryAt finds, on every row of the body, the entry whose text is drawn
+// there, whatever is above the body: it reads the row logScreen drew the
+// body from, not a count of the header's rows.
+func TestLogEntryAtMatchesDrawnRows(t *testing.T) {
+	m, _, _ := logClickModel(t, 3)
+	check := func(label string) {
+		t.Helper()
+		for _, text := range []string{"state: running", "page=0", "page=1", "page=2"} {
+			_, y := find(t, m, text)
+			if seq, ok := m.logEntryAt(y); !ok || seq != seqOf(t, m, text) {
+				t.Errorf("%s: row %d of %q is entry %d (%v), want %d", label, y, text, seq, ok, seqOf(t, m, text))
+			}
+		}
+		if _, ok := m.logEntryAt(0); ok {
+			t.Errorf("%s: the header is an entry", label)
+		}
+	}
+	check("plain")
+	press(m, "k")
+	press(m, "enter") // page=1 opens, and the rows below it move down
+	check("opened")
+	press(m, "?")
+	check("help")
+}
+
+// The keys an opened request draws are controls: a click on one presses it.
+func TestClickOpenedRequestKeys(t *testing.T) {
+	m := capturedModel(t)
+	f := m.b.(*fakeBackend)
+	press(m, "k") // the kept POST
+	press(m, "enter")
+	if got := clipboard(clickText(t, m, "copy as curl")); !strings.Contains(got, "/api/projects") {
+		t.Errorf("a click on copy as curl copied %q", got)
+	}
+	run(m, clickText(t, m, "reveal"))
+	if !m.logView.reveal {
+		t.Error("a click on reveal did not reveal")
+	}
+	run(m, clickText(t, m, "hide"))
+	if m.logView.reveal {
+		t.Error("a click on hide did not hide")
+	}
+	run(m, clickText(t, m, "replay"))
+	wantScreen(t, m, "Send POST /api/projects again? It may change something.")
+	press(m, "n")
+	if len(f.edit.replayed) != 0 {
+		t.Errorf("sent %v", f.edit.replayed)
+	}
+	// The tags end with the keys: the cells after them do nothing.
+	x, y := find(t, m, "enter collapse")
+	lines := m.screenLines()
+	for cx := x + len("enter collapse"); cx < len(lines[y]); cx++ {
+		if u := lines[y][cx].Link.URL; u != "" {
+			t.Errorf("cell %d after the keys links to %q", cx, u)
+		}
+	}
+	run(m, click(m, x+1, y)) // the key itself, enter
+	if m.logView.open != 0 {
+		t.Error("a click on enter did not collapse the request")
+	}
 }
 
 // A double-click on a request opens it, as enter does, and a second
