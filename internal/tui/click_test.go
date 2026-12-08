@@ -149,7 +149,7 @@ func TestClickHelpKeys(t *testing.T) {
 	m := sized(newFake(t, sampleConfig()))
 	press(m, "?")
 	lines := m.screenLines()
-	for _, text := range []string{"drag   copy text", "2click copy a word", "click  open an address"} {
+	for _, text := range []string{"drag   copy text", "2click copy a word", "2click open a row", "click  open an address", "wheel  scroll or move"} {
 		x, y := find(t, m, text)
 		for dx := range len(text) {
 			if a, ok := tagAt(lines, point{x + dx, y}); ok {
