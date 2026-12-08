@@ -14,13 +14,22 @@ import tea "charm.land/bubbletea/v2"
 func (m *Model) clickAction(a action, double bool) tea.Cmd {
 	switch {
 	case m.password != nil:
-		return m.clickKey(a, double)
-	case m.alertBox != nil, m.quitBox != nil:
-		// The alert and quit boxes take a click on a key or an item and
-		// nothing else: they have no fields and nothing to scroll, so any
-		// other click while one is open does nothing.
-		if a.kind != actKey && a.kind != actItem {
+		// The password box takes a click on a key or in its field.
+		if a.kind == actField {
+			m.password.clickField(a)
 			return nil
+		}
+		return m.clickKey(a, double)
+	case m.alertBox != nil:
+		// The alert box takes a click on a key and nothing else: it has no
+		// items, fields or anything to scroll.
+		return m.clickKey(a, double)
+	case m.quitBox != nil:
+		// The quit box takes a click on a key or one of its items. The
+		// second click of a double-click on an item does nothing: the first
+		// chose or ticked it.
+		if a.kind == actItem && !double {
+			return m.quitAnswered(m.quitBox.click(a))
 		}
 		return m.clickKey(a, double)
 	case m.form != nil:

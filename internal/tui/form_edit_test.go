@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -285,4 +286,58 @@ func TestPathStepMovesTheCursor(t *testing.T) {
 	press(m, "left")
 	settle(m, press(m, "tab"))
 	wantScreen(t, m, "Move to the end of the path to complete.")
+}
+
+// viewTagged tags each character with its index, and the bar after the text
+// with the length; it draws what view does.
+func TestTextFieldViewTagged(t *testing.T) {
+	f := &textField{}
+	f.set("a世😀")
+	got := f.viewTagged(true, "l", "i")
+	if ansi.Strip(got) != ansi.Strip(f.view(true)) {
+		t.Errorf("drawn %q, view draws %q", ansi.Strip(got), ansi.Strip(f.view(true)))
+	}
+	var ats []int
+	for _, part := range strings.Split(got, tagScheme)[1:] {
+		a, ok := parseTag(tagScheme + part[:strings.IndexAny(part, "\a\x1b")])
+		if !ok || a.kind != actField || a.list != "l" || a.id != "i" {
+			t.Fatalf("tag %q is %v, %v", part, a, ok)
+		}
+		ats = append(ats, a.at)
+	}
+	if len(ats) != 4 || ats[0] != 0 || ats[1] != 1 || ats[2] != 2 || ats[3] != 3 {
+		t.Errorf("tagged indexes %v, want 0 1 2 3", ats)
+	}
+	if strings.Contains(f.viewTagged(false, "l", "i"), "▏") {
+		t.Error("an unfocused field drew a cursor")
+	}
+}
+
+func TestTextFieldClickAtClamps(t *testing.T) {
+	f := &textField{}
+	f.set("héllo")
+	for _, c := range []struct{ at, want int }{{2, 2}, {99, 5}, {-3, 0}} {
+		f.clickAt(c.at)
+		if f.cur != c.want {
+			t.Errorf("clickAt(%d) put the cursor at %d, want %d", c.at, f.cur, c.want)
+		}
+	}
+}
+
+// An unfocused field, even an empty one, has a tagged cell after its text,
+// so a click there reaches the field with the end of the text as the place.
+func TestTextFieldEndCellWithoutFocus(t *testing.T) {
+	for _, value := range []string{"", "héllo"} {
+		f := &textField{}
+		f.set(value)
+		n := len([]rune(value))
+		lines := uv.NewStyledString(f.viewTagged(false, "l", "i")).Lines(ansi.WcWidth)
+		if len(lines) != 1 {
+			t.Fatalf("%q drew %d lines", value, len(lines))
+		}
+		a, ok := tagAt(lines, point{n, 0})
+		if !ok || a.kind != actField || a.at != n {
+			t.Errorf("%q: the cell after the text is %v, %v; want a field at %d", value, a, ok, n)
+		}
+	}
 }

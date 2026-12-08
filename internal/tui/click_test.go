@@ -353,9 +353,13 @@ func TestDoubleClickRowCopiesNoWord(t *testing.T) {
 func TestWheelOverSidebarMovesSelection(t *testing.T) {
 	m := sized(newFake(t, sampleConfig()))
 	_, y := sideRow(t, m, "website")
+	m.scroll = 5
 	m.Update(tea.MouseWheelMsg{X: 3, Y: y, Button: tea.MouseWheelDown})
 	if m.sel != rowKey(rowServer, config.LocalServer) {
 		t.Fatalf("selected %q after one notch down", m.sel)
+	}
+	if m.scroll != 0 {
+		t.Fatalf("the log kept its scroll %d after the selection moved", m.scroll)
 	}
 	m.Update(tea.MouseWheelMsg{X: 3, Y: y, Button: tea.MouseWheelDown})
 	if m.sel != rowKey(rowProject, "website") || m.scroll != 0 {
@@ -368,9 +372,52 @@ func TestWheelOverSidebarMovesSelection(t *testing.T) {
 	}
 	// Over the main panel the wheel still scrolls the log.
 	m.sel = rowKey(rowProject, "website")
-	m.Update(tea.MouseWheelMsg{X: m.mainX() + 5, Y: bodyTop + 3, Button: tea.MouseWheelDown})
+	for i := 0; i < 10; i++ {
+		m.logs.add(goldenEntry(i, goldenAt), m.sel)
+	}
+	m.scroll = 0
+	m.Update(tea.MouseWheelMsg{X: m.mainX() + 5, Y: bodyTop + 3, Button: tea.MouseWheelUp})
 	if m.sel != rowKey(rowProject, "website") {
 		t.Errorf("the wheel over the main panel moved the selection to %q", m.sel)
+	}
+	if m.scroll != 3 {
+		t.Errorf("a notch up over the main panel left the log's scroll at %d, want 3", m.scroll)
+	}
+}
+
+// The tags behind an open box are gone, so only the box's own controls act.
+func TestNoTagsBehindABox(t *testing.T) {
+	m, _ := serverFormModel(t)
+	x, y := sideRow(t, m, "website")
+	if a, ok := tagAt(m.screenLines(), point{x + 1, y}); ok {
+		t.Errorf("the sidebar row behind the form has the tag %v", a)
+	}
+	q, _ := askingModel(t)
+	press(q, "q")
+	x, y = sideRow(t, q, "website")
+	if a, ok := tagAt(q.screenLines(), point{x + 1, y}); ok {
+		t.Errorf("the sidebar row behind the quit box has the tag %v", a)
+	}
+}
+
+// With a form open, a click on a sidebar row behind it does nothing: the
+// tags behind a box are gone, so the selection and the form stay.
+func TestClickBehindABoxDoesNothing(t *testing.T) {
+	m, _ := serverFormModel(t)
+	sel, form := m.sel, m.form
+	x, y := sideRow(t, m, "website")
+	run(m, click(m, x+1, y))
+	if m.sel != sel || m.form != form {
+		t.Errorf("a click behind the form left sel %q and form %T, was %q and %T", m.sel, m.form, sel, form)
+	}
+	// The same while the quit box is open.
+	q, _ := askingModel(t)
+	press(q, "q")
+	sel = q.sel
+	x, y = sideRow(t, q, "website")
+	run(q, click(q, x+1, y))
+	if q.sel != sel || q.quitBox == nil {
+		t.Errorf("a click behind the quit box left sel %q (was %q), box open %v", q.sel, sel, q.quitBox != nil)
 	}
 }
 

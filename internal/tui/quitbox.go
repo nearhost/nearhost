@@ -2,22 +2,27 @@ package tui
 
 import (
 	"context"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
-// The quit box's words. The buttons are drawn in brackets, so a click can
-// find them on the screen.
+// The quit box's words.
 const (
 	quitQuestion = "Stop Nearhost, or leave it running in the background?"
 	stopButton   = "[ Stop ]"
 	leaveButton  = "[ Leave running ]"
 	rememberText = "Don't ask again"
+)
+
+// The items of the quit box's list, which a click on them names.
+const (
+	quitList      = "quit"
+	quitStop      = "stop"
+	quitLeaveItem = "leave"
+	quitRemember  = "remember"
 )
 
 // quitBox asks whether quitting stops Nearhost or leaves it running in the
@@ -54,25 +59,20 @@ func (b *quitBox) key(s string) quitAnswer {
 	return quitNothing
 }
 
-// click handles a click at p on the screen's lines: on a button it chooses
-// it, and on the check box it ticks it.
-func (b *quitBox) click(lines []uv.Line, p point) quitAnswer {
-	if p.y < 0 || p.y >= len(lines) {
+// click handles a click on one of the box's items: a button chooses it, and
+// the check box ticks it.
+func (b *quitBox) click(a action) quitAnswer {
+	if a.kind != actItem || a.list != quitList {
 		return quitNothing
 	}
-	row := lines[p.y]
-	on := func(s string) bool {
-		lo, hi, ok := textSpan(row, s)
-		return ok && p.x >= lo && p.x < hi
-	}
-	switch {
-	case on(stopButton):
+	switch a.id {
+	case quitStop:
 		b.leave = false
 		return quitChosen
-	case on(leaveButton):
+	case quitLeaveItem:
 		b.leave = true
 		return quitChosen
-	case on("[ ] " + rememberText), on("[x] " + rememberText):
+	case quitRemember:
 		b.remember = !b.remember
 	}
 	return quitNothing
@@ -87,11 +87,11 @@ func (b *quitBox) choice() QuitChoice {
 }
 
 func (b *quitBox) lines(width int) []string {
-	button := func(label string, focused bool) string {
+	button := func(id, label string, focused bool) string {
 		if focused {
-			return styleBeacon.Render("▸ ") + styleSelected.Render(label)
+			return tagItem(quitList, id, styleBeacon.Render("▸ ")+styleSelected.Render(label))
 		}
-		return "  " + label
+		return tagItem(quitList, id, "  "+label)
 	}
 	box := "[ ]"
 	if b.remember {
@@ -99,9 +99,9 @@ func (b *quitBox) lines(width int) []string {
 	}
 	lines := wrap(quitQuestion, width)
 	return append(lines, "",
-		button(stopButton, !b.leave)+"   "+button(leaveButton, b.leave),
+		button(quitStop, stopButton, !b.leave)+"   "+button(quitLeaveItem, leaveButton, b.leave),
 		"",
-		"  "+box+" "+rememberText)
+		"  "+tagItem(quitList, quitRemember, box+" "+rememberText))
 }
 
 func (b *quitBox) keys() []footerItem {
@@ -109,24 +109,6 @@ func (b *quitBox) keys() []footerItem {
 }
 
 func (b *quitBox) heading() heading { return heading{title: "Quit Nearhost"} }
-
-// textSpan is the cells [lo, hi) the first s in row takes; ok is false when
-// row does not hold s.
-func textSpan(row uv.Line, s string) (lo, hi int, ok bool) {
-	var sb strings.Builder
-	col := make([]int, 0, len(row)) // the cell of each byte
-	for x, c := range row {
-		sb.WriteString(c.Content)
-		for range len(c.Content) {
-			col = append(col, x)
-		}
-	}
-	at := strings.Index(sb.String(), s)
-	if at < 0 || s == "" {
-		return 0, 0, false
-	}
-	return col[at], col[at+len(s)-1] + 1, true
-}
 
 // quit quits as the backend's QuitChoice says: it stops Nearhost, leaves it
 // running, or asks which in the quit box. Asked again while quitting, it

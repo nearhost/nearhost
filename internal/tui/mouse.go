@@ -166,10 +166,10 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 		return nil
 	}
 	if m.quitBox != nil && m.password == nil && !m.quitting {
-		// The quit box takes clicks on its controls, buttons and check box,
-		// and nothing else: it waits for an answer.
+		// The quit box takes clicks on its tagged controls and nothing
+		// else: it waits for an answer.
 		ms.lastAt = time.Time{}
-		return m.quitAnswered(m.quitBox.click(lines, ms.to))
+		return nil
 	}
 	prev := *ms
 	ms.pending, ms.pendingAt = "", time.Time{}
