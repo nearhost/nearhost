@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // newFilter is the sidebar's filter by name.
@@ -104,12 +106,25 @@ func (m *Model) keepSelectionShown() {
 	}
 }
 
+// filterList and filterField name the filter's line in its tags.
+const (
+	filterList  = "filter"
+	filterField = "query"
+)
+
 // filterLines are the sidebar's first lines while it is filtered: what is
-// typed, and how many projects match.
+// typed, and how many projects match. The first is the filter's field: a
+// click on a character of what is typed puts the cursor before it, and one
+// on the slash or past the text puts it at the end. The second scrolls the
+// sidebar, as its blank lines do.
 func (m *Model) filterLines(width int) []string {
-	typed := m.filter.View()
-	if !m.filtering {
-		typed = styleText.Render(m.query())
+	value := m.filter.Value()
+	end := utf8.RuneCountInString(value)
+	typed := textField{value: value, cur: m.filter.Position()}
+	line := tagField(filterList, filterField, end, " "+styleBeacon.Render("/")+" ") +
+		typed.viewTagged(m.filtering, filterList, filterField)
+	if pad := width - ansi.StringWidth(line); pad > 0 {
+		line += tagField(filterList, filterField, end, strings.Repeat(" ", pad))
 	}
 	shown := 0
 	for _, r := range m.rows() {
@@ -119,9 +134,27 @@ func (m *Model) filterLines(width int) []string {
 	}
 	count := fmt.Sprintf("%d of %d match", shown, len(m.cfg.Projects))
 	return []string{
-		fit(" "+styleBeacon.Render("/")+" "+typed, width),
-		fit(" "+styleDim.Render(count), width),
+		// Cut short, the line may have lost the end of its last tag.
+		fit(line, width) + ansi.ResetHyperlink(),
+		tagScroll("sidebar", fit(" "+styleDim.Render(count), width)),
 	}
+}
+
+// clickFilter gives the filter the keys, as / does, and puts its cursor
+// where the click was. While the filter has the keys, a click only moves
+// the cursor.
+func (m *Model) clickFilter(a action) tea.Cmd {
+	if a.id != filterField {
+		return nil
+	}
+	var cmd tea.Cmd
+	if !m.filtering {
+		if cmd = m.key(keyPress("/")); !m.filtering {
+			return cmd
+		}
+	}
+	m.filter.SetCursor(a.at)
+	return cmd
 }
 
 // highlight draws name in style with the part matching query underlined in
