@@ -262,3 +262,105 @@ func TestConcurrentUse(t *testing.T) {
 		t.Fatalf("%d devices", len(l))
 	}
 }
+
+func pairOne(t *testing.T, s *Store, name string) (string, Device) {
+	t.Helper()
+	tok, err := s.Pair(s.NewPairCode().Code, name, "1.2.3.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, ok := s.Device(tok)
+	if !ok {
+		t.Fatal("paired device not found")
+	}
+	return tok, d
+}
+
+func TestAddTokenSignsInAsTheSameDevice(t *testing.T) {
+	s, _ := newStore(t)
+	orig, d := pairOne(t, s, "Laptop")
+	extra, err := s.AddToken(d.ID)
+	if err != nil || extra == "" || extra == orig {
+		t.Fatalf("add token: %q %v", extra, err)
+	}
+	got, ok := s.Device(extra)
+	if !ok || got.ID != d.ID || got.Name != d.Name {
+		t.Fatalf("extra token gave %+v %v", got, ok)
+	}
+	if _, ok := s.Device(orig); !ok {
+		t.Fatal("original token stopped working")
+	}
+}
+
+func TestAddTokenForAnUnknownDevice(t *testing.T) {
+	s, _ := newStore(t)
+	pairOne(t, s, "Laptop")
+	if _, err := s.AddToken("nope"); !errors.Is(err, ErrNoDevice) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRevokeDropsExtraTokens(t *testing.T) {
+	s, _ := newStore(t)
+	_, d := pairOne(t, s, "Laptop")
+	extra, err := s.AddToken(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Revoke("Laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Device(extra); ok {
+		t.Fatal("extra token still works after revoke")
+	}
+}
+
+func TestExtraTokensAreCapped(t *testing.T) {
+	s, _ := newStore(t)
+	_, d := pairOne(t, s, "Laptop")
+	var tokens []string
+	for i := 0; i < maxExtraTokens+1; i++ {
+		tok, err := s.AddToken(d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens = append(tokens, tok)
+	}
+	if _, ok := s.Device(tokens[0]); ok {
+		t.Fatal("the oldest extra token still works")
+	}
+	if _, ok := s.Device(tokens[maxExtraTokens]); !ok {
+		t.Fatal("the newest extra token does not work")
+	}
+	got, ok := s.Device(tokens[maxExtraTokens])
+	if !ok || len(got.Extra) != maxExtraTokens {
+		t.Fatalf("extra count %d", len(got.Extra))
+	}
+}
+
+func TestExtraTokensSurviveAReopen(t *testing.T) {
+	s, _ := newStore(t)
+	_, d := pairOne(t, s, "Laptop")
+	extra, err := s.AddToken(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Open(s.path, testKey).Device(extra); !ok {
+		t.Fatal("extra token lost on reopen")
+	}
+}
+
+func TestAFileWithoutExtraStillReads(t *testing.T) {
+	s, _ := newStore(t)
+	tok, _ := pairOne(t, s, "Laptop")
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(`"extra"`)) {
+		t.Fatalf("a device with no extra tokens wrote the field: %s", data)
+	}
+	if _, ok := Open(s.path, testKey).Device(tok); !ok {
+		t.Fatal("file without extra did not read")
+	}
+}
