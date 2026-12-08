@@ -95,6 +95,18 @@ func TestSignInRefusesAMalformedBody(t *testing.T) {
 	wantProblem(t, "malformed", serveNet(t, netHome(), r), http.StatusBadRequest, "control.bad-request")
 }
 
+func TestSignInRefusesAnUnknownField(t *testing.T) {
+	freshSecret(t)
+	fake := setFakeDevices(t)
+	setFakeAPI(t)
+	r := withBearer(netRequest("POST", "/api/v1/sign-in", strings.NewReader(`{"to":"https://shop.lab.example.dev/","extra":1}`)), "good-token")
+	r.Header.Set("Content-Type", "application/json")
+	wantProblem(t, "unknown field", serveNet(t, netHome(), r), http.StatusBadRequest, "control.bad-request")
+	if len(fake.auths) != 0 {
+		t.Errorf("tokens were made: %v", fake.auths)
+	}
+}
+
 func TestSignInIsPostOnly(t *testing.T) {
 	freshSecret(t)
 	setFakeDevices(t)
@@ -185,6 +197,37 @@ func TestRedeemAtThePageSetsADeviceCookie(t *testing.T) {
 	}
 }
 
+func TestRedeemIsGetOnly(t *testing.T) {
+	freshSecret(t)
+	fake := setFakeDevices(t)
+	tok := fake.NewAuthToken("dev1", netPageHost)
+	r := redeemRequest(tok, "/")
+	r.Method = "HEAD"
+	w := serveNet(t, netHome(), r)
+	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != "GET" {
+		t.Errorf("HEAD: status %d, Allow %q", w.Code, w.Header().Get("Allow"))
+	}
+	if _, ok := fake.auths[tok]; !ok || len(fake.added) != 0 || len(w.Header().Values("Set-Cookie")) != 0 {
+		t.Errorf("the link was spent: AddToken calls %v", fake.added)
+	}
+}
+
+func TestRedeemWhenTheDeviceIsGone(t *testing.T) {
+	freshSecret(t)
+	fake := setFakeDevices(t)
+	tok := fake.NewAuthToken("gone", netPageHost)
+	w := serveNet(t, netHome(), redeemRequest(tok, "/"))
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "pair.link-used") {
+		t.Errorf("status %d, body %s", w.Code, w.Body.String())
+	}
+	if len(w.Header().Values("Set-Cookie")) != 0 {
+		t.Errorf("Set-Cookie %q", w.Header().Values("Set-Cookie"))
+	}
+	if len(fake.fails) != 1 || fake.fails[0] != "100.79.1.1" {
+		t.Errorf("fails %v", fake.fails)
+	}
+}
+
 func TestRedeemKeepsABrowsersOwnDevice(t *testing.T) {
 	freshSecret(t)
 	fake := setFakeDevices(t)
@@ -232,8 +275,14 @@ func TestRedeemRefusesALinkForAnotherHost(t *testing.T) {
 	fake := setFakeDevices(t)
 	tok := fake.NewAuthToken("dev1", "shop.lab.example.dev")
 	w := serveNet(t, netHome(), redeemRequest(tok, "/"))
-	if w.Code != http.StatusForbidden || len(w.Header().Values("Set-Cookie")) != 0 || len(fake.added) != 0 {
-		t.Errorf("status %d, Set-Cookie %q, AddToken calls %v", w.Code, w.Header().Values("Set-Cookie"), fake.added)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "pair.link-used") || len(w.Header().Values("Set-Cookie")) != 0 || len(fake.added) != 0 {
+		t.Errorf("status %d, Set-Cookie %q, AddToken calls %v, body %s", w.Code, w.Header().Values("Set-Cookie"), fake.added, w.Body.String())
+	}
+	if len(fake.fails) != 1 || fake.fails[0] != "100.79.1.1" {
+		t.Errorf("fails %v", fake.fails)
+	}
+	if _, ok := fake.auths[tok]; !ok {
+		t.Error("the token was spent")
 	}
 }
 

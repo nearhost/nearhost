@@ -106,6 +106,18 @@ func TestAPIPairRefusesAMalformedBody(t *testing.T) {
 	}
 }
 
+func TestAPIPairRefusesAnUnknownField(t *testing.T) {
+	freshSecret(t)
+	fake := setFakeDevices(t)
+	setFakeAPI(t)
+	r := netRequest("POST", "/api/v1/devices/pair", strings.NewReader(`{"code":"ABCD2345","name":"x","extra":1}`))
+	r.Header.Set("Content-Type", "application/json")
+	wantProblem(t, "unknown field", serveNet(t, netHome(), r), http.StatusBadRequest, "control.bad-request")
+	if !fake.codes["ABCD2345"] {
+		t.Error("a code was spent")
+	}
+}
+
 func TestAPIPairWhenRefusedByTheLimit(t *testing.T) {
 	freshSecret(t)
 	fake := setFakeDevices(t)
@@ -134,14 +146,18 @@ func TestAPIPairCleansTheName(t *testing.T) {
 	freshSecret(t)
 	fake := setFakeDevices(t)
 	setFakeAPI(t)
-	serveNet(t, netHome(), apiPairRequest("ABCD2345", "  \u0007  "))
+	if w := serveNet(t, netHome(), apiPairRequest("ABCD2345", "  \u0007  ")); w.Code != http.StatusOK {
+		t.Fatalf("first: status %d, body %s", w.Code, w.Body.String())
+	}
 	if len(fake.pairs) != 1 || fake.pairs[0] != "device" {
 		t.Errorf("names %q", fake.pairs)
 	}
 	fake.codes["EFGH2345"] = true
 	w := serveNet(t, netHome(), apiPairRequest("EFGH2345", strings.Repeat("é", 70)))
 	var got struct{ Device string }
-	json.Unmarshal(w.Body.Bytes(), &got)
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("second: %v: %s", err, w.Body.String())
+	}
 	if n := len([]rune(got.Device)); n != 64 {
 		t.Errorf("name has %d runes", n)
 	}

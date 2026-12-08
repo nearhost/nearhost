@@ -109,9 +109,13 @@ func (h *Home) servePairing(w http.ResponseWriter, r *http.Request) bool {
 		if d == nil || !h.atNetworkHost(r) {
 			return false
 		}
-		if allowMethods(w, r, false) {
-			h.serveRedeem(w, r, d)
+		// GET only: a link preview sends HEAD, and must not spend the link.
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			refuse(w, r, report.ProxyMethodNotAllowed, http.StatusMethodNotAllowed)
+			return true
 		}
+		h.serveRedeem(w, r, d)
 		return true
 	}
 	isPair := path == "/pair" || pairCodePath.MatchString(path)

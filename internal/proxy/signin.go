@@ -2,10 +2,12 @@ package proxy
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/nearhost/nearhost/internal/devices"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/report/htmlview"
 )
@@ -83,7 +85,7 @@ func (h *Home) serveSignIn(w http.ResponseWriter, r *http.Request, cred apiCred)
 		return
 	}
 	var req SignInRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, apiBodyBytes)).Decode(&req); err != nil {
+	if err := decodeStrict(http.MaxBytesReader(w, r.Body, apiBodyBytes), &req); err != nil {
 		report.WriteProblemStatus(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes: %s", err).Wrap(err), http.StatusBadRequest, nil)
 		return
 	}
@@ -110,8 +112,8 @@ func (h *Home) serveSignIn(w http.ResponseWriter, r *http.Request, cred apiCred)
 // DeviceAuth.AddToken), and sends it on to its path. A browser that already
 // carries a paired device's cookie keeps it and is sent on, the token left
 // unspent. Any other token is refused and counted against the client, as at
-// a site (see DeviceGuard.redeem). It is the caller's to send only GET and
-// HEAD at the network host.
+// a site (see DeviceGuard.redeem). It is the caller's to send only GET at the
+// network host.
 func (h *Home) serveRedeem(w http.ResponseWriter, r *http.Request, d DeviceAuth) {
 	hdr := w.Header()
 	hdr.Set("Cache-Control", "no-store")
@@ -134,12 +136,15 @@ func (h *Home) serveRedeem(w http.ResponseWriter, r *http.Request, d DeviceAuth)
 	}
 	id, ok := d.RedeemAuth(q.Get("t"), requestHost(r))
 	if !ok {
-		d.Fail(client)
-		htmlview.Write(w, r, report.Errorf(report.PairLinkUsed, "That sign-in link has been used or has expired").
-			Because("Ask for a new one from the app that opened it."), http.StatusForbidden, "Nearhost")
+		linkUsed(w, r, d, client)
 		return
 	}
 	token, err := d.AddToken(id)
+	if errors.Is(err, devices.ErrNoDevice) {
+		// The device was revoked after the link was made.
+		linkUsed(w, r, d, client)
+		return
+	}
 	if err != nil {
 		emit("", "A browser could not be signed in: "+err.Error())
 		htmlview.Write(w, r, report.Errorf(report.Unexpected, "Nearhost could not sign this browser in").
@@ -149,4 +154,12 @@ func (h *Home) serveRedeem(w http.ResponseWriter, r *http.Request, d DeviceAuth)
 	hdr.Add("Set-Cookie", pairingCookie(deviceCookie, token))
 	hdr.Set("Location", localPath(q.Get("to")))
 	w.WriteHeader(http.StatusFound)
+}
+
+// linkUsed refuses a sign-in link that cannot be redeemed, and counts it
+// against client.
+func linkUsed(w http.ResponseWriter, r *http.Request, d DeviceAuth, client string) {
+	d.Fail(client)
+	htmlview.Write(w, r, report.Errorf(report.PairLinkUsed, "That sign-in link has been used or has expired").
+		Because("Ask for a new one from the app that opened it."), http.StatusForbidden, "Nearhost")
 }
