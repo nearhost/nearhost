@@ -1250,6 +1250,49 @@ paths:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
 
+  /v1/sign-in:
+    post:
+      operationId: signIn
+      x-nearhost-page: true
+      x-nearhost-network: true
+      tags: [network]
+      summary: Get a one-time link that signs this app's browser in.
+      description: |
+        Answered by the network host at `/api/v1/sign-in`, not by the control
+        socket. Only a paired app may ask, with its token as `Authorization: Bearer`;
+        a browser has its own cookie, and a cookie request answers 403 with
+        `proxy.api-write-refused`. The body is JSON: `to`, an https address under
+        the network domain, a site's or the page's own. The returned `url` signs the
+        browser on the app's machine in as the app's device and sends it on to `to`.
+        It works once, at `to`'s host only, for sixty seconds. At the page, the
+        browser gets a device cookie of its own for the same device; a browser that
+        already has one keeps it. An address not under the network domain answers
+        400 with `pair.bad-target`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SignInRequest"}
+      responses:
+        "200":
+          description: The link.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SignInResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401":
+          description: No paired app's token.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "403":
+          description: A cookie instead of a token, or a body that is not JSON.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+
   /v1/devices/{name}:
     delete:
       operationId: revokeDevice
@@ -2372,6 +2415,22 @@ components:
         token: {type: string, description: "The device's token, sent as `Authorization: Bearer`."}
         device: {type: string, description: "The name the device was paired under."}
         machine: {type: string, description: "This machine's name; empty when unknown."}
+
+    SignInRequest:
+      description: Where an app's browser is to be signed in.
+      type: object
+      additionalProperties: false
+      required: [to]
+      properties:
+        to: {type: string, description: "An https address under the network domain: a site's, or the page's own."}
+
+    SignInResult:
+      description: A one-time sign-in link for an app's browser.
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url: {type: string, description: "The link to open in the browser. It works once, at the address's host only, for sixty seconds."}
 
     # ------------------------------------------------------------ requests
     ChangeRequest:

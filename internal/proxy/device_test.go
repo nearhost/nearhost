@@ -24,6 +24,7 @@ type fakeDevices struct {
 	refused bool              // Allow answers false
 	fails   []string
 	pairs   []string // the names Pair was given
+	added   []string // the device IDs AddToken was given
 	n       int
 }
 
@@ -55,6 +56,21 @@ func (f *fakeDevices) Pair(code, name, addr string) (string, error) {
 	f.devices[tok] = devices.Device{Name: name, ID: "new" + tok}
 	f.pairs = append(f.pairs, name)
 	return tok, nil
+}
+
+func (f *fakeDevices) AddToken(deviceID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.added = append(f.added, deviceID)
+	for _, d := range f.devices {
+		if d.ID == deviceID {
+			f.n++
+			tok := "extra-" + string(rune('a'+f.n))
+			f.devices[tok] = d
+			return tok, nil
+		}
+	}
+	return "", devices.ErrNoDevice
 }
 
 func (f *fakeDevices) NewAuthToken(deviceID, host string) string {
