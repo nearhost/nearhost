@@ -7,29 +7,36 @@ import tea "charm.land/bubbletea/v2"
 // the main screen. double is whether the click was the second of a
 // double-click on the same control.
 //
-// A click on a key presses the key, on any surface. The alert and quit
-// boxes take nothing but their keys and items, so a click on anything else
-// while one is open does nothing.
+// A click on a key presses the key, on any surface, through m.key, so it
+// meets the same guards as the key: a request box that has only just
+// opened ignores it, and the filter, the routes and the passthroughs with
+// the focus take it as their own.
 func (m *Model) clickAction(a action, double bool) tea.Cmd {
 	switch {
 	case m.password != nil:
-		return m.clickKey(a)
-	case m.alertBox != nil:
-		return m.clickKey(a)
-	case m.quitBox != nil:
-		return m.clickKey(a)
+		return m.clickKey(a, double)
+	case m.alertBox != nil, m.quitBox != nil:
+		// The alert and quit boxes take a click on a key or an item and
+		// nothing else: they have no fields and nothing to scroll, so any
+		// other click while one is open does nothing.
+		if a.kind != actKey && a.kind != actItem {
+			return nil
+		}
+		return m.clickKey(a, double)
 	case m.form != nil:
-		return m.clickKey(a)
+		return m.clickKey(a, double)
 	case m.logView != nil:
-		return m.clickKey(a)
+		return m.clickKey(a, double)
 	}
-	return m.clickKey(a)
+	return m.clickKey(a, double)
 }
 
 // clickKey presses the key of a click on a key, and does nothing for any
-// other action.
-func (m *Model) clickKey(a action) tea.Cmd {
-	if a.kind != actKey {
+// other action. The second click of a double-click on a key does nothing:
+// the first pressed it, and a double-click never starts or stops a project
+// or changes anything twice.
+func (m *Model) clickKey(a action, double bool) tea.Cmd {
+	if a.kind != actKey || double {
 		return nil
 	}
 	return m.key(keyPress(a.key))

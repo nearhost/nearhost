@@ -26,9 +26,6 @@ func TestFullHelp(t *testing.T) {
 			t.Errorf("help lacks %q:\n%s", want, help)
 		}
 	}
-	if m.footerKeyAt(3) != "" {
-		t.Error("the full help takes footer clicks")
-	}
 	press(m, "esc")
 	if m.showHelp {
 		t.Error("esc left the help open")
@@ -54,13 +51,14 @@ func TestFooterFollowsTheSelection(t *testing.T) {
 }
 
 // A narrow footer leaves minor keys out, keeps ? and says there is more.
+// The place beside the keys is not a control.
 func TestNarrowFooter(t *testing.T) {
 	m := New(newFake(t, sampleConfig()), "/work/here")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.sel = rowKey(rowProject, "myapp")
 	wantScreen(t, m, " enter start · o open · e edit · d remove · l log · / filter · ? more", "2/3 ")
-	if m.footerKeyAt(m.width-5) != "" {
-		t.Error("a click on the place took a key")
+	if a, ok := tagAt(m.screenLines(), point{m.width - 5, m.height - 1}); ok {
+		t.Errorf("the place is drawn as a control: %+v", a)
 	}
 }
 
@@ -76,8 +74,8 @@ func TestHelpOverlayNoCutDescriptions(t *testing.T) {
 		}
 		for _, g := range helpGroups {
 			for _, b := range g.keys {
-				if !strings.Contains(out, b.Help().Desc) {
-					t.Errorf("width %d lacks %q", w, b.Help().Desc)
+				if desc := ansi.Strip(b.Help().Desc); !strings.Contains(out, desc) {
+					t.Errorf("width %d lacks %q", w, desc)
 				}
 			}
 		}
@@ -103,8 +101,8 @@ func TestHomeHelpFits(t *testing.T) {
 		}
 		for _, g := range helpGroups {
 			for _, b := range g.keys {
-				if !strings.Contains(out, b.Help().Desc) {
-					t.Errorf("%dx%d lacks %q", sz[0], sz[1], b.Help().Desc)
+				if desc := ansi.Strip(b.Help().Desc); !strings.Contains(out, desc) {
+					t.Errorf("%dx%d lacks %q", sz[0], sz[1], desc)
 				}
 			}
 		}

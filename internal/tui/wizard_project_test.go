@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -310,13 +311,18 @@ func TestAddedProjectWaitsForARunningReload(t *testing.T) {
 	}
 }
 
+// hyperlinkSeq matches a sequence that starts or ends a terminal hyperlink.
+var hyperlinkSeq = regexp.MustCompile("\x1b]8;[^;\a\x1b]*;[^\a\x1b]*(?:\a|\x1b\\\\)")
+
 // Text typed or pasted into a field cannot carry escape sequences, control
 // or format characters onto the screen.
 func TestFieldsDropControlCharacters(t *testing.T) {
 	m, _, _ := projectFormModel(t)
 	toPath(t, m, 1)
 	m.Update(tea.KeyPressMsg{Text: "\x1b[2Jco\u202ede\x07"})
-	s := m.View().Content
+	// The box's keys are drawn as links, which a BEL may end; only those
+	// sequences are left out of the check.
+	s := hyperlinkSeq.ReplaceAllString(m.View().Content, "")
 	if strings.Contains(s, "\x1b[2J") || strings.ContainsAny(s, "\u202e\x07") {
 		t.Errorf("control characters reached the screen: %q", s)
 	}

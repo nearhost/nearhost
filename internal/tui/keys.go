@@ -204,25 +204,6 @@ func (m *Model) footerContext() string {
 	return "home"
 }
 
-// footerKeyAt is the key of the footer action at column x, or "".
-func (m *Model) footerKeyAt(x int) string {
-	if m.showHelp {
-		return ""
-	}
-	at := 1 // the footer starts a cell in
-	for i, it := range m.shownFooterItems(m.footerRoom()) {
-		if i > 0 {
-			at += ansi.StringWidth(footerSep)
-		}
-		w := ansi.StringWidth(it.key + " " + it.label)
-		if x >= at && x < at+w {
-			return it.key
-		}
-		at += w
-	}
-	return ""
-}
-
 // key handles a key press.
 func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	s := k.String()
@@ -472,58 +453,18 @@ func (m *Model) enter() tea.Cmd {
 	return nil
 }
 
-// clickable reports whether a click at mouse does something: on a footer
-// key, or a sidebar row, while no box covers them.
-func (m *Model) clickable(mouse tea.Mouse) bool {
+// sidebarRowAt is the key of the sidebar row a click at mouse is on, while
+// no box covers the sidebar, or "".
+func (m *Model) sidebarRowAt(mouse tea.Mouse) string {
 	if mouse.Button != tea.MouseLeft || m.quitting || m.form != nil || m.password != nil || m.quitBox != nil || m.alertBox != nil ||
-		m.logView != nil || m.small() {
-		return false
-	}
-	if mouse.Y == m.height-1 {
-		return m.footerKeyAt(mouse.X) != ""
+		m.logView != nil || m.small() || m.empty() {
+		return ""
 	}
 	y := mouse.Y - bodyTop
-	return !m.empty() && mouse.X < m.sideWidth() && y < m.bodyHeight() && m.sidebarKeyAt(y) != ""
-}
-
-// click handles a mouse click where clickable says one does something: a
-// sidebar row selects it, a footer action runs it.
-func (m *Model) click(mouse tea.Mouse) tea.Cmd {
-	if mouse.Y == m.height-1 {
-		key := m.footerKeyAt(mouse.X)
-		if key == "" {
-			return nil
-		}
-		if m.filtering {
-			// The filter's own keys, as typed: enter here is not start or
-			// stop.
-			switch key {
-			case "enter":
-				return m.filterKey(tea.KeyPressMsg{Code: tea.KeyEnter})
-			case "esc":
-				return m.filterKey(tea.KeyPressMsg{Code: tea.KeyEsc})
-			}
-			return nil
-		}
-		if m.routeFocus {
-			if cmd, ok := m.routesKey(key); ok {
-				return cmd // the footer then lists the routes' keys
-			}
-		}
-		if m.passFocus {
-			if cmd, ok := m.passKey(key); ok {
-				return cmd
-			}
-		}
-		return m.action(key)
+	if mouse.X >= m.sideWidth() || y >= m.bodyHeight() {
+		return ""
 	}
-	y := mouse.Y - bodyTop
-	if !m.empty() && mouse.X < m.sideWidth() && y < m.bodyHeight() {
-		if key := m.sidebarKeyAt(y); key != "" {
-			m.selectRow(key)
-		}
-	}
-	return nil
+	return m.sidebarKeyAt(y)
 }
 
 // wheel scrolls the log when the pointer is over the main panel.
