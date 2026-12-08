@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nearhost/nearhost/internal/config"
 )
@@ -331,11 +332,111 @@ func TestServerFormBackFromAHostLowInTheListDrawsIt(t *testing.T) {
 	press(m, "esc")
 	found := false
 	for _, l := range m.form.(*serverForm).lines(70)[1:] {
-		if strings.HasSuffix(strings.TrimRight(l, " "), "h10") {
+		if strings.HasSuffix(strings.TrimRight(ansi.Strip(l), " "), "h10") {
 			found = true
 		}
 	}
 	if !found {
 		t.Errorf("the list does not draw h10:\n%s", screen(m))
+	}
+}
+
+// A click in the name field puts the cursor there, so typing goes there,
+// and a click in the host text from the name step goes back to the host
+// with the cursor where the click was.
+func TestClickServerFormFields(t *testing.T) {
+	m, _ := serverFormModel(t)
+	typeText(m, "build.lan")
+	press(m, "enter")
+	wantScreen(t, m, "name      build.lan▏")
+	x, y := find(t, m, "name      build.lan")
+	run(m, click(m, x+labelWidth, y))
+	typeText(m, "my")
+	sf := m.form.(*serverForm)
+	if sf.step != serverStepName || sf.name.value != "mybuild.lan" {
+		t.Fatalf("after a click at the start of the name: step %d, name %q", sf.step, sf.name.value)
+	}
+
+	x, y = find(t, m, "host      build.lan")
+	run(m, click(m, x+labelWidth+len("build"), y))
+	if sf.step != serverStepHost {
+		t.Fatalf("a click in the host left the form on step %d", sf.step)
+	}
+	typeText(m, "-1")
+	if sf.host.value != "build-1.lan" {
+		t.Fatalf("typing after a click in the host made %q", sf.host.value)
+	}
+	// A click past the end of the text puts the cursor at the end.
+	x, y = find(t, m, "host      build-1.lan")
+	run(m, click(m, x+labelWidth+len("build-1.lan"), y))
+	typeText(m, "x")
+	if sf.host.value != "build-1.lanx" {
+		t.Errorf("typing after a click past the end made %q", sf.host.value)
+	}
+}
+
+// A click on a host in the list selects it, as the arrow keys would, and a
+// double-click picks it, as enter would.
+func TestClickServerFormHost(t *testing.T) {
+	m, _ := serverFormModel(t)
+	stopClock(m)
+	x, y := find(t, m, "vps")
+	run(m, click(m, x, y))
+	sf := m.form.(*serverForm)
+	if sf.pick != 1 || sf.step != serverStepHost {
+		t.Fatalf("a click on vps left pick %d on step %d", sf.pick, sf.step)
+	}
+	wantScreen(t, m, "▸ vps")
+	x, y = find(t, m, "app.internal")
+	run(m, click(m, x+2, y))
+	if sf.pick != 2 || sf.step != serverStepHost {
+		t.Fatalf("a click on app.internal left pick %d on step %d", sf.pick, sf.step)
+	}
+	run(m, click(m, x+2, y))
+	if sf.step != serverStepName || sf.host.value != "app.internal" {
+		t.Fatalf("a double-click on app.internal left step %d, host %q", sf.step, sf.host.value)
+	}
+	wantScreen(t, m, "name      app.internal▏")
+}
+
+// A notch of the wheel over the form moves the selection in the host list
+// as down and up do, and the list scrolls to keep it in view.
+func TestWheelInServerFormList(t *testing.T) {
+	m := manyHostsModel(t, 12)
+	x, y := find(t, m, "h03")
+	sf := m.form.(*serverForm)
+	m.Update(tea.MouseWheelMsg{X: x, Y: y, Button: tea.MouseWheelDown})
+	if sf.pick != 0 {
+		t.Fatalf("one notch down picked %d", sf.pick)
+	}
+	for range 8 {
+		m.Update(tea.MouseWheelMsg{X: x, Y: y, Button: tea.MouseWheelDown})
+	}
+	wantScreen(t, m, "▸ h09", "↑ 1 more", "↓ 3 more")
+	if sf.top != 1 {
+		t.Errorf("the window starts at %d, want 1", sf.top)
+	}
+	// Over the form's heading too.
+	x, y = find(t, m, "Add server")
+	m.Update(tea.MouseWheelMsg{X: x, Y: y, Button: tea.MouseWheelUp})
+	if sf.pick != 7 {
+		t.Errorf("a notch up over the heading picked %d, want 7", sf.pick)
+	}
+}
+
+// A host too long for one line wraps, and only the cells of its text are
+// in the field: the lead under the label is not.
+func TestServerFormWrappedHostTagsOnlyItsText(t *testing.T) {
+	m, _ := serverFormModel(t)
+	typeText(m, strings.Repeat("abcdefghij", 9))
+	x, y := find(t, m, "host      abcdefghij")
+	lines := m.screenLines()
+	if a, ok := tagAt(lines, point{x + labelWidth, y + 1}); !ok || a.id != hostField {
+		t.Fatalf("the second line's text has the tag %v", a)
+	}
+	for dx := range labelWidth {
+		if a, ok := tagAt(lines, point{x + dx, y + 1}); ok {
+			t.Errorf("the lead of the second line, %d cells in, has the tag %v", dx, a)
+		}
 	}
 }

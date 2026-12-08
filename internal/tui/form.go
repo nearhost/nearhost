@@ -24,7 +24,16 @@ type form interface {
 	keys() []footerItem
 	// heading names the form and its current step.
 	heading() heading
+	// click does what a click on one of the form's items or fields does;
+	// double is whether it was the second click of a double-click. A click
+	// on a key does not come here: it presses the key.
+	click(a action, double bool) tea.Cmd
 }
+
+// noClicks is the click of a form with no items or fields to click.
+type noClicks struct{}
+
+func (noClicks) click(action, bool) tea.Cmd { return nil }
 
 // heading is the top of a form's box: its title, its step, and the step's
 // place among the form's steps (of is 0 for a form without steps).

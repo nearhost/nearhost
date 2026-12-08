@@ -454,12 +454,25 @@ func (m *Model) enter() tea.Cmd {
 }
 
 // wheel moves the selection when the pointer is over the sidebar, and
-// scrolls the log when it is over the main panel.
-func (m *Model) wheel(mouse tea.Mouse) {
+// scrolls the log when it is over the main panel. With a form open, a notch
+// anywhere is up or down in the form, which moves the selection of its list.
+func (m *Model) wheel(mouse tea.Mouse) tea.Cmd {
 	if m.password != nil || m.quitBox != nil || m.alertBox != nil {
-		return
+		return nil
 	}
-	if m.logView == nil && m.form == nil {
+	if m.form != nil {
+		if m.guarding() || m.quitting {
+			return nil // as the keys are
+		}
+		switch mouse.Button {
+		case tea.MouseWheelUp:
+			return m.form.update(keyPress("up"))
+		case tea.MouseWheelDown:
+			return m.form.update(keyPress("down"))
+		}
+		return nil
+	}
+	if m.logView == nil {
 		if a, ok := tagAt(m.screenLines(), point{mouse.X, mouse.Y}); ok && a.list == "sidebar" && (a.kind == actItem || a.kind == actScroll) {
 			switch mouse.Button {
 			case tea.MouseWheelUp:
@@ -467,15 +480,15 @@ func (m *Model) wheel(mouse tea.Mouse) {
 			case tea.MouseWheelDown:
 				m.move(1)
 			}
-			return
+			return nil
 		}
 	}
-	if m.logView != nil && m.form == nil {
+	if m.logView != nil {
 		m.logWheel(mouse)
-		return
+		return nil
 	}
-	if mouse.X < m.mainX() || m.form != nil || m.empty() {
-		return
+	if mouse.X < m.mainX() || m.empty() {
+		return nil
 	}
 	switch mouse.Button {
 	case tea.MouseWheelUp:
@@ -483,4 +496,5 @@ func (m *Model) wheel(mouse tea.Mouse) {
 	case tea.MouseWheelDown:
 		m.scroll = max(m.scroll-3, 0)
 	}
+	return nil
 }
