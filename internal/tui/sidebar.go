@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -112,7 +113,7 @@ type sideLine struct {
 // Home, on the main panel's first line, a blank line, then each server with
 // its projects. The pinned rows are drawn apart, below the list.
 func (m *Model) sideLines(width int) []sideLine {
-	blank := sideLine{draw: func(bool) string { return strings.Repeat(" ", width) }}
+	blank := sideLine{draw: func(bool) string { return blankLine(width) }}
 	var lines []sideLine
 	if m.filtering || m.query() != "" {
 		for _, l := range m.filterLines(width) {
@@ -123,7 +124,7 @@ func (m *Model) sideLines(width int) []sideLine {
 		if r.kind == rowPasses || r.kind == rowDocs {
 			continue
 		}
-		lines = append(lines, sideLine{key: r.key(), draw: func(selected bool) string { return m.rowLine(r, width, selected) }})
+		lines = append(lines, sideLine{key: r.key(), draw: func(selected bool) string { return m.taggedRow(r, width, selected) }})
 		if r.kind == rowHome {
 			lines = append(lines, blank)
 		}
@@ -159,14 +160,14 @@ func (m *Model) sidebar(width, height int) ([]string, []string) {
 		out = append(out, l.draw(l.key == m.sel))
 	}
 	for len(out) < list {
-		out = append(out, strings.Repeat(" ", width))
+		out = append(out, blankLine(width))
 	}
 	bar := scrollbar(top, len(all), list)
 	if m.pinned(height) {
-		out = append(out, strings.Repeat(" ", width))
+		out = append(out, blankLine(width))
 		for _, k := range []rowKind{rowPasses, rowDocs} {
 			r := row{kind: k}
-			out = append(out, m.rowLine(r, width, r.key() == m.sel))
+			out = append(out, m.taggedRow(r, width, r.key() == m.sel))
 		}
 		for range 3 {
 			bar = append(bar, " ")
@@ -186,25 +187,13 @@ func sidebarTop(all []sideLine, sel string, height int) int {
 	return 0
 }
 
-// sidebarKeyAt is the key of the row drawn on line y of the sidebar, or ""
-// for none.
-func (m *Model) sidebarKeyAt(y int) string {
-	height := m.bodyHeight()
-	list := m.listHeight(height)
-	if m.pinned(height) && y >= list {
-		switch y - list {
-		case 1:
-			return rowKey(rowPasses, "")
-		case 2:
-			return rowKey(rowDocs, "")
-		}
-		return ""
-	}
-	all := m.sideLines(m.sideWidth())
-	if i := sidebarTop(all, m.sel, list) + y; y >= 0 && i < len(all) {
-		return all[i].key
-	}
-	return ""
+// blankLine is a blank line of the sidebar, width wide, where the wheel
+// moves the selection.
+func blankLine(width int) string { return tagScroll("sidebar", strings.Repeat(" ", width)) }
+
+// taggedRow draws a row of the sidebar as a click on the row.
+func (m *Model) taggedRow(r row, width int, selected bool) string {
+	return tagItem("sidebar", r.key(), m.rowLine(r, width, selected))
 }
 
 // rowLine draws a row of the sidebar, width wide.
@@ -290,11 +279,18 @@ func (m *Model) rowLine(r row, width int, selected bool) string {
 	}
 	dot := m.projectDot(status)
 	left := append([]seg{{styleText, "  "}, dot, {styleText, " "}}, highlight(clean(r.name), m.query(), seg{style: name})...)
+	warned := runningWarning(status)
 	if m.narrow() {
+		if warned {
+			// On its own, so a long name cannot cut it off.
+			return renderRow(left, []seg{{styleAmber, "!"}}, width, selected)
+		}
 		return renderRow(left, nil, width, selected)
 	}
 	word := seg{dot.style, string(st)}
 	switch {
+	case warned: // the dot stays running; the word carries the warning
+		word.style, word.text = styleAmber, word.text+" !" // not by colour alone
 	case status.Pending != nil: // the word stays amber with the dot
 	case selected && st == engine.StateRunning:
 		word.style = styleRunning
@@ -314,13 +310,36 @@ type seg struct {
 // the start, right at the end, and a cell of space after it. left is cut
 // short when both do not fit. The selected row is filled to its ends.
 func renderRow(left, right []seg, width int, selected bool) string {
+	return renderRowTagged("", "", left, right, width, selected)
+}
+
+// renderRowTagged draws a row as renderRow does, with every cell of it a
+// click on the item id of list, but for a piece whose text has a tag of its
+// own, which keeps that tag: a link cannot hold another. An empty list
+// leaves the row without a tag. A row with no tag of its own inside is
+// drawn inside the one tag; only a row with one has a tag for each piece.
+func renderRowTagged(list, id string, left, right []seg, width int, selected bool) string {
+	inner := false
+	if list != "" {
+		inner = slices.ContainsFunc(left, hasTag) || slices.ContainsFunc(right, hasTag)
+	}
+	var open string
+	if list != "" {
+		open = tagOpen(actItem, list, id)
+	}
 	paint := func(sg seg) string {
 		if selected {
 			sg.style = sg.style.Background(colourSelected)
 		}
+		if inner && !hasTag(sg) {
+			return open + sg.style.Render(sg.text) + ansi.ResetHyperlink()
+		}
 		return sg.style.Render(sg.text)
 	}
 	var b strings.Builder
+	if list != "" && !inner {
+		b.WriteString(open)
+	}
 	if selected {
 		b.WriteString(paint(seg{styleBeacon, "▌"}))
 	} else {
@@ -348,8 +367,14 @@ func renderRow(left, right []seg, width int, selected bool) string {
 		b.WriteString(paint(sg))
 	}
 	b.WriteString(paint(seg{styleText, " "}))
+	if list != "" && !inner {
+		b.WriteString(ansi.ResetHyperlink())
+	}
 	return b.String()
 }
+
+// hasTag reports whether the piece's text has a tag of its own.
+func hasTag(sg seg) bool { return strings.Contains(sg.text, tagScheme) }
 
 func segsWidth(segs []seg) int {
 	w := 0

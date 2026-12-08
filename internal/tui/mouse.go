@@ -44,6 +44,7 @@ type mouseState struct {
 	shown     bool
 	lastClick point
 	lastAt    time.Time
+	lastTag   action // what the last click's cell did, if it was a control's
 	// pending is the address in log text the last click was on, with the
 	// row it is on, its columns [lo, hi) and the row's text, and pendingAt
 	// when: a second click on the same place within doubleClick opens it.
@@ -89,9 +90,6 @@ func sameColour(a, b color.Color) bool {
 // openURL opens an address in the browser; tests replace it.
 var openURL = desktop.OpenURL
 
-// now is the time, for double-clicks; tests replace it.
-var now = time.Now
-
 // mouseDown starts a press: what it does is decided on release.
 func (m *Model) mouseDown(mouse tea.Mouse) {
 	if mouse.Button != tea.MouseLeft {
@@ -115,11 +113,12 @@ func (m *Model) mouseMove(mouse tea.Mouse) {
 	}
 }
 
-// mouseUp ends a press: a drag copies what it selected, a click on a link
-// the interface drew opens it, and one on an address in log text opens it
-// on a second click. A click on a row or a key does what clicking there
-// does, and a second click on the same cell of anything else selects and
-// copies the word there.
+// mouseUp ends a press: a drag copies what it selected, a click on a
+// control does what the control does, a click on a link the interface drew
+// opens it, and one on an address in log text opens it on a second click.
+// A click on an entry of the full-screen log selects it, and a second
+// click opens a request; a second click on the same cell of anything else
+// selects and copies the word there.
 func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 	ms := &m.mouse
 	if !ms.down || mouse.Button != tea.MouseLeft {
@@ -134,17 +133,52 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 		ms.lastAt = time.Time{}
 		return m.copySelection()
 	}
+	if m.onToast(ms.to) {
+		// The toast hides what is under it, so a click on it does nothing
+		// there.
+		ms.lastAt, ms.lastTag = time.Time{}, action{}
+		return nil
+	}
 	lines := m.screenLines()
+	// The second click of a double-click on a control: the first did what
+	// the control does, and may have changed what is under the pointer, as
+	// a key that closes a box does. The second goes to the same control or
+	// to nothing, never to what the first uncovered.
+	at := m.now()
+	second := ms.to == ms.lastClick && ms.lastTag != (action{}) && at.Sub(ms.lastAt) <= doubleClick
+	if a, ok := tagAt(lines, ms.to); ok {
+		// A control: a second click on it soon after the first is a
+		// double-click, for the controls that take one. On a key, every
+		// click of a quick run after the first is part of the same
+		// double-click, so a triple-click presses the key once.
+		double := second && a == ms.lastTag
+		if second && !double {
+			ms.lastAt, ms.lastTag = time.Time{}, action{}
+			return nil
+		}
+		ms.lastClick, ms.lastAt, ms.lastTag = ms.to, at, a
+		ms.pending, ms.pendingAt = "", time.Time{} // an address needs its two clicks in a row
+		if double && a.kind != actKey {
+			ms.lastAt = time.Time{}
+		}
+		return m.clickAction(a, double)
+	}
+	ms.lastTag = action{}
+	if second {
+		ms.lastAt = time.Time{}
+		return nil
+	}
 	if m.alertBox != nil && m.password == nil && !m.quitting {
-		// The alert waits for enter or esc; a click does nothing.
+		// The alert waits for enter or esc, or a click on one of its
+		// controls; any other click does nothing.
 		ms.lastAt = time.Time{}
 		return nil
 	}
 	if m.quitBox != nil && m.password == nil && !m.quitting {
-		// The quit box takes clicks on its buttons and check box, and
-		// nothing else: it waits for an answer.
+		// The quit box takes clicks on its tagged controls and nothing
+		// else: it waits for an answer.
 		ms.lastAt = time.Time{}
-		return m.quitAnswered(m.quitBox.click(lines, ms.to))
+		return nil
 	}
 	prev := *ms
 	ms.pending, ms.pendingAt = "", time.Time{}
@@ -174,13 +208,16 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 		ms.pending, ms.pendingRow, ms.pendingY, ms.pendingLo, ms.pendingHi, ms.pendingAt = url, row, ms.to.y, lo, hi, at
 		return m.showToast(toast, false)
 	}
-	if m.clickable(mouse) {
-		ms.lastAt = time.Time{}
-		return m.click(mouse)
-	}
-	at := now()
 	double := ms.to == ms.lastClick && at.Sub(ms.lastAt) <= doubleClick
 	ms.lastClick, ms.lastAt = ms.to, at
+	if m.logView != nil && m.form == nil && m.password == nil {
+		// An entry of the full-screen log: a click selects it, and a
+		// double-click on a request opens it.
+		if seq, ok := m.logEntryAt(ms.to.y); ok && m.clickLogEntry(seq, double) {
+			ms.lastAt = time.Time{}
+			return nil
+		}
+	}
 	if !double {
 		return nil
 	}
@@ -282,9 +319,22 @@ func quoteShort(text string) string {
 	return "“" + ansi.Truncate(text, 40, "…") + "”"
 }
 
+// drawnScreen is the cells of a screen, and the content they were read
+// from.
+type drawnScreen struct {
+	content string
+	lines   []uv.Line
+}
+
 // screenLines are the cells of the screen as drawn, without the highlight.
+// They are read once for each content drawn, as a press and its release
+// both need them.
 func (m *Model) screenLines() []uv.Line {
-	return uv.NewStyledString(m.content()).Lines(ansi.WcWidth)
+	content := m.content()
+	if m.drawn.lines == nil || content != m.drawn.content {
+		m.drawn = drawnScreen{content, uv.NewStyledString(content).Lines(ansi.WcWidth)}
+	}
+	return m.drawn.lines
 }
 
 // spanAt is the columns a selection starting at p keeps to, [lo, hi): those

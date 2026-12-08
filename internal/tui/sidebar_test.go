@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
@@ -210,18 +211,62 @@ func TestMoveIntoPinnedRows(t *testing.T) {
 	}
 }
 
-// A click on a pinned row selects it.
-func TestClickPinnedRow(t *testing.T) {
-	m := sized(newFake(t, sampleConfig()))
-	y := m.bodyHeight() - 1
-	if got := m.sidebarKeyAt(y); got != "documents" {
-		t.Fatalf("line %d maps to %q", y, got)
+// A running project with a warning keeps the running dot, and its word is
+// drawn in the warning colour. An error-level problem on a running project
+// and a plain running one are drawn as before.
+func TestRunningProjectWithWarningShowsItsWordAsAWarning(t *testing.T) {
+	warn := report.Warnf(report.HostsReadOnly, "Could not update the hosts file.")
+	f := newFake(t, sampleConfig())
+	f.setState("website", engine.ProjectStatus{State: engine.StateRunning, Problem: warn})
+	f.setState("myapp", engine.ProjectStatus{State: engine.StateRunning, Problem: report.Errorf(report.Unexpected, "boom")})
+	m := New(f, "/work/here")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	side, _ := m.sidebar(m.sideWidth(), m.bodyHeight())
+	rowOf := func(name string) string {
+		for _, l := range side {
+			if strings.Contains(ansi.Strip(l), name) {
+				return l
+			}
+		}
+		t.Fatalf("no row for %s", name)
+		return ""
 	}
-	if got := m.sidebarKeyAt(y - 2); got != "" {
-		t.Errorf("the blank line maps to %q", got)
+	if r := rowOf("website"); !strings.Contains(r, styleAmber.Render("running !")) || !strings.Contains(r, glyph(markRunning).String()) {
+		t.Errorf("warning row %q: want running dot and amber word", r)
 	}
-	click(m, 3, bodyTop+y)
-	if m.sel != "documents" {
-		t.Errorf("selected %q", m.sel)
+	if r := rowOf("myapp"); strings.Contains(r, "running !") {
+		t.Errorf("error-level row %q has the warning style", r)
 	}
+	// Under NO_COLOR the marker still shows, in the wide row and the panel.
+	noColour(m)
+	if r := ansi.Strip(m.sidebarRowFor(t, "website")); !strings.Contains(r, "running !") {
+		t.Errorf("no-colour warning row %q has no marker", r)
+	}
+	if panel := ansi.Strip(strings.Join(m.projectPanel("website", 100), "\n")); !strings.Contains(panel, "running !") {
+		t.Errorf("no-colour panel has no marker:\n%s", panel)
+	}
+	// Narrow, the marker has its own cell, which a long name cannot cut off.
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if r := ansi.Strip(m.sidebarRowFor(t, "website")); !strings.HasSuffix(strings.TrimRight(r, " "), "!") {
+		t.Errorf("narrow warning row %q has no marker", r)
+	}
+	long := strings.Repeat("long", 20)
+	f.cfg.Projects[0].Name = long
+	f.setState(long, engine.ProjectStatus{State: engine.StateRunning, Problem: warn})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 25})
+	if r := ansi.Strip(m.sidebarRowFor(t, "longlong")); !strings.HasSuffix(strings.TrimRight(r, " "), "!") {
+		t.Errorf("narrow row of a long name %q has no marker", r)
+	}
+}
+
+func (m *Model) sidebarRowFor(t *testing.T, name string) string {
+	t.Helper()
+	side, _ := m.sidebar(m.sideWidth(), m.bodyHeight())
+	for _, l := range side {
+		if strings.Contains(ansi.Strip(l), name) {
+			return l
+		}
+	}
+	t.Fatalf("no row for %s", name)
+	return ""
 }

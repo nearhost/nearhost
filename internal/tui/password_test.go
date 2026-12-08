@@ -369,3 +369,40 @@ func TestPasswordBoxEscIgnoredWhenSmall(t *testing.T) {
 		t.Errorf("answer %v", err)
 	}
 }
+
+// A click on a cell of the field puts the cursor there.
+func TestClickPasswordFieldMovesCursor(t *testing.T) {
+	m := sized(newFake(t, sampleConfig()))
+	var got string
+	askFor(m, "Why.", func(_ context.Context, pw string) error {
+		got = pw
+		return nil
+	})
+	typeText(m, "secret")
+	x, y := find(t, m, "••••••")
+	run(m, click(m, x+2, y))
+	typeText(m, "X")
+	settle(m, press(m, "enter"))
+	if got != "seXcret" {
+		t.Errorf("checked %q, want seXcret", got)
+	}
+}
+
+// A click past the end of the typed password puts the cursor at the end.
+func TestClickPastTheEndOfThePasswordPutsTheCursorAtTheEnd(t *testing.T) {
+	m := sized(newFake(t, sampleConfig()))
+	var got string
+	askFor(m, "Why.", func(_ context.Context, pw string) error {
+		got = pw
+		return nil
+	})
+	typeText(m, "ab")
+	press(m, "home")
+	x, y := find(t, m, "••")
+	run(m, click(m, x+2, y)) // the cursor's cell, after the dots
+	typeText(m, "c")
+	settle(m, press(m, "enter"))
+	if got != "abc" {
+		t.Errorf("checked %q, want abc", got)
+	}
+}

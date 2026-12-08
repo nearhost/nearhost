@@ -139,12 +139,12 @@
     {
       "code": "forward.reconnecting",
       "level": "warning",
-      "summary": "A forwarded port is being connected again, and serves nothing until it is."
+      "summary": "Nearhost is reconnecting a forwarded port, which serves nothing until it is back."
     },
     {
       "code": "docker.unreachable",
       "level": "warning",
-      "summary": "Docker did not answer, so requests from containers are not accepted yet."
+      "summary": "Docker did not answer, so Nearhost does not accept requests from containers yet."
     },
     {
       "code": "docker.networks-failed",
@@ -154,7 +154,7 @@
     {
       "code": "passthrough.closed",
       "level": "warning",
-      "summary": "Nearhost closed a port it had opened for a coding agent, as the server or the port went away."
+      "summary": "Nearhost closed a port it had opened for a coding agent, because the server or the port went away."
     },
     {
       "code": "agents.not-ready",
@@ -213,7 +213,7 @@
       "code": "service.copy",
       "level": "error",
       "status": 409,
-      "summary": "This copy of nearhost cannot be run by a service later, such as a one-run copy."
+      "summary": "A service cannot run this copy of nearhost later, for example a one-run copy."
     },
     {
       "code": "service.as-root",
@@ -225,7 +225,7 @@
       "code": "service.cannot-bind",
       "level": "error",
       "status": 409,
-      "summary": "The service cannot run this copy of nearhost, as it lacks permission to use ports 443 and 80."
+      "summary": "The service cannot run this copy of nearhost, because it lacks permission to use ports 443 and 80."
     },
     {
       "code": "update.check-failed",
@@ -276,12 +276,12 @@
       "code": "core.stop-timeout",
       "level": "error",
       "status": 504,
-      "summary": "Nearhost was asked to stop and had not stopped in time."
+      "summary": "Nearhost did not stop in time after it was asked to."
     },
     {
       "code": "core.outdated",
       "level": "info",
-      "summary": "The running Nearhost is an older release than this copy, and runs it once restarted."
+      "summary": "The running Nearhost is an older release than this copy; a restart runs this copy."
     },
     {
       "code": "core.no-reload",
@@ -336,7 +336,7 @@
       "code": "trust.not-removed",
       "level": "error",
       "status": 409,
-      "summary": "The local CA was not removed from a trust store, and running untrust again can finish it."
+      "summary": "Nearhost could not remove the local CA from a trust store; running untrust again can finish it."
     },
     {
       "code": "trust.remains",
@@ -347,7 +347,7 @@
     {
       "code": "service.start-failed",
       "level": "warning",
-      "summary": "Starting Nearhost through its service failed, so it was started directly."
+      "summary": "Starting Nearhost through its service failed, so Nearhost started directly instead."
     },
     {
       "code": "service.restarting",
@@ -357,12 +357,12 @@
     {
       "code": "service.not-signed-in",
       "level": "info",
-      "summary": "You are not signed in to Windows, so the service could not start Nearhost, and it was started directly."
+      "summary": "You are not signed in to Windows, so the service could not start Nearhost, and Nearhost started directly instead."
     },
     {
       "code": "service.own-settings",
       "level": "info",
-      "summary": "A service is installed, but it runs with its own settings, so Nearhost was started directly with the ones given."
+      "summary": "A service is installed, but it runs with its own settings, so Nearhost started directly with the settings given."
     },
     {
       "code": "hosts.helper-refused",
@@ -379,7 +379,7 @@
     {
       "code": "discovery.incomplete",
       "level": "warning",
-      "summary": "Something discovery reads, such as a preset or a project file, could not be read, so it went on without it."
+      "summary": "Discovery could not read a file it uses, such as a preset or a project file, and went on without it."
     },
     {
       "code": "doctor.checks-failed",
@@ -396,13 +396,13 @@
       "code": "interface.password-cancelled",
       "level": "error",
       "status": 403,
-      "summary": "The password was cancelled, so what needed it was not done."
+      "summary": "You cancelled the password, so Nearhost did not do what needed it."
     },
     {
       "code": "interface.prompt-declined",
       "level": "error",
       "status": 403,
-      "summary": "The Windows prompt was declined, so what needed it was not done."
+      "summary": "You declined the Windows prompt, so Nearhost did not do what needed it."
     },
     {
       "code": "interface.log-missed",
@@ -428,7 +428,7 @@
     {
       "code": "interface.nothing-to-copy",
       "level": "warning",
-      "summary": "What the interface was asked to copy has nothing it can copy."
+      "summary": "The item the interface was asked to copy holds no text to copy."
     },
     {
       "code": "interface.address-too-long",
@@ -438,17 +438,17 @@
     {
       "code": "interface.answer-not-saved",
       "level": "warning",
-      "summary": "The quit box's answer could not be saved, so it asks again next time."
+      "summary": "The interface could not save the quit box's answer, so it asks again next time."
     },
     {
       "code": "interface.change-ignored",
       "level": "warning",
-      "summary": "A change to the config file could not be applied and was ignored."
+      "summary": "Nearhost could not apply a change to the config file, so it ignored the change."
     },
     {
       "code": "service.unreadable",
       "level": "warning",
-      "summary": "The installed service's definition cannot be read, as one edited by hand, so it is removed as it is."
+      "summary": "Nearhost cannot read the installed service's definition, for example after an edit by hand, so it removes the service without reading it."
     },
     {
       "code": "service.manager-failed",
@@ -510,7 +510,7 @@
       "code": "add.server-changed",
       "level": "error",
       "status": 409,
-      "summary": "The server was added meanwhile and is reached another way, so nothing was saved."
+      "summary": "The server was added in the meantime with a different way to reach it, so nothing was saved."
     },
     {
       "code": "add.unknown-server",
@@ -603,13 +603,13 @@
       "code": "export.exists",
       "level": "error",
       "status": 409,
-      "summary": "The project already has a .nearhostrc, and export does not replace one unasked."
+      "summary": "The project already has a .nearhostrc, and export replaces one only when asked."
     },
     {
       "code": "export.changed",
       "level": "error",
       "status": 409,
-      "summary": "The project changed while it was exported, so the file written is not approved."
+      "summary": "The project changed during the export, so the written file is not approved."
     },
     {
       "code": "export.no-project",
@@ -625,7 +625,7 @@
     {
       "code": "hosts.core-not-told",
       "level": "warning",
-      "summary": "The hosts file is updated, but the running Nearhost could not be told."
+      "summary": "The hosts file is updated, but Nearhost could not tell the running core."
     },
     {
       "code": "documents.open-failed",
@@ -637,6 +637,51 @@
       "level": "error",
       "status": 409,
       "summary": "The core is networked, so it opens nothing in a browser on its own machine."
+    },
+    {
+      "code": "herdr.no-home",
+      "level": "error",
+      "status": 404,
+      "summary": "Herdr's folder isn't there, so Nearhost has nowhere to put its panel."
+    },
+    {
+      "code": "herdr.linked",
+      "level": "info",
+      "summary": "The Herdr panel's folder is a link, such as a clone for development, so Nearhost leaves it alone."
+    },
+    {
+      "code": "herdr.changed",
+      "level": "error",
+      "status": 409,
+      "summary": "Someone changed files in the Herdr panel by hand after Nearhost installed it."
+    },
+    {
+      "code": "herdr.foreign",
+      "level": "error",
+      "status": 409,
+      "summary": "Herdr already has a nearhost panel that Nearhost didn't install."
+    },
+    {
+      "code": "herdr.unsupported",
+      "level": "error",
+      "status": 501,
+      "summary": "The Herdr panel isn't supported on this system yet."
+    },
+    {
+      "code": "herdr.write-failed",
+      "level": "error",
+      "status": 500,
+      "summary": "Nearhost couldn't write the Herdr panel's files."
+    },
+    {
+      "code": "herdr.check-failed",
+      "level": "warning",
+      "summary": "Herdr's own check of the installed panel failed, so Herdr may not show it."
+    },
+    {
+      "code": "herdr.updated",
+      "level": "info",
+      "summary": "Nearhost brought the Herdr panel up to date when it started after an update."
     },
     {
       "code": "agents.unavailable",
@@ -651,19 +696,19 @@
     {
       "code": "agents.grants-pruned",
       "level": "info",
-      "summary": "Grants of projects that are gone were removed."
+      "summary": "Nearhost removed grants for projects that are gone."
     },
     {
       "code": "agents.grants-off",
       "level": "error",
       "status": 503,
-      "summary": "Grants cannot be read or changed, as the grants file cannot be read or Nearhost does not serve coding agents in this run."
+      "summary": "Nearhost cannot read or change grants, because the grants file cannot be read or Nearhost does not serve coding agents in this run."
     },
     {
       "code": "agents.allow-not-saved",
       "level": "error",
       "status": 500,
-      "summary": "A request was answered, but its Always allow could not be saved, so the agent is asked again next time."
+      "summary": "A request was answered, but Nearhost could not save its Always allow, so it asks again next time."
     },
     {
       "code": "control.no-route",
@@ -675,7 +720,7 @@
       "code": "control.method-not-allowed",
       "level": "error",
       "status": 405,
-      "summary": "A route of the control API was asked with a method it does not take."
+      "summary": "A request used a method its control API route does not take."
     },
     {
       "code": "control.bad-request",
@@ -719,7 +764,7 @@
     {
       "code": "core.ssh-agent-unreachable",
       "level": "warning",
-      "summary": "The SSH agent Nearhost in the background was given does not answer."
+      "summary": "The SSH agent given to Nearhost in the background does not answer."
     },
     {
       "code": "core.docker-missing",
@@ -735,7 +780,7 @@
       "code": "page.render-failed",
       "level": "error",
       "status": 500,
-      "summary": "Nearhost's page could not be drawn."
+      "summary": "Nearhost could not draw its page."
     },
     {
       "code": "proxy.app-not-answering",
@@ -765,25 +810,25 @@
       "code": "proxy.method-not-allowed",
       "level": "error",
       "status": 405,
-      "summary": "A path of Nearhost's page was asked with a method it does not take."
+      "summary": "A request used a method that path of Nearhost's page does not take."
     },
     {
       "code": "proxy.forbidden",
       "level": "error",
       "status": 403,
-      "summary": "A request to Nearhost's page was refused."
+      "summary": "Nearhost's page refused a request."
     },
     {
       "code": "proxy.api-sign-in",
       "level": "error",
       "status": 401,
-      "summary": "Nearhost's API was asked for by a browser with neither the page's cookie nor a paired device's."
+      "summary": "A browser asked for Nearhost's API without the page's cookie or a paired device's."
     },
     {
       "code": "proxy.api-write-refused",
       "level": "error",
       "status": 403,
-      "summary": "A change through Nearhost's API lacked the page's origin, its token or a JSON body, so it was refused."
+      "summary": "Nearhost's API refused a change that lacked the page's origin, its token or a JSON body."
     },
     {
       "code": "pair.code-invalid",
@@ -819,7 +864,7 @@
       "code": "pair.needed",
       "level": "error",
       "status": 401,
-      "summary": "A site on the network domain was asked for by a device that is not paired."
+      "summary": "A device that is not paired asked for a site on the network domain."
     },
     {
       "code": "pair.unavailable",
@@ -842,7 +887,7 @@
       "code": "network.off",
       "level": "error",
       "status": 409,
-      "summary": "Something was asked that needs networked mode, and the config does not turn it on."
+      "summary": "A request needs networked mode, and the config does not turn it on."
     },
     {
       "code": "network.no-token",
@@ -919,7 +964,7 @@
       "code": "documents.method-not-allowed",
       "level": "error",
       "status": 405,
-      "summary": "The document server was asked with a method it does not take."
+      "summary": "A request used a method the document server does not take."
     },
     {
       "code": "documents.unreadable",
@@ -937,7 +982,7 @@
       "code": "agent.no-token",
       "level": "error",
       "status": 401,
-      "summary": "A request to the agent API's loopback port came without its token, as from an older copy of the skill."
+      "summary": "A request to the agent API's loopback port came without its token, for example from an older copy of the skill."
     },
     {
       "code": "agent.refused",
@@ -991,7 +1036,7 @@
       "code": "agent.too-many-waiting",
       "level": "error",
       "status": 429,
-      "summary": "The agent's machine has as many requests waiting for the user as it may."
+      "summary": "The agent's machine has reached its limit of requests waiting for the user."
     },
     {
       "code": "agent.reload-failed",
@@ -1003,7 +1048,7 @@
       "code": "agent.nearhostrc-unread",
       "level": "error",
       "status": 422,
-      "summary": "A project's .nearhostrc could not be taken into account when an agent asked to reload it."
+      "summary": "Nearhost could not take a project's .nearhostrc into account when an agent asked it to reload."
     },
     {
       "code": "agent.request-gone",
@@ -1033,7 +1078,7 @@
       "code": "agent.too-many-passthroughs",
       "level": "error",
       "status": 429,
-      "summary": "The agent's server has as many passthroughs open as it may."
+      "summary": "The agent's server has reached its limit of open passthroughs."
     },
     {
       "code": "agent.not-connected",
@@ -1057,7 +1102,7 @@
       "code": "agent.port-held",
       "level": "error",
       "status": 409,
-      "summary": "Another agent or session has the port passed through, or waiting for approval."
+      "summary": "Another agent or session already has the port passed through, or has a request for it waiting for approval."
     },
     {
       "code": "agent.document-not-there",
@@ -1087,7 +1132,7 @@
       "code": "ssh.host-key-unknown",
       "level": "error",
       "status": 409,
-      "summary": "A server's host key is not in known_hosts yet, so ssh does not log in to it until the key is trusted."
+      "summary": "A server's host key is not in known_hosts yet, so ssh does not log in to it until you trust the key."
     },
     {
       "code": "ssh.host-key-changed",
@@ -1111,7 +1156,7 @@
       "code": "ssh.key-install-failed",
       "level": "error",
       "status": 502,
-      "summary": "The SSH key could not be added to the account's authorized_keys on a server."
+      "summary": "Nearhost could not add the SSH key to the account's authorized_keys on a server."
     },
     {
       "code": "setup.fingerprint-moved",
@@ -1129,7 +1174,7 @@
       "code": "setup.key-exists",
       "level": "error",
       "status": 409,
-      "summary": "An SSH key was to be made where a key file already is."
+      "summary": "Nearhost was asked to make an SSH key where a key file already exists."
     },
     {
       "code": "setup.key-has-passphrase",
@@ -1147,19 +1192,19 @@
       "code": "setup.name-taken",
       "level": "error",
       "status": 409,
-      "summary": "A server or project was to be saved with a name another already has."
+      "summary": "Another server or project already has the name to save under."
     },
     {
       "code": "setup.host-clash",
       "level": "error",
       "status": 409,
-      "summary": "A project was to be saved serving a host another enabled project serves."
+      "summary": "A project to save would serve a host that another enabled project serves."
     },
     {
       "code": "setup.port-clash",
       "level": "error",
       "status": 409,
-      "summary": "A project was to be saved forwarding a loopback port another enabled project forwards."
+      "summary": "A project to save would forward a loopback port that another enabled project forwards."
     },
     {
       "code": "setup.needs-approval",
@@ -1194,7 +1239,7 @@
     {
       "code": "setup.proposal-ended",
       "level": "warning",
-      "summary": "A project was saved for an agent's proposal that was no longer waiting, so the agent was not told."
+      "summary": "Nearhost saved a project for an agent's proposal that had stopped waiting, so the agent never heard back."
     },
     {
       "code": "doctor.not-checked",
@@ -1204,7 +1249,7 @@
     {
       "code": "core.other-version",
       "level": "warning",
-      "summary": "The running Nearhost is another release than this copy."
+      "summary": "The running Nearhost is a different release from this copy."
     },
     {
       "code": "service.not-installed",
@@ -1220,7 +1265,7 @@
     {
       "code": "service.other-copy",
       "level": "warning",
-      "summary": "The installed service runs another copy of nearhost than this one."
+      "summary": "The installed service runs a different copy of nearhost from this one."
     },
     {
       "code": "service.log-folder-missing",
@@ -1241,13 +1286,13 @@
     {
       "code": "service.takes-over",
       "level": "info",
-      "summary": "Nearhost runs, started another way, and the installed service takes over at the next login."
+      "summary": "Nearhost is running, started another way; the installed service takes over at the next login."
     },
     {
       "code": "config.no-home",
       "level": "error",
       "status": 500,
-      "summary": "Nearhost cannot tell where its files are, as HOME (or XDG_CONFIG_HOME) is not set."
+      "summary": "Nearhost cannot tell where its files are, because HOME (or XDG_CONFIG_HOME) is not set."
     },
     {
       "code": "config.missing",

@@ -204,25 +204,6 @@ func (m *Model) footerContext() string {
 	return "home"
 }
 
-// footerKeyAt is the key of the footer action at column x, or "".
-func (m *Model) footerKeyAt(x int) string {
-	if m.showHelp {
-		return ""
-	}
-	at := 1 // the footer starts a cell in
-	for i, it := range m.shownFooterItems(m.footerRoom()) {
-		if i > 0 {
-			at += ansi.StringWidth(footerSep)
-		}
-		w := ansi.StringWidth(it.key + " " + it.label)
-		if x >= at && x < at+w {
-			return it.key
-		}
-		at += w
-	}
-	return ""
-}
-
 // key handles a key press.
 func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	s := k.String()
@@ -348,10 +329,10 @@ func (m *Model) action(s string) tea.Cmd {
 		}
 	case "tab":
 		if kind, _ := m.selected(); kind == rowProject {
-			m.routeFocus, m.routeRow, m.panelErr = true, 0, ""
+			m.focusRoute(0)
 		} else if kind == rowServer || kind == rowPasses || kind == rowDocs {
 			if rows, _ := m.panelRows(); len(rows) > 0 {
-				m.passFocus, m.passRow, m.passSel, m.panelErr = true, 0, rows[0].key(), ""
+				m.focusPassRow(rows, 0)
 			}
 		}
 	case "y":
@@ -419,6 +400,24 @@ func (m *Model) action(s string) tea.Cmd {
 	return nil
 }
 
+// focusRoute gives the project panel's routes the focus, as tab does, and
+// selects the route at i, as the arrows do.
+func (m *Model) focusRoute(i int) {
+	if !m.routeFocus {
+		m.routeFocus, m.panelErr = true, ""
+	}
+	m.routeRow = i
+}
+
+// focusPassRow gives the panel's rows the focus, as tab does, and selects
+// the row at i of rows, as the arrows do.
+func (m *Model) focusPassRow(rows []passRow, i int) {
+	if !m.passFocus {
+		m.passFocus, m.panelErr = true, ""
+	}
+	m.passRow, m.passSel = i, rows[i].key()
+}
+
 // selectRow selects the row with key. The focus on a project's routes, and
 // what the panel said about the last change made there, end with it.
 func (m *Model) selectRow(key string) {
@@ -472,71 +471,46 @@ func (m *Model) enter() tea.Cmd {
 	return nil
 }
 
-// clickable reports whether a click at mouse does something: on a footer
-// key, or a sidebar row, while no box covers them.
-func (m *Model) clickable(mouse tea.Mouse) bool {
-	if mouse.Button != tea.MouseLeft || m.quitting || m.form != nil || m.password != nil || m.quitBox != nil || m.alertBox != nil ||
-		m.logView != nil || m.small() {
-		return false
+// wheel moves the selection when the pointer is over the sidebar, and
+// scrolls the log when it is over the main panel. With a form open, a notch
+// anywhere is up or down in the form, which moves the selection of its list.
+// A notch on the toast does nothing, as a click there does.
+func (m *Model) wheel(mouse tea.Mouse) tea.Cmd {
+	if m.onToast(point{mouse.X, mouse.Y}) {
+		return nil // the toast hides what is under it
 	}
-	if mouse.Y == m.height-1 {
-		return m.footerKeyAt(mouse.X) != ""
-	}
-	y := mouse.Y - bodyTop
-	return !m.empty() && mouse.X < m.sideWidth() && y < m.bodyHeight() && m.sidebarKeyAt(y) != ""
-}
-
-// click handles a mouse click where clickable says one does something: a
-// sidebar row selects it, a footer action runs it.
-func (m *Model) click(mouse tea.Mouse) tea.Cmd {
-	if mouse.Y == m.height-1 {
-		key := m.footerKeyAt(mouse.X)
-		if key == "" {
-			return nil
-		}
-		if m.filtering {
-			// The filter's own keys, as typed: enter here is not start or
-			// stop.
-			switch key {
-			case "enter":
-				return m.filterKey(tea.KeyPressMsg{Code: tea.KeyEnter})
-			case "esc":
-				return m.filterKey(tea.KeyPressMsg{Code: tea.KeyEsc})
-			}
-			return nil
-		}
-		if m.routeFocus {
-			if cmd, ok := m.routesKey(key); ok {
-				return cmd // the footer then lists the routes' keys
-			}
-		}
-		if m.passFocus {
-			if cmd, ok := m.passKey(key); ok {
-				return cmd
-			}
-		}
-		return m.action(key)
-	}
-	y := mouse.Y - bodyTop
-	if !m.empty() && mouse.X < m.sideWidth() && y < m.bodyHeight() {
-		if key := m.sidebarKeyAt(y); key != "" {
-			m.selectRow(key)
-		}
-	}
-	return nil
-}
-
-// wheel scrolls the log when the pointer is over the main panel.
-func (m *Model) wheel(mouse tea.Mouse) {
 	if m.password != nil || m.quitBox != nil || m.alertBox != nil {
-		return
+		return nil
 	}
-	if m.logView != nil && m.form == nil {
+	if m.form != nil {
+		if m.guarding() || m.quitting {
+			return nil // as the keys are
+		}
+		switch mouse.Button {
+		case tea.MouseWheelUp:
+			return m.form.update(keyPress("up"))
+		case tea.MouseWheelDown:
+			return m.form.update(keyPress("down"))
+		}
+		return nil
+	}
+	if m.logView == nil {
+		if a, ok := tagAt(m.screenLines(), point{mouse.X, mouse.Y}); ok && (a.list == "sidebar" && (a.kind == actItem || a.kind == actScroll) || a.list == filterList) {
+			switch mouse.Button {
+			case tea.MouseWheelUp:
+				m.move(-1)
+			case tea.MouseWheelDown:
+				m.move(1)
+			}
+			return nil
+		}
+	}
+	if m.logView != nil {
 		m.logWheel(mouse)
-		return
+		return nil
 	}
-	if mouse.X < m.mainX() || m.form != nil || m.empty() {
-		return
+	if mouse.X < m.mainX() || m.empty() {
+		return nil
 	}
 	switch mouse.Button {
 	case tea.MouseWheelUp:
@@ -544,4 +518,5 @@ func (m *Model) wheel(mouse tea.Mouse) {
 	case tea.MouseWheelDown:
 		m.scroll = max(m.scroll-3, 0)
 	}
+	return nil
 }

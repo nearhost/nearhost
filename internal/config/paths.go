@@ -64,6 +64,10 @@ func LogPath() (string, error) { return sub("core.log") }
 // GrantsPath is the file of "Always allow" grants, which hold token hashes.
 func GrantsPath() (string, error) { return sub("grants.json") }
 
+// HerdrPath is herdr.json, which records the Herdr home folder Nearhost's
+// Herdr panel was installed in.
+func HerdrPath() (string, error) { return sub("herdr.json") }
+
 // DataDir is the nearhost data directory: $XDG_DATA_HOME/nearhost when that is
 // absolute and otherwise ~/Library/Application Support/nearhost on macOS,
 // %LOCALAPPDATA%\nearhost on Windows or ~/.local/share/nearhost elsewhere. A

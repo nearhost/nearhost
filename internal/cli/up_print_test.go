@@ -207,3 +207,71 @@ func TestCoreLogPendingSaysWhy(t *testing.T) {
 		t.Errorf("log:\n%s\nwant:\n%s", out.String(), want)
 	}
 }
+
+// A running project's warning is the reason of its state line. The event of
+// its own that follows is skipped; a state announced again with the warning
+// and no event after it prints it once; and when the warning clears the
+// state is printed again, without it.
+func TestUpPrintsARunningWarningOnce(t *testing.T) {
+	cfg := &config.Config{Projects: []config.Project{localProject("one", 8000, true)}}
+	var out bytes.Buffer
+	p := &upPrinter{out: &out, eng: engine.New(cfg, engine.Options{})}
+	at := time.Date(2026, 10, 13, 9, 30, 0, 0, time.Local)
+	warn := report.Warnf(report.HostsReadOnly, "the hosts file was not updated")
+	warn.Fix = []report.Step{{Text: "Update the hosts file in a terminal:", Command: "nearhost hosts update"}}
+	state := func(msg string, r *report.Message) {
+		p.event(engine.Event{Time: at, Project: "one", State: engine.StateRunning, Message: msg, Report: r})
+	}
+	const line = "09:30:00 [one] state: running: the hosts file was not updated\n"
+	const fix = "  fix: Update the hosts file in a terminal:\n        nearhost hosts update\n"
+	state("state: running: the hosts file was not updated", warn)
+	p.event(engine.Event{Time: at, Project: "one", Message: warn.Title, Report: warn})
+	if got := out.String(); got != line+fix {
+		t.Fatalf("start printed:\n%s", got)
+	}
+	// Announced again, as when a session reconnects: nothing follows it.
+	state("state: running: the hosts file was not updated", warn)
+	if got := out.String(); got != line+fix {
+		t.Fatalf("announced again printed:\n%s", got)
+	}
+	// The warning cleared.
+	state("state: running", nil)
+	if got := out.String(); got != line+fix+"09:30:00 [one] state: running\n" {
+		t.Fatalf("cleared printed:\n%s", got)
+	}
+}
+
+func TestUpPrintsAWarningAfterARepeatedStateLine(t *testing.T) {
+	cfg := &config.Config{Projects: []config.Project{localProject("one", 8000, true)}}
+	var out bytes.Buffer
+	p := &upPrinter{out: &out, eng: engine.New(cfg, engine.Options{})}
+	at := time.Date(2026, 10, 13, 9, 30, 0, 0, time.Local)
+	warn := report.Warnf(report.HostsReadOnly, "the hosts file was not updated")
+	state := engine.Event{Time: at, Project: "one", State: engine.StateRunning, Message: "state: running: the hosts file was not updated", Report: warn}
+	p.event(state)
+	p.event(engine.Event{Time: at, Project: "one", Message: warn.Title, Report: warn}) // skipped: the state line said it
+	p.event(state)                                                                      // repeated: not printed
+	before := out.String()
+	// The same warning said later as an event of its own is printed.
+	p.event(engine.Event{Time: at, Project: "one", Message: warn.Title, Report: warn})
+	if got := strings.TrimPrefix(out.String(), before); !strings.Contains(got, "the hosts file was not updated") {
+		t.Fatalf("the later warning was dropped; printed:\n%s", out.String())
+	}
+}
+
+func TestUpLogsARunningWarningAsABlock(t *testing.T) {
+	cfg := &config.Config{Projects: []config.Project{localProject("one", 8000, true)}}
+	var out bytes.Buffer
+	p := &upPrinter{out: &out, eng: engine.New(cfg, engine.Options{}), keepRunning: true, stamped: true}
+	at := time.Date(2026, 10, 13, 9, 30, 0, 0, time.Local)
+	warn := report.Warnf(report.HostsReadOnly, "the hosts file was not updated")
+	warn.Fix = []report.Step{{Text: "Update the hosts file in a terminal:", Command: "nearhost hosts update"}}
+	p.event(engine.Event{Time: at, Project: "one", State: engine.StateRunning, Message: "state: running: the hosts file was not updated", Report: warn})
+	p.event(engine.Event{Time: at, Project: "one", Message: warn.Title, Report: warn})
+	m := *warn
+	m.Context = "one"
+	want := "[one] state: running: the hosts file was not updated\n" + report.LogText(&m) + "\n"
+	if got := out.String(); got != want {
+		t.Fatalf("logged:\n%s\nwant:\n%s", got, want)
+	}
+}

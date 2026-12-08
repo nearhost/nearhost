@@ -24,7 +24,16 @@ type form interface {
 	keys() []footerItem
 	// heading names the form and its current step.
 	heading() heading
+	// click does what a click on one of the form's items or fields does;
+	// double is whether it was the second click of a double-click. A click
+	// on a key does not come here: it presses the key.
+	click(a action, double bool) tea.Cmd
 }
+
+// noClicks is the click of a form with no items or fields to click.
+type noClicks struct{}
+
+func (noClicks) click(action, bool) tea.Cmd { return nil }
 
 // heading is the top of a form's box: its title, its step, and the step's
 // place among the form's steps (of is 0 for a form without steps).
@@ -161,6 +170,56 @@ func (f *textField) view(focused bool) string {
 		under = " " // a format character has no cell of its own
 	}
 	return clean(before) + styleBeacon.Reverse(true).Render(under) + clean(after[size:])
+}
+
+// viewTagged draws the field as view does, with each character's cell a
+// click on item id of list at that character's index in runes, and the cell
+// after the text, one at the end of the text: the cursor's bar, or a blank
+// when the field has no focus or the cursor is elsewhere.
+func (f *textField) viewTagged(focused bool, list, id string) string {
+	return f.viewTaggedThen(focused, list, id, "")
+}
+
+// viewTaggedThen draws the field as viewTagged does, followed by next (such
+// as a suggestion's rest, drawn as it is to be seen), whose cells are each a
+// click at the end of the text. With next there is no blank at the end: its
+// cells take the click past the end, and the text runs on into them. The
+// cursor's bar still comes before next when the cursor is at the end.
+func (f *textField) viewTaggedThen(focused bool, list, id, next string) string {
+	cur := -1
+	if focused {
+		cur = f.cursor()
+	}
+	var sb strings.Builder
+	i := 0
+	for _, r := range f.value {
+		cell := clean(string(r))
+		if i == cur {
+			if cell == "" {
+				cell = " " // a format character has no cell of its own
+			}
+			cell = styleBeacon.Reverse(true).Render(cell)
+		}
+		if cell != "" {
+			sb.WriteString(tagField(list, id, i, cell))
+		}
+		i++
+	}
+	end := " " // a click past the end
+	if focused && cur == i {
+		end = styleBeacon.Render("▏")
+	} else if next != "" {
+		end = ""
+	}
+	sb.WriteString(tagField(list, id, i, end+next))
+	return sb.String()
+}
+
+// clickAt puts the cursor before the character at index at in runes, or at
+// the end of the text for an index beyond it.
+func (f *textField) clickAt(at int) {
+	f.cur = at
+	f.cursor()
 }
 
 // busyLine is the line a form shows while it waits for a background step.

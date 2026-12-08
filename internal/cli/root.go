@@ -90,6 +90,7 @@ func NewRoot() *cobra.Command {
 		newStopCmd(),
 		newStatusCmd(systemService().manager),
 		newServiceCmd(systemService()),
+		newHerdrCmd(systemHerdr()),
 		newAddCmd(systemAdd()),
 		newExportCmd(systemExport()),
 		newLsCmd(),

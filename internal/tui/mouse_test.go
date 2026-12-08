@@ -131,12 +131,10 @@ func TestClickOpensAddresses(t *testing.T) {
 // footer key, where each click does what clicking there does.
 func TestDoubleClickCopiesAWord(t *testing.T) {
 	at := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
-	old := now
-	now = func() time.Time { return at }
-	t.Cleanup(func() { now = old })
 	f := newFake(t, sampleConfig())
 	f.path = "/etc/nearhost/config.yaml"
 	m := sized(f)
+	m.now = func() time.Time { return at }
 	x, y := find(t, m, "/etc/nearhost/config.yaml")
 	if got := clipboard(click(m, x+2, y)); got != "" {
 		t.Errorf("one click copied %q", got)

@@ -174,12 +174,12 @@ func refLogScreen(m *Model, vp *viewport.Model) string {
 	switch {
 	case v.confirm != 0:
 		out = append(out, m.bar(styleAmber.Render(m.confirmText()),
-			styleBeacon.Render("y")+" "+styleDim.Render("send · any other key keeps it")))
+			styleBeacon.Render(tagKey("y", "y"))+" "+styleDim.Render(tagKey("y", "send")+" · any other key keeps it")))
 	case v.said != "":
 		out = append(out, m.bar(v.said, ""))
 	case newer > 0:
 		out = append(out, m.bar(styleAmber.Render(fmt.Sprintf("▼ %d new lines below", newer)),
-			styleBeacon.Render("G")+" "+styleDim.Render("jump to the end and follow")))
+			styleBeacon.Render(tagKey("G", "G"))+" "+styleDim.Render(tagKey("G", "jump to the end and follow"))))
 	}
 	out = append(out, rule(m.width))
 	if m.showHelp {

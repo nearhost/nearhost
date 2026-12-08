@@ -281,3 +281,25 @@ func TestQuitBoxInASmallWindowStops(t *testing.T) {
 		t.Errorf("shutdown %d", len(f.shutdown))
 	}
 }
+
+// A click on Stop stops, as enter on it does.
+func TestQuitBoxClickStop(t *testing.T) {
+	m, f := askingModel(t)
+	press(m, "q")
+	ended(t, m, clickText(t, m, "[ Stop ]"))
+	if len(f.shutdown) != 1 || len(f.left) != 0 {
+		t.Errorf("shutdown %d, left %d", len(f.shutdown), len(f.left))
+	}
+}
+
+// The second click of a double-click on the check box leaves it ticked once.
+func TestQuitBoxDoubleClickTicksOnce(t *testing.T) {
+	m, _ := askingModel(t)
+	stopClock(m)
+	press(m, "q")
+	clickText(t, m, "Don't ask again")
+	clickText(t, m, "Don't ask again")
+	if !m.quitBox.remember {
+		t.Error("the second click of a double-click unticked the box")
+	}
+}

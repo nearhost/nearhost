@@ -1,0 +1,273 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/herdrmod"
+	"github.com/nearhost/nearhost/internal/report"
+)
+
+// herdrBackend is what the herdr commands use of the system, swapped in
+// tests.
+type herdrBackend struct {
+	getenv func(string) string
+	// home is the user's home folder.
+	home string
+	goos string
+	// statePath is herdr.json, which records the Herdr home the panel was
+	// installed in.
+	statePath func() (string, error)
+	lookPath  func(string) (string, error)
+	// check runs herdr-app check on dir and returns what it printed.
+	check func(dir string) (string, error)
+	panel herdrmod.Panel
+}
+
+// systemHerdr is the production backend.
+func systemHerdr() herdrBackend {
+	home, _ := os.UserHomeDir()
+	return herdrBackend{
+		getenv:    os.Getenv,
+		home:      home,
+		goos:      runtime.GOOS,
+		statePath: config.HerdrPath,
+		lookPath:  exec.LookPath,
+		check: func(dir string) (string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, "herdr-app", "check", dir).CombinedOutput()
+			return string(out), err
+		},
+		panel: herdrmod.Embedded(),
+	}
+}
+
+// herdrPanelURL is the README section on adding the panel to a layout.
+const herdrPanelURL = "https://github.com/nearhost/herdr#show-it"
+
+func newHerdrCmd(b herdrBackend) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "herdr",
+		Short: "Show Nearhost in the Herdr desktop app",
+		Long: "Install or remove Nearhost's panel for Herdr (https://herdr.dev): the\n" +
+			"servers, projects, documents and log of the Nearhost running here, in a\n" +
+			"Herdr sidebar. The panel comes with this copy of nearhost, and Nearhost\n" +
+			"brings an installed panel up to date when it starts after an update.",
+		RunE: groupRun,
+	}
+	var force bool
+	install := &cobra.Command{
+		Use:   "install",
+		Short: "Install the Herdr panel, or bring it up to date",
+		Long: "Write the panel into Herdr's mods folder: $HERDR_APP_HOME/mods/nearhost, or\n" +
+			"~/.config/herdr-app/mods/nearhost. A panel linked in from a clone is left\n" +
+			"alone; one changed by hand, or that Nearhost didn't install, is replaced only\n" +
+			"with --force.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error { return runHerdrInstall(cmd, b, force) },
+	}
+	install.Flags().BoolVar(&force, "force", false, "replace a panel that was changed by hand or that Nearhost didn't install")
+	uninstall := &cobra.Command{
+		Use:   "uninstall",
+		Short: "Remove the Herdr panel",
+		Long: "Remove the panel from Herdr's mods folder. A panel linked in from a clone is\n" +
+			"left alone; one changed by hand, or that Nearhost didn't install, is removed\n" +
+			"only with --force.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error { return runHerdrUninstall(cmd, b, force) },
+	}
+	uninstall.Flags().BoolVar(&force, "force", false, "remove a panel that was changed by hand or that Nearhost didn't install")
+	status := &cobra.Command{
+		Use:   "status",
+		Short: "Say whether the Herdr panel is installed and up to date",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, args []string) error { return runHerdrStatus(cmd, b) },
+	}
+	cmd.AddCommand(install, uninstall, status)
+	return cmd
+}
+
+func (b herdrBackend) unsupported() error {
+	if b.goos != "windows" {
+		return nil
+	}
+	return report.Errorf(report.HerdrUnsupported, "The Herdr panel isn't supported on Windows yet.")
+}
+
+// herdrState is herdr.json.
+type herdrState struct {
+	Home string `json:"home"`
+}
+
+// recordedHome returns the Herdr home herdr.json records, or "" when there
+// is none.
+func (b herdrBackend) recordedHome() string {
+	path, err := b.statePath()
+	if err != nil {
+		return ""
+	}
+	return herdrmod.RecordedHome(path)
+}
+
+// herdrHome is the Herdr home to work in: the one the panel was installed
+// in, else the one Herdr uses here.
+func (b herdrBackend) herdrHome() string {
+	if h := b.recordedHome(); h != "" {
+		return h
+	}
+	return herdrmod.Home(b.getenv, b.home)
+}
+
+func (b herdrBackend) record(home string) error {
+	path, err := b.statePath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, _ := json.Marshal(herdrState{Home: home})
+	return os.WriteFile(path, append(data, '\n'), 0o600)
+}
+
+func runHerdrInstall(cmd *cobra.Command, b herdrBackend, force bool) error {
+	if err := b.unsupported(); err != nil {
+		return err
+	}
+	// Install where Herdr is now, which an install with HERDR_APP_HOME set
+	// moves, rather than where it was recorded.
+	home := herdrmod.Home(b.getenv, b.home)
+	st, err := herdrmod.Install(home, b.panel, force)
+	if m, ok := report.As(err); ok && m.Code == report.HerdrLinked {
+		sinkOf(cmd).Report(m)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := b.record(home); err != nil {
+		return report.Errorf(report.HerdrWriteFailed, "Nearhost couldn't record where it installed the Herdr panel.").
+			Because("Without the record, Nearhost started at login can't keep the panel up to date.").
+			Quote(err.Error()).
+			Wrap(err)
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Installed the Herdr panel %s in %s.\n", st.Version, st.Dir)
+	fmt.Fprintln(out, "Open it in Herdr from the command palette: Nearhost.")
+	fmt.Fprintf(out, "To keep it in a layout, see %s\n", herdrPanelURL)
+	if _, err := b.lookPath("herdr-app"); err == nil {
+		if printed, err := b.check(st.Dir); err != nil {
+			w := report.Warnf(report.HerdrCheckFailed, "Herdr's check of the panel failed, so Herdr may not show it.").
+				Because("Herdr may be older than the panel expects; updating Herdr usually fixes it.")
+			if lines := nonBlankLines(printed); len(lines) > 0 {
+				w = w.Quote(lines...)
+			} else {
+				w = w.Quote(err.Error())
+			}
+			sinkOf(cmd).Report(w)
+		}
+	}
+	return nil
+}
+
+func runHerdrUninstall(cmd *cobra.Command, b herdrBackend, force bool) error {
+	if err := b.unsupported(); err != nil {
+		return err
+	}
+	home := b.herdrHome()
+	st, err := herdrmod.Inspect(home)
+	if err != nil {
+		return err
+	}
+	if err := herdrmod.Uninstall(home, force); err != nil {
+		if m, ok := report.As(err); ok && m.Code == report.HerdrLinked {
+			sinkOf(cmd).Report(m)
+			return nil
+		}
+		return err
+	}
+	if path, err := b.statePath(); err == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	if st.Kind == herdrmod.Missing {
+		fmt.Fprintln(cmd.OutOrStdout(), "The Herdr panel isn't installed.")
+		return nil
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Removed the Herdr panel from %s.\n", st.Dir)
+	return nil
+}
+
+func runHerdrStatus(cmd *cobra.Command, b herdrBackend) error {
+	if err := b.unsupported(); err != nil {
+		return err
+	}
+	st, err := herdrmod.Inspect(b.herdrHome())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), "Herdr panel: "+herdrStatusLine(st, b.panel.Version))
+	return nil
+}
+
+// herdrStatusLine says in a line what st is, given the version that comes
+// with this Nearhost.
+func herdrStatusLine(st herdrmod.State, version string) string {
+	switch st.Kind {
+	case herdrmod.Missing:
+		return "not installed: run nearhost herdr install"
+	case herdrmod.Linked:
+		target, _ := os.Readlink(st.Dir)
+		return "a linked clone at " + target
+	case herdrmod.Changed:
+		return fmt.Sprintf("%s, changed by hand: %s", st.Version, strings.Join(st.Changed, ", "))
+	case herdrmod.Foreign:
+		return "not installed by Nearhost, in " + st.Dir
+	}
+	if st.Version == version {
+		return fmt.Sprintf("%s, up to date, in %s", st.Version, st.Dir)
+	}
+	return fmt.Sprintf("%s, %s comes with this Nearhost: run nearhost herdr install", st.Version, version)
+}
+
+// nonBlankLines returns s's lines that hold more than spaces, trimmed of
+// trailing spaces.
+func nonBlankLines(s string) []string {
+	var lines []string
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimRight(l, " \t\r"); strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+// systemHerdrCatchUp returns what a core starting on goos runs to bring an
+// installed Herdr panel up to date; on Windows, where the panel isn't
+// supported, it does nothing.
+func systemHerdrCatchUp(goos string) func() *report.Message {
+	if goos == "windows" {
+		return func() *report.Message { return nil }
+	}
+	return func() *report.Message {
+		path, err := config.HerdrPath()
+		if err != nil {
+			return nil
+		}
+		return herdrmod.CatchUp(path, herdrmod.Embedded())
+	}
+}

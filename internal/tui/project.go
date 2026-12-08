@@ -26,6 +26,9 @@ func (m *Model) projectPanel(name string, width int) []string {
 	url := "https://" + clean(p.Alias)
 	title := styleTitle.Render(clean(p.Name)) + "  " + styleBeacon.Underline(true).Hyperlink(url).Render(url)
 	state := m.projectDot(st).String() + " " + string(st.State)
+	if runningWarning(st) {
+		state = m.projectDot(st).String() + " " + styleAmber.Render(string(st.State)+" !")
+	}
 	if up := m.uptime(name); up != "" {
 		state += styleDim.Render(" · up " + up)
 	}
@@ -58,6 +61,14 @@ func (m *Model) projectPanel(name string, width int) []string {
 		lines = append(lines, errorLines(m.panelErr, width)...)
 	}
 	return append(lines, m.adviceLinesFor(name, width)...)
+}
+
+// runningWarning reports whether st is a running project with a warning,
+// such as a refused hosts file on a networked core. Its state stays running;
+// only its word is drawn as a warning. It goes by the problem's level, not
+// by its text.
+func runningWarning(st engine.ProjectStatus) bool {
+	return st.State == engine.StateRunning && st.Problem != nil && st.Problem.Level == report.Warning
 }
 
 // otherURLs is one line with every URL of the project but the alias, which
@@ -141,7 +152,7 @@ func (m *Model) routeTable(p config.Project, st engine.ProjectStatus, width int)
 			cells = append(cells, seg{plain, fit(clean(r.Label), label-1) + " "})
 		}
 		cells = append(cells, seg{plain, fit(where, local)}, routeDot(r, st))
-		lines = append(lines, renderRow(cells, nil, width, m.routeFocus && i == m.routeRow))
+		lines = append(lines, renderRowTagged("route", strconv.Itoa(i), cells, nil, width, m.routeFocus && i == m.routeRow))
 	}
 	switch {
 	case len(ignored) == 0 || m.routeFocus:

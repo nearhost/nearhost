@@ -392,3 +392,23 @@ func TestMarkIsThePromptMark(t *testing.T) {
 		}
 	}
 }
+
+// A click on a server in the connect form selects it; a double-click only
+// selects it too, as connecting starts something and takes enter.
+func TestClickConnectFormSelectsOnly(t *testing.T) {
+	f := newFake(t, &config.Config{Servers: []config.Server{{Name: "apollo", SSHHost: "apollo"}, {Name: "leto", SSHHost: "leto"}}})
+	m := sized(f)
+	stopClock(m)
+	press(m, "c")
+	x, y := find(t, m, "leto")
+	settle(m, click(m, x, y))
+	wantScreen(t, m, "▸ leto")
+	settle(m, click(m, x, y))
+	if m.form == nil || len(f.edit.connected) != 0 {
+		t.Fatalf("a double-click on leto left form %T, connected %v", m.form, f.edit.connected)
+	}
+	settle(m, press(m, "enter"))
+	if got := f.edit.connected; len(got) != 1 || got[0] != "leto" {
+		t.Fatalf("connected %v, want [leto]", got)
+	}
+}

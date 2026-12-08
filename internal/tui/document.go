@@ -93,6 +93,7 @@ func shortHome(root, home string, windowsLocal bool) string {
 // document blocks. Once an answer fails, the box shows why and can only be
 // closed, as passForm's does.
 type docForm struct {
+	noClicks
 	b Backend
 	w *worker
 	r DocRequest

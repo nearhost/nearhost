@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -86,6 +87,10 @@ func (m *Model) agentsPanel(kind rowKind, width, height int) []string {
 		lines = append(lines, wrap(empty, width)...)
 		return m.withPanelErr(lines, width)
 	}
+	list := "pass"
+	if kind == rowDocs {
+		list = "doc"
+	}
 	drawn := make([][]string, len(rows))
 	for i, r := range rows {
 		// A blank line follows each row, the last row's too, dropped below.
@@ -100,7 +105,8 @@ func (m *Model) agentsPanel(kind rowKind, width, height int) []string {
 		lines = append(lines, "  "+styleDim.Render(fmt.Sprintf("+%d more", from)))
 	}
 	for i := from; i < to; i++ {
-		lines = append(lines, drawn[i]...)
+		// Each line of a row shown, to the panel's edge, is a click on it.
+		lines = append(lines, tagLines(list, strconv.Itoa(i), drawn[i], width)...)
 	}
 	if to < len(rows) {
 		lines = append(lines, "  "+styleDim.Render(fmt.Sprintf("+%d more", len(rows)-to)))

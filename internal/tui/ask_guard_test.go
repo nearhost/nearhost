@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // wait moves the model's clock on by d.
@@ -153,7 +154,7 @@ func TestTheNextRequestHasItsOwnGuard(t *testing.T) {
 func TestHelpNamesShiftedAlways(t *testing.T) {
 	for _, g := range helpGroups {
 		for _, b := range g.keys {
-			if b.Help().Key == "A" && b.Help().Desc == "always allow" {
+			if ansi.Strip(b.Help().Key) == "A" && ansi.Strip(b.Help().Desc) == "always allow" {
 				return
 			}
 		}
