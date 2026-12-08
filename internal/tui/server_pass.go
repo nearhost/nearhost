@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -250,7 +251,8 @@ func (m *Model) passLines(name string, width, room int) []string {
 		if i == from && above {
 			lines = append(lines, "  "+styleDim.Render(fmt.Sprintf("+%d more", from)))
 		}
-		lines = append(lines, drawn[i]...)
+		// Each line of a grant shown, to the panel's edge, is a click on it.
+		lines = append(lines, tagLines("grant", strconv.Itoa(i), drawn[i], width)...)
 	}
 	if to < len(rows) {
 		lines = append(lines, "  "+styleDim.Render(fmt.Sprintf("+%d more", len(rows)-to)))

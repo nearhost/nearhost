@@ -42,6 +42,12 @@ type action struct {
 
 // tag draws s inside a hyperlink to the tag of kind with parts.
 func tag(kind actionKind, s string, parts ...string) string {
+	return tagOpen(kind, parts...) + s + ansi.ResetHyperlink()
+}
+
+// tagOpen starts a hyperlink to the tag of kind with parts; what follows
+// it, up to ansi.ResetHyperlink, is the tag's.
+func tagOpen(kind actionKind, parts ...string) string {
 	var sb strings.Builder
 	sb.WriteString(tagScheme)
 	sb.WriteString(tagKinds[kind])
@@ -49,7 +55,21 @@ func tag(kind actionKind, s string, parts ...string) string {
 		sb.WriteByte('/')
 		sb.WriteString(url.PathEscape(p))
 	}
-	return ansi.SetHyperlink(sb.String()) + s + ansi.ResetHyperlink()
+	return ansi.SetHyperlink(sb.String())
+}
+
+// tagLines draws each line that is not blank as a click on the item id of
+// list, padded to width so the click reaches the line's end.
+func tagLines(list, id string, lines []string, width int) []string {
+	open := tagOpen(actItem, list, id)
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		if l == "" {
+			continue
+		}
+		out[i] = open + l + strings.Repeat(" ", max(width-ansi.StringWidth(l), 0)) + ansi.ResetHyperlink()
+	}
+	return out
 }
 
 // tagKey is s drawn as a click on key.

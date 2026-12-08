@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -432,5 +433,88 @@ func TestClickFilterLine(t *testing.T) {
 	run(m, click(m, x, y))
 	if m.sel != rowKey(rowProject, "myapp") {
 		t.Errorf("selected %q", m.sel)
+	}
+}
+
+// mainRow is where text is in the main panel, right of the sidebar.
+func mainRow(t *testing.T, m *Model, text string) (int, int) {
+	t.Helper()
+	for y, l := range strings.Split(screen(m), "\n") {
+		if i := strings.Index(l, text); i >= 0 && ansi.StringWidth(l[:i]) >= m.sideWidth() {
+			return ansi.StringWidth(l[:i]), y
+		}
+	}
+	t.Fatalf("%q is not in the main panel:\n%s", text, screen(m))
+	return 0, 0
+}
+
+// A click on a route row gives the routes the focus with that route
+// selected, as tab and the arrows do, and the footer has the routes' keys.
+// A double-click selects it and does nothing more: no role changes.
+func TestClickRouteRowEntersRouteFocus(t *testing.T) {
+	f := newFake(t, sampleConfig())
+	m := sized(f)
+	stopClock(m)
+	m.sel = rowKey(rowProject, "myapp")
+	x, y := mainRow(t, m, "vite (VITE_PORT)")
+	run(m, click(m, x, y))
+	if !m.routeFocus || m.routeRow != 1 {
+		t.Fatalf("a click on the vite route left focus %v, row %d", m.routeFocus, m.routeRow)
+	}
+	if got := footer(m); !strings.Contains(got, "space loopback/ignore") || !strings.Contains(got, "w web") {
+		t.Errorf("footer %q lacks the routes' keys", got)
+	}
+	run(m, click(m, x, y))
+	p, _ := m.cfg.Project("myapp")
+	if !m.routeFocus || m.routeRow != 1 || m.editing || f.edit.edits != 0 || p.Routes[1].Role != config.RoleLoopback {
+		t.Errorf("a double-click left focus %v, row %d, editing %v, %d edits, role %s",
+			m.routeFocus, m.routeRow, m.editing, f.edit.edits, p.Routes[1].Role)
+	}
+	// The ignored route, shown now the routes have the focus, is a row too,
+	// at either end of it.
+	wait(m, time.Second)
+	_, y = mainRow(t, m, "3306")
+	run(m, click(m, m.width-2, y))
+	if m.routeRow != 2 {
+		t.Errorf("a click on the ignored route selected row %d", m.routeRow)
+	}
+}
+
+// The first column of a route row that is not selected, where the selected
+// row has its beacon, is part of the row.
+func TestClickRouteRowFirstColumn(t *testing.T) {
+	m := sized(newFake(t, sampleConfig()))
+	m.sel = rowKey(rowProject, "myapp")
+	_, y := mainRow(t, m, "vite (VITE_PORT)")
+	x, _ := mainRow(t, m, "port")
+	run(m, click(m, x-1, y))
+	if !m.routeFocus || m.routeRow != 1 {
+		t.Errorf("a click on the row's first column left focus %v, row %d", m.routeFocus, m.routeRow)
+	}
+}
+
+// A click on a document row selects it, and a double-click opens it, as
+// enter does.
+func TestDoubleClickDocumentOpensIt(t *testing.T) {
+	m, f := docsPanelModel(t)
+	stopClock(m)
+	x, y := mainRow(t, m, "plans/x.md")
+	run(m, click(m, x, y))
+	if !m.passFocus || m.passRow != 1 || m.passSel != "tree l2" {
+		t.Fatalf("a click left focus %v, row %d, sel %q", m.passFocus, m.passRow, m.passSel)
+	}
+	if got := f.documentTreeCalls(); len(got) != 0 {
+		t.Fatalf("one click made the calls %q", got)
+	}
+	run(m, click(m, x, y))
+	if got := f.documentTreeCalls(); !slices.Equal(got, []string{"open l2"}) {
+		t.Errorf("a double-click made the calls %q", got)
+	}
+	// The row's second line is part of it.
+	wait(m, time.Second)
+	_, y = mainRow(t, m, "from apollo")
+	run(m, click(m, x, y))
+	if m.passRow != 3 {
+		t.Errorf("a click on the last row's second line selected row %d", m.passRow)
 	}
 }

@@ -152,7 +152,7 @@ func (m *Model) routeTable(p config.Project, st engine.ProjectStatus, width int)
 			cells = append(cells, seg{plain, fit(clean(r.Label), label-1) + " "})
 		}
 		cells = append(cells, seg{plain, fit(where, local)}, routeDot(r, st))
-		lines = append(lines, renderRow(cells, nil, width, m.routeFocus && i == m.routeRow))
+		lines = append(lines, renderRowTagged("route", strconv.Itoa(i), cells, nil, width, m.routeFocus && i == m.routeRow))
 	}
 	switch {
 	case len(ignored) == 0 || m.routeFocus:

@@ -329,10 +329,10 @@ func (m *Model) action(s string) tea.Cmd {
 		}
 	case "tab":
 		if kind, _ := m.selected(); kind == rowProject {
-			m.routeFocus, m.routeRow, m.panelErr = true, 0, ""
+			m.focusRoute(0)
 		} else if kind == rowServer || kind == rowPasses || kind == rowDocs {
 			if rows, _ := m.panelRows(); len(rows) > 0 {
-				m.passFocus, m.passRow, m.passSel, m.panelErr = true, 0, rows[0].key(), ""
+				m.focusPassRow(rows, 0)
 			}
 		}
 	case "y":
@@ -398,6 +398,24 @@ func (m *Model) action(s string) tea.Cmd {
 		return func() tea.Msg { return openedMsg{key, url, m.b.Open(url)} }
 	}
 	return nil
+}
+
+// focusRoute gives the project panel's routes the focus, as tab does, and
+// selects the route at i, as the arrows do.
+func (m *Model) focusRoute(i int) {
+	if !m.routeFocus {
+		m.routeFocus, m.panelErr = true, ""
+	}
+	m.routeRow = i
+}
+
+// focusPassRow gives the panel's rows the focus, as tab does, and selects
+// the row at i of rows, as the arrows do.
+func (m *Model) focusPassRow(rows []passRow, i int) {
+	if !m.passFocus {
+		m.passFocus, m.panelErr = true, ""
+	}
+	m.passRow, m.passSel = i, rows[i].key()
 }
 
 // selectRow selects the row with key. The focus on a project's routes, and

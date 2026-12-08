@@ -1,6 +1,10 @@
 package tui
 
-import tea "charm.land/bubbletea/v2"
+import (
+	"strconv"
+
+	tea "charm.land/bubbletea/v2"
+)
 
 // clickAction does what a click on a control does, on the surface on top:
 // the password box, the alert box, the quit box, a form, the log view, or
@@ -46,10 +50,65 @@ func (m *Model) clickAction(a action, double bool) tea.Cmd {
 	case m.logView != nil:
 		return m.clickKey(a, double)
 	}
-	if a.kind == actItem && a.list == "sidebar" {
-		return m.clickSidebar(a, double)
+	if a.kind == actItem {
+		switch a.list {
+		case "sidebar":
+			return m.clickSidebar(a, double)
+		case "route":
+			return m.clickRoute(a)
+		case "pass", "doc", "grant":
+			return m.clickPassRow(a, double)
+		}
 	}
 	return m.clickKey(a, double)
+}
+
+// clickRoute gives the project panel's routes the focus with the clicked
+// route selected. A double-click does nothing more: a click never changes
+// a route's role. While the filter has the keys, a click here does
+// nothing, as the routes' keys would not reach them.
+func (m *Model) clickRoute(a action) tea.Cmd {
+	kind, name := m.selected()
+	p, ok := m.cfg.Project(name)
+	i, err := strconv.Atoi(a.id)
+	if m.filtering || kind != rowProject || !ok || err != nil || i < 0 || i >= len(p.Routes) {
+		return nil
+	}
+	m.focusRoute(i)
+	return nil
+}
+
+// clickPassRow gives the rows of the passthroughs or documents panel, or
+// a server panel's grants, the focus with the clicked row selected. The
+// second click of a double-click on a passthrough or a tree opens it, as o
+// does: a passthrough in the browser, a tree's newest document; on a grant
+// it does nothing more. It never closes, removes or revokes one, which x
+// alone does. When the rows moved between the two clicks, so that the
+// second fell on another row, the second only selects it.
+func (m *Model) clickPassRow(a action, double bool) tea.Cmd {
+	want := rowPasses
+	switch a.list {
+	case "doc":
+		want = rowDocs
+	case "grant":
+		want = rowServer
+	}
+	kind, _ := m.selected()
+	i, err := strconv.Atoi(a.id)
+	if m.filtering || kind != want || err != nil {
+		return nil
+	}
+	rows, _ := m.panelRows()
+	if i < 0 || i >= len(rows) {
+		return nil
+	}
+	again := m.passFocus && m.passSel == rows[i].key()
+	m.focusPassRow(rows, i)
+	if !double || !again || want == rowServer {
+		return nil
+	}
+	cmd, _ := m.passKey("o")
+	return cmd
 }
 
 // clickSidebar selects the row of a click on the sidebar. The second click
