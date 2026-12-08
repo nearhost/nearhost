@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nearhost/nearhost/internal/devices"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -89,13 +90,16 @@ func apiSignInMessage() *report.Message {
 // the handler SetAPI stored. Every answer carries the API's headers, set
 // before anything else, so the handler's answers do too; it may add to
 // them. With no handler stored the path is not found, as an unknown path
-// of the API is. Otherwise it needs the page cookie, at hostname.PageHost,
-// or a paired device's cookie at a page host: without, 401, the same for
-// every path. Only GET and HEAD read; any other method is a write, which
-// needs the page's own origin, its own token in X-Nearhost-CSRF and a
-// JSON body, or gets 403. An OPTIONS is a write too, but a preflight
-// carries no credentials, so it gets the 401 first; either way the answer
-// has no CORS headers. GET /api/v1/session is answered here, not by the
+// of the API is. Otherwise it needs a credential (see apiCredential): a
+// paired device's bearer token or cookie at a page host, or the page
+// cookie at hostname.PageHost. Without, 401, the same for every path. Only
+// GET and HEAD read; any other method is a write, which needs a JSON body
+// and, for a cookie, the page's own origin and its own token in
+// X-Nearhost-CSRF, or gets 403. A bearer token needs neither: no browser
+// sends one on its own, so a page on another site cannot make a write
+// carry it. An OPTIONS is a write too, but a preflight carries no
+// credentials, so it gets the 401 first; either way the answer has no CORS
+// headers. GET /api/v1/session is answered here, not by the
 // handler (see serveSession). The
 // body is capped at apiBodyBytes; a handler that reads past the cap gets
 // an *http.MaxBytesError.
@@ -116,20 +120,22 @@ func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
 		report.WriteProblemStatus(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path), http.StatusNotFound, nil)
 		return
 	}
-	if !h.pageAuthorized(r) {
+	cred, ok := h.apiCredential(r)
+	if !ok {
 		report.WriteProblemStatus(w, apiSignInMessage(), http.StatusUnauthorized, nil)
 		return
 	}
-	if !h.limitAPI(w, r) {
+	if !h.limitAPI(w, r, cred) {
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && (!sameOrigin(r) || !h.apiTokenMatches(r) || !isJSON(r)) {
+	writeOK := isJSON(r) && (cred.Bearer || (sameOrigin(r) && apiTokenMatches(r, cred)))
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !writeOK {
 		report.WriteProblemStatus(w, report.Errorf(report.ProxyAPIWriteRefused, "The change was refused").
 			Because("A change through Nearhost's API must come from Nearhost's page itself, with its token, as JSON."), http.StatusForbidden, nil)
 		return
 	}
 	if r.URL.EscapedPath() == apiSessionPath {
-		h.serveSession(w, r)
+		h.serveSession(w, r, cred)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, apiBodyBytes)
@@ -138,6 +144,49 @@ func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
 	stop := h.watchCredential(r, cancel)
 	defer stop()
 	a.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// apiCred is the credential a request to the API passed the gate with.
+type apiCred struct {
+	// Device is the paired device the request is from, when HasDevice.
+	Device devices.Device
+	// HasDevice reports whether the request is from a paired device,
+	// by its bearer token or its cookie; otherwise it has the page cookie.
+	HasDevice bool
+	// Bearer reports whether the device sent its token in Authorization.
+	Bearer bool
+}
+
+// bearerPrefix starts the one Authorization the API takes.
+const bearerPrefix = "Bearer "
+
+// apiCredential returns r's credential for the API, and false when it has
+// none. A request with an Authorization header is judged by it alone, so a
+// bad token is refused even beside a good cookie: it must be one header,
+// "Bearer " and a paired device's token with nothing around it, at a page
+// host (see atPairingHost), as the device cookie must. Without one, the
+// device cookie counts (see pairedDevice), or else the page cookie (see
+// hasPageCookie); a device wins if r has both.
+func (h *Home) apiCredential(r *http.Request) (apiCred, bool) {
+	if auth, ok := r.Header["Authorization"]; ok {
+		if len(auth) != 1 || !strings.HasPrefix(auth[0], bearerPrefix) {
+			return apiCred{}, false
+		}
+		token := strings.TrimPrefix(auth[0], bearerPrefix)
+		d := currentDevices()
+		if token == "" || strings.TrimSpace(token) != token || d == nil || !h.atPairingHost(r) {
+			return apiCred{}, false
+		}
+		dev, ok := d.Device(token)
+		if !ok {
+			return apiCred{}, false
+		}
+		return apiCred{Device: dev, HasDevice: true, Bearer: true}, true
+	}
+	if dev, ok := h.pairedDevice(r); ok {
+		return apiCred{Device: dev, HasDevice: true}, true
+	}
+	return apiCred{}, hasPageCookie(r)
 }
 
 // watchCredential checks r's credential every apiRecheck while r runs and
@@ -159,7 +208,7 @@ func (h *Home) watchCredential(r *http.Request, cancel context.CancelFunc) (stop
 			case <-quit:
 				return
 			case <-t.C:
-				if !h.pageAuthorized(r) {
+				if _, ok := h.apiCredential(r); !ok {
 					cancel()
 					return
 				}
@@ -195,21 +244,21 @@ type Session struct {
 }
 
 // serveSession answers GET and HEAD with the Session of r, which has
-// passed the gate; any other method is a 405 naming those two.
-func (h *Home) serveSession(w http.ResponseWriter, r *http.Request) {
+// passed the gate with cred; any other method is a 405 naming those two.
+func (h *Home) serveSession(w http.ResponseWriter, r *http.Request, cred apiCred) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		report.WriteProblemStatus(w, report.Errorf(report.ProxyMethodNotAllowed, "%s does not take %s; it takes GET, HEAD", apiSessionPath, r.Method), http.StatusMethodNotAllowed, nil)
 		return
 	}
-	token, err := h.apiToken(r)
+	token, err := apiToken(cred)
 	if err != nil {
 		report.WriteProblemStatus(w, report.Errorf(report.Unexpected, "The session could not be read: %v", err), http.StatusInternalServerError, nil)
 		return
 	}
 	s := Session{CSRF: token, Networked: h.NetworkHost != "", Machine: h.Machine, OpensLinks: !h.KeepsLinks}
-	if dev, ok := h.pairedDevice(r); ok {
-		s.Device = dev.Name
+	if cred.HasDevice {
+		s.Device = cred.Device.Name
 	}
 	body, err := json.Marshal(s)
 	if err != nil {
@@ -227,16 +276,16 @@ func (h *Home) serveSession(w http.ResponseWriter, r *http.Request) {
 // so no subject can run into it.
 const apiTokenLabel = "nearhost api token\x00"
 
-// apiToken returns the token a write to the API by r must carry:
+// apiToken returns the token a write to the API with cred must carry:
 // hex(HMAC-SHA256(page secret, "nearhost api token\x00" + subject)), where
-// the subject is "device:" and the ID of the paired device whose cookie r
-// carries, or "page" for the page cookie. A device wins if r has both. Each
-// device has its own token, and pairing it again, which gives it a new ID,
-// changes it. r must have passed the gate.
-func (h *Home) apiToken(r *http.Request) (string, error) {
+// the subject is "device:" and the paired device's ID, or "page" for the
+// page cookie. Each device has its own token, and pairing it again, which
+// gives it a new ID, changes it. A bearer write needs none, but its
+// session still names its device's.
+func apiToken(cred apiCred) (string, error) {
 	subject := "page"
-	if dev, ok := h.pairedDevice(r); ok {
-		subject = "device:" + dev.ID
+	if cred.HasDevice {
+		subject = "device:" + cred.Device.ID
 	}
 	secret, err := pageSecret()
 	if err != nil {
@@ -247,14 +296,15 @@ func (h *Home) apiToken(r *http.Request) (string, error) {
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
-// apiTokenMatches reports whether r carries its own API token (see
-// apiToken), once, in X-Nearhost-CSRF, compared in constant time.
-func (h *Home) apiTokenMatches(r *http.Request) bool {
+// apiTokenMatches reports whether r carries the API token of its
+// credential cred (see apiToken), once, in X-Nearhost-CSRF, compared in
+// constant time.
+func apiTokenMatches(r *http.Request, cred apiCred) bool {
 	got := r.Header.Values(apiTokenHeader)
 	if len(got) != 1 {
 		return false
 	}
-	want, err := h.apiToken(r)
+	want, err := apiToken(cred)
 	if err != nil {
 		return false
 	}

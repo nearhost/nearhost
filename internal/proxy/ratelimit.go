@@ -135,14 +135,15 @@ func retryAfter(wait time.Duration) string {
 	return strconv.Itoa(int(math.Ceil(wait.Seconds())))
 }
 
-// limitAPI counts r, which has passed the gate, against its device's
-// limits. Over one it answers 429 setup.rate-limited with Retry-After and
-// returns false. The key is the paired device's ID, or one key for the
-// page cookie. An event stream is one request, counted once at connect.
-func (h *Home) limitAPI(w http.ResponseWriter, r *http.Request) bool {
+// limitAPI counts r, which has passed the gate with cred, against its
+// device's limits. Over one it answers 429 setup.rate-limited with
+// Retry-After and returns false. The key is the paired device's ID,
+// whether it sent its bearer token or its cookie, or one key for the page
+// cookie. An event stream is one request, counted once at connect.
+func (h *Home) limitAPI(w http.ResponseWriter, r *http.Request, cred apiCred) bool {
 	key := "page"
-	if dev, ok := h.pairedDevice(r); ok {
-		key = "device:" + dev.ID
+	if cred.HasDevice {
+		key = "device:" + cred.Device.ID
 	}
 	wait := apiLimiter.allow(key, limitsFor(r.URL.Path))
 	if wait == 0 {

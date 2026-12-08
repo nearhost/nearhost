@@ -726,3 +726,175 @@ func TestSessionSaysWhetherTheCoreOpensLinks(t *testing.T) {
 		})
 	}
 }
+
+// withBearer adds token to r as a bearer credential, as the Herdr panel
+// sends it.
+func withBearer(r *http.Request, token string) *http.Request {
+	r.Header.Set("Authorization", "Bearer "+token)
+	return r
+}
+
+// bearerWrite is a POST at the network host from the device whose bearer
+// token is token, with a JSON body and nothing else: no Origin, no CSRF.
+func bearerWrite(token string) *http.Request {
+	r := withBearer(netRequest("POST", "/api/v1/projects/app/stop", strings.NewReader("{}")), token)
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+func TestAPIAcceptsABearerDevice(t *testing.T) {
+	freshSecret(t)
+	setFakeDevices(t)
+	fake := setFakeAPI(t)
+	w := serveNet(t, netHome(), withBearer(netRequest("GET", "/api/v1/state", nil), "good-token"))
+	if w.Code != 200 || w.Body.String() != `"api"` {
+		t.Fatalf("GET with a bearer token: status %d, body %q", w.Code, w.Body.String())
+	}
+	if got := fake.called(); len(got) != 1 || got[0] != "GET /api/v1/state" {
+		t.Errorf("API calls %v", got)
+	}
+}
+
+// A request with Authorization is judged by it alone: a bad bearer token
+// is refused even beside a good cookie, a device's or the page's.
+func TestAPIRefusesABadBearerEvenWithACookie(t *testing.T) {
+	secret := freshSecret(t)
+	setFakeDevices(t)
+	fake := setFakeAPI(t)
+	r := withBearer(withDevice(netRequest("GET", "/api/v1/state", nil), "good-token"), "nope")
+	wantProblem(t, "bad bearer, good device cookie", serveNet(t, netHome(), r), http.StatusUnauthorized, "proxy.api-sign-in")
+	r = withBearer(withCookie("/api/v1/state", secret), "nope")
+	wantProblem(t, "bad bearer, good page cookie", serveHomeRequest(t, r), http.StatusUnauthorized, "proxy.api-sign-in")
+	w := bearerWrite("nope")
+	withDevice(w, "good-token")
+	w.Header.Set("Origin", "https://"+netPageHost+":7443")
+	w.Header.Set("X-Nearhost-CSRF", derivedAPIToken(t, "device:dev1"))
+	wantProblem(t, "bad bearer write, good device cookie", serveNet(t, netHome(), w), http.StatusUnauthorized, "proxy.api-sign-in")
+	if calls := fake.called(); len(calls) != 0 {
+		t.Errorf("the API was called: %v", calls)
+	}
+}
+
+func TestAPIRefusesAMalformedAuthorization(t *testing.T) {
+	freshSecret(t)
+	setFakeDevices(t)
+	fake := setFakeAPI(t)
+	for name, change := range map[string]func(r *http.Request){
+		"Basic":          func(r *http.Request) { r.Header.Set("Authorization", "Basic x") },
+		"Bearer alone":   func(r *http.Request) { r.Header.Set("Authorization", "Bearer") },
+		"Bearer, blank":  func(r *http.Request) { r.Header.Set("Authorization", "Bearer  ") },
+		"empty":          func(r *http.Request) { r.Header.Set("Authorization", "") },
+		"no space":       func(r *http.Request) { r.Header.Set("Authorization", "Bearergood-token") },
+		"two spaces":     func(r *http.Request) { r.Header.Set("Authorization", "Bearer  good-token") },
+		"trailing space": func(r *http.Request) { r.Header.Set("Authorization", "Bearer good-token ") },
+		"two headers": func(r *http.Request) {
+			r.Header.Set("Authorization", "Bearer good-token")
+			r.Header.Add("Authorization", "Bearer good-token")
+		},
+	} {
+		r := withDevice(netRequest("GET", "/api/v1/state", nil), "good-token")
+		change(r)
+		wantProblem(t, name, serveNet(t, netHome(), r), http.StatusUnauthorized, "proxy.api-sign-in")
+	}
+	if calls := fake.called(); len(calls) != 0 {
+		t.Errorf("the API was called: %v", calls)
+	}
+}
+
+// Like the device cookie, a bearer token counts at the page hosts alone:
+// never at a site's host, nor at nearhost.localhost from off this machine.
+func TestAPIBearerCountsAtPageHostsOnly(t *testing.T) {
+	freshSecret(t)
+	setFakeDevices(t)
+	fake := setFakeAPI(t)
+	site := withBearer(netRequest("GET", "/api/v1/state", nil), "good-token")
+	site.Host = "shop.lab.example.dev:7443"
+	if w := serveNet(t, netHome(), site); w.Code == 200 {
+		t.Errorf("at a site host: status 200, body %s", w.Body.String())
+	}
+	lan := withBearer(lanAtPageHost("GET", "/api/v1/state"), "good-token")
+	wantProblem(t, "nearhost.localhost from 100.79.1.1", serveNet(t, netHome(), lan), http.StatusUnauthorized, "proxy.api-sign-in")
+	if calls := fake.called(); len(calls) != 0 {
+		t.Errorf("the API was called: %v", calls)
+	}
+}
+
+func TestAPIBearerWritesNeedJSONOnly(t *testing.T) {
+	freshSecret(t)
+	setFakeDevices(t)
+	fake := setFakeAPI(t)
+	if w := serveNet(t, netHome(), bearerWrite("good-token")); w.Code != 200 {
+		t.Fatalf("bearer write with JSON: status %d, body %s", w.Code, w.Body.String())
+	}
+	for name, change := range map[string]func(r *http.Request){
+		"no Content-Type": func(r *http.Request) { r.Header.Del("Content-Type") },
+		"text/plain":      func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") },
+		"form":            func(r *http.Request) { r.Header.Set("Content-Type", "application/x-www-form-urlencoded") },
+	} {
+		r := bearerWrite("good-token")
+		change(r)
+		wantProblem(t, name, serveNet(t, netHome(), r), http.StatusForbidden, "proxy.api-write-refused")
+	}
+	if calls := fake.called(); len(calls) != 1 {
+		t.Errorf("API calls %v, want 1", calls)
+	}
+}
+
+// Bearer changes nothing for cookies: a device cookie's write still needs
+// its CSRF token.
+func TestAPICookieWritesStillNeedOriginAndToken(t *testing.T) {
+	freshSecret(t)
+	setFakeDevices(t)
+	fake := setFakeAPI(t)
+	r := deviceWrite("good-token", derivedAPIToken(t, "device:dev1"))
+	r.Header.Del("X-Nearhost-CSRF")
+	wantProblem(t, "no CSRF", serveNet(t, netHome(), r), http.StatusForbidden, "proxy.api-write-refused")
+	r = deviceWrite("good-token", derivedAPIToken(t, "device:dev1"))
+	r.Header.Del("Origin")
+	wantProblem(t, "no Origin", serveNet(t, netHome(), r), http.StatusForbidden, "proxy.api-write-refused")
+	if calls := fake.called(); len(calls) != 0 {
+		t.Errorf("the API was called: %v", calls)
+	}
+}
+
+func TestAPIBearerStreamEndsWhenItsDeviceIsRevoked(t *testing.T) {
+	freshSecret(t)
+	devs := setFakeDevices(t)
+	s, done := openStream(t, netHome(), withBearer(netRequest("GET", "/api/v1/events", nil), "good-token"))
+	select {
+	case <-s.ended:
+		t.Fatal("the stream ended while the device was still paired")
+	case <-time.After(apiRecheck * 5):
+	}
+	devs.mu.Lock()
+	delete(devs.devices, "good-token")
+	devs.mu.Unlock()
+	wantEnds(t, s, done)
+}
+
+func TestSessionNamesABearerDevice(t *testing.T) {
+	freshSecret(t)
+	setFakeDevices(t)
+	setFakeAPI(t)
+	s := sessionOf(t, serveNet(t, netHome(), withBearer(netRequest("GET", "/api/v1/session", nil), "good-token")))
+	if s.Device != "iPad" || s.CSRF != derivedAPIToken(t, "device:dev1") {
+		t.Errorf("session %+v, want device iPad with dev1's token", s)
+	}
+}
+
+// A device's bearer and cookie requests share its one budget.
+func TestAPIRateLimitsABearerDeviceAsItsDevice(t *testing.T) {
+	rateEnv(t)
+	for i := 1; i <= 15; i++ {
+		if w := hit(t, "good-token", "/api/v1/setup/key"); w.Code != 200 {
+			t.Fatalf("cookie request %d: status %d", i, w.Code)
+		}
+		w := serveNet(t, netHome(), withBearer(netRequest("GET", "/api/v1/setup/key", nil), "good-token"))
+		if w.Code != 200 {
+			t.Fatalf("bearer request %d: status %d", i, w.Code)
+		}
+	}
+	w := serveNet(t, netHome(), withBearer(netRequest("GET", "/api/v1/setup/key", nil), "good-token"))
+	wantProblem(t, "31st, by bearer", w, http.StatusTooManyRequests, "setup.rate-limited")
+	wantProblem(t, "31st, by cookie", hit(t, "good-token", "/api/v1/setup/key"), http.StatusTooManyRequests, "setup.rate-limited")
+}
