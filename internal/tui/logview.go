@@ -67,6 +67,7 @@ type logView struct {
 	heights   map[int]int          // the lines of each wrapping entry, by seq, at heightsAt
 	heightsAt int                  // the width the entries in heights were measured at
 	rows      []int                // the lines of each shown entry in the frame being drawn
+	top       int                  // the screen row of the first line in view in the frame being drawn
 }
 
 // logCache is what the full-screen log derives from the entries of its row:
@@ -307,6 +308,56 @@ func (m *Model) logWheel(mouse tea.Mouse) {
 	}
 }
 
+// logEntryAt is the seq of the entry drawn on screen row y of the
+// full-screen log, from the screen row of its first line in view, the
+// lines of each entry and the first line in view as logScreen recorded them
+// for the frame on screen: log text carries no tags, so this is how a click
+// finds its entry. The log keeps only its newest entries, so one dropped or
+// added since the frame the user saw can move what is on a row; the click
+// goes to the entry on that row now, as a click on any row does.
+func (m *Model) logEntryAt(y int) (seq int, ok bool) {
+	v := m.logView
+	if v == nil || m.small() || y < v.top || y >= v.top+v.vp.Height() {
+		return 0, false
+	}
+	shown := m.shown()
+	line, start := v.yoff+y-v.top, 0
+	for i, n := range v.rows {
+		if i >= len(shown) {
+			break
+		}
+		if line < start+n {
+			return shown[i].seq, true
+		}
+		start += n
+	}
+	return 0, false
+}
+
+// clickLogEntry selects the entry seq, as moving to it with the arrow keys
+// does. The second click of a double-click on a request opens it, as enter
+// does, but never closes it: a double-click only opens. On a request
+// already open, as in the lines it opened, and on any other entry, a
+// double-click copies the word there as it would on other text. It reports
+// whether it opened the request.
+func (m *Model) clickLogEntry(seq int, double bool) bool {
+	v := m.logView
+	shown := m.shown()
+	for i, e := range shown {
+		if e.seq != seq {
+			continue
+		}
+		again := i == v.at(shown)
+		v.moveTo(shown, i)
+		if double && again && e.req != nil && v.open != seq {
+			v.open = seq
+			return true
+		}
+		return false
+	}
+	return false
+}
+
 // logScreen draws the full-screen log.
 func (m *Model) logScreen() string {
 	v := m.logView
@@ -392,6 +443,7 @@ func (m *Model) logScreen() string {
 	body := strings.Split(v.vp.View(), "\n")
 	bar := scrollbar(v.yoff, total, height)
 	out := []string{m.bar(m.logCrumbs(), m.logState()), rule(m.width), m.bar(m.logTabs(), m.logCount(len(shown))), strings.Repeat(" ", m.width)}
+	v.top = len(out)
 	for i := 0; i < height; i++ {
 		l := ""
 		if i < len(body) {
@@ -402,12 +454,12 @@ func (m *Model) logScreen() string {
 	switch {
 	case v.confirm != 0:
 		out = append(out, m.bar(styleAmber.Render(m.confirmText()),
-			styleBeacon.Render("y")+" "+styleDim.Render("send · any other key keeps it")))
+			styleBeacon.Render(tagKey("y", "y"))+" "+styleDim.Render(tagKey("y", "send")+" · any other key keeps it")))
 	case v.said != "":
 		out = append(out, m.bar(v.said, ""))
 	case newer > 0:
 		out = append(out, m.bar(styleAmber.Render(fmt.Sprintf("▼ %d new lines below", newer)),
-			styleBeacon.Render("G")+" "+styleDim.Render("jump to the end and follow")))
+			styleBeacon.Render(tagKey("G", "G"))+" "+styleDim.Render(tagKey("G", "jump to the end and follow"))))
 	}
 	out = append(out, rule(m.width))
 	if m.showHelp {
@@ -639,18 +691,23 @@ func (m *Model) requestLines(e logEntry, width int) []string {
 	if route := m.routeOf(e.source); route != "" {
 		lines = append(lines, bar+label("route")+route)
 	}
-	keys := styleBeacon.Render("c") + styleDim.Render(" copy as curl · ")
+	// The keys are controls: a click on one presses it.
+	hint := func(key, label string) string {
+		return styleBeacon.Render(tagKey(key, key)) + styleDim.Render(" "+tagKey(key, label))
+	}
+	sep := styleDim.Render(" · ")
+	keys := hint("c", "copy as curl") + sep
 	if kept && proxy.CanReplay(ex) == nil {
-		keys += styleBeacon.Render("r") + styleDim.Render(" replay · ")
+		keys += hint("r", "replay") + sep
 	}
 	if secrets {
-		verb := " reveal · "
+		verb := "reveal"
 		if m.logView.reveal {
-			verb = " hide · "
+			verb = "hide"
 		}
-		keys += styleBeacon.Render("v") + styleDim.Render(verb)
+		keys += hint("v", verb) + sep
 	}
-	lines = append(lines, bar+keys+styleBeacon.Render("enter")+styleDim.Render(" collapse"))
+	lines = append(lines, bar+keys+hint("enter", "collapse"))
 	for i, l := range lines {
 		lines[i] = fit(l, width)
 	}
