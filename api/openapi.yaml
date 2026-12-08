@@ -1154,7 +1154,16 @@ paths:
       operationId: pair
       tags: [network]
       summary: Give a new pairing code.
-      description: Answers 409 with the code `network.off` when the core does not serve to the network.
+      description: |
+        Answers 409 with the code `network.off` when the core does not serve to the network.
+
+        This is the control socket's route. The network host answers `POST /api/v1/pair`
+        itself, with no credential: the app sends a `PairRequest` as JSON (the code this
+        route gave, and a name) and gets a `PairResult` whose `token` it sends as
+        `Authorization: Bearer` from then on. A wrong, used or expired code answers 400
+        with `pair.code-invalid`; too many tries answer 429 with `pair.too-many-tries`.
+        A path holds one operation per method, so that route has no operation of its own
+        here.
       responses:
         "201":
           description: The pairing code.
@@ -2313,6 +2322,25 @@ components:
         networked: {type: boolean}
         machine: {type: string, description: "This machine's name; empty when unknown."}
         opensLinks: {type: boolean, description: "Whether the core opens what agents show in a browser on its own machine. False on a networked core unless `network.open_locally` is set: the app shows those things instead."}
+
+    PairRequest:
+      description: The code and the name an app pairs with.
+      type: object
+      additionalProperties: false
+      required: [code, name]
+      properties:
+        code: {type: string, description: "The pairing code the core showed."}
+        name: {type: string, description: "What the device is called. Control characters are dropped and it is cut to 64 characters; empty becomes `device`."}
+
+    PairResult:
+      description: The token of a newly paired device.
+      type: object
+      additionalProperties: false
+      required: [token, device, machine]
+      properties:
+        token: {type: string, description: "The device's token, sent as `Authorization: Bearer`."}
+        device: {type: string, description: "The name the device was paired under."}
+        machine: {type: string, description: "This machine's name; empty when unknown."}
 
     # ------------------------------------------------------------ requests
     ChangeRequest:

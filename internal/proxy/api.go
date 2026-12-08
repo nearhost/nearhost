@@ -92,7 +92,9 @@ func apiSignInMessage() *report.Message {
 // them. With no handler stored the path is not found, as an unknown path
 // of the API is. Otherwise it needs a credential (see apiCredential): a
 // paired device's bearer token or cookie at a page host, or the page
-// cookie at hostname.PageHost. Without, 401, the same for every path. Only
+// cookie at hostname.PageHost. Without, 401, the same for every path, except
+// POST /api/v1/pair at the network host, which pairs an app and is
+// answered before the credential is looked for (see serveAPIPair). Only
 // GET and HEAD read; any other method is a write, which needs a JSON body
 // and, for a cookie, the page's own origin and its own token in
 // X-Nearhost-CSRF, or gets 403. A bearer token needs neither: no browser
@@ -118,6 +120,10 @@ func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
 	a := currentAPI()
 	if a == nil {
 		report.WriteProblemStatus(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path), http.StatusNotFound, nil)
+		return
+	}
+	if r.URL.EscapedPath() == apiPairPath && h.atNetworkHost(r) && currentDevices() != nil {
+		h.serveAPIPair(w, r)
 		return
 	}
 	cred, ok := h.apiCredential(r)

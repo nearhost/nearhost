@@ -1004,6 +1004,14 @@ export interface paths {
         /**
          * Give a new pairing code.
          * @description Answers 409 with the code `network.off` when the core does not serve to the network.
+         *
+         *     This is the control socket's route. The network host answers `POST /api/v1/pair`
+         *     itself, with no credential: the app sends a `PairRequest` as JSON (the code this
+         *     route gave, and a name) and gets a `PairResult` whose `token` it sends as
+         *     `Authorization: Bearer` from then on. A wrong, used or expired code answers 400
+         *     with `pair.code-invalid`; too many tries answer 429 with `pair.too-many-tries`.
+         *     A path holds one operation per method, so that route has no operation of its own
+         *     here.
          */
         post: operations["pair"];
         delete?: never;
@@ -1674,6 +1682,22 @@ export interface components {
             machine: string;
             /** @description Whether the core opens what agents show in a browser on its own machine. False on a networked core unless `network.open_locally` is set: the app shows those things instead. */
             opensLinks: boolean;
+        };
+        /** @description The code and the name an app pairs with. */
+        PairRequest: {
+            /** @description The pairing code the core showed. */
+            code: string;
+            /** @description What the device is called. Control characters are dropped and it is cut to 64 characters; empty becomes `device`. */
+            name: string;
+        };
+        /** @description The token of a newly paired device. */
+        PairResult: {
+            /** @description The device's token, sent as `Authorization: Bearer`. */
+            token: string;
+            /** @description The name the device was paired under. */
+            device: string;
+            /** @description This machine's name; empty when unknown. */
+            machine: string;
         };
         /** @description The change to accept or decline. The Go handler decodes an unnamed struct. */
         ChangeRequest: {
