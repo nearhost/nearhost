@@ -252,6 +252,9 @@ func TestConcurrentUse(t *testing.T) {
 				return
 			}
 			d, _ := s.Device(tok)
+			if _, err := s.AddToken(d.ID); err != nil {
+				t.Error(err)
+			}
 			s.CheckSite(s.SiteCookie(d.ID, "a.x"), "a.x")
 			s.Allow("a")
 			s.List()
