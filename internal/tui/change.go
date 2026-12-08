@@ -16,6 +16,7 @@ import (
 // approval, laid out as confirmForm is: y approves it, n declines it, and esc
 // leaves it waiting.
 type changeForm struct {
+	noClicks
 	b      Backend
 	w      *worker
 	name   string

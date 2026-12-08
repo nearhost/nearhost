@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -295,8 +296,59 @@ func (f *serverForm) back() tea.Cmd {
 	return nil
 }
 
+// The tags of the add-server form: its two fields, and the rows of the
+// host list, whose ids are their indexes among the shown hosts.
+const (
+	serverList = "server"
+	hostField  = "host"
+	nameField  = "name"
+	hostsList  = "hosts"
+)
+
+// click does what a click in the form does. On the host step a click on a
+// host selects it, as the arrow keys would, and a double-click picks it, as
+// enter would; a click in the host field puts the cursor there. On the name
+// step a click in the name field puts the cursor there, and one in the host
+// field goes back to the host step with the cursor there. The check step
+// takes no clicks: its fields are not drawn as controls.
+func (f *serverForm) click(a action, double bool) tea.Cmd {
+	switch {
+	case f.step == serverStepHost && a.kind == actItem && a.list == hostsList:
+		i, err := strconv.Atoi(a.id)
+		if err != nil || i < 0 || i >= len(f.shown()) {
+			return nil
+		}
+		f.pick = i
+		f.scroll()
+		if double {
+			return f.key(keyPress("enter"))
+		}
+	case a.kind == actField && a.list == serverList && a.id == hostField:
+		if f.step == serverStepName {
+			f.back()
+		}
+		if f.step == serverStepHost {
+			f.host.clickAt(a.at)
+		}
+	case a.kind == actField && a.list == serverList && a.id == nameField:
+		if f.step == serverStepName {
+			f.name.clickAt(a.at)
+		}
+	}
+	return nil
+}
+
+// fieldView draws the field id, with the focus when focused. It is a
+// control on the host and name steps, and plain text on the check step.
+func (f *serverForm) fieldView(t *textField, id string, focused bool) string {
+	if f.step == serverStepCheck {
+		return t.view(focused)
+	}
+	return t.viewTagged(focused, serverList, id)
+}
+
 func (f *serverForm) lines(width int) []string {
-	lines := field("host", f.host.view(f.step == serverStepHost), width)
+	lines := field("host", f.fieldView(&f.host, hostField, f.step == serverStepHost), width)
 	if f.step == serverStepHost {
 		shown := f.shown()
 		rows := f.rows()
@@ -316,7 +368,7 @@ func (f *serverForm) lines(width int) []string {
 			if i == f.pick {
 				mark = styleBeacon.Render("▸ ")
 			}
-			lines = append(lines, pad+mark+clean(shown[i]))
+			lines = append(lines, tagItem(hostsList, strconv.Itoa(i), pad+mark+clean(shown[i])))
 		}
 		if long {
 			note := ""
@@ -326,7 +378,7 @@ func (f *serverForm) lines(width int) []string {
 			lines = append(lines, pad+"  "+styleDim.Render(note))
 		}
 	} else {
-		lines = append(lines, field("name", f.name.view(f.step == serverStepName), width)...)
+		lines = append(lines, field("name", f.fieldView(&f.name, nameField, f.step == serverStepName), width)...)
 	}
 	if f.step == serverStepCheck {
 		lines = append(lines, "")

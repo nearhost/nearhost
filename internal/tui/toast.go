@@ -117,15 +117,36 @@ func (m *Model) toastRoom() int {
 // withToast draws the toast over content, at the right, just above the
 // footer's rule, and clear of the sidebar.
 func (m *Model) withToast(content string) string {
-	if m.toast.text == "" || m.small() {
+	box, x, y, ok := m.toastBox()
+	if !ok {
 		return content
+	}
+	return lipgloss.NewCompositor(
+		lipgloss.NewLayer(content),
+		lipgloss.NewLayer(box).X(x).Y(y).Z(1),
+	).Render()
+}
+
+// onToast reports whether p is on the toast shown, if any. A click or the
+// wheel there does nothing: what the toast covers is not seen, so it is not
+// clicked.
+func (m *Model) onToast(p point) bool {
+	box, x, y, ok := m.toastBox()
+	return ok && p.x >= x && p.x < x+lipgloss.Width(box) && p.y >= y && p.y < y+lipgloss.Height(box)
+}
+
+// toastBox is the toast drawn, and the cell of its top left corner on the
+// screen; ok is false when no toast shows.
+func (m *Model) toastBox() (box string, x, y int, ok bool) {
+	if m.toast.text == "" || m.small() {
+		return "", 0, 0, false
 	}
 	dot := styleBeacon.Render("●")
 	if m.toast.problem {
 		dot = styleAmber.Render("●")
 	}
 	text := ansi.Truncate(clean(m.toast.text), m.toastRoom(), "…")
-	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colourBoxEdge).Padding(0, 1).
+	box = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colourBoxEdge).Padding(0, 1).
 		Render(dot + " " + styleText.Render(text))
 	w, h := lipgloss.Width(box), lipgloss.Height(box)
 	footer := m.footerHeight()
@@ -135,9 +156,5 @@ func (m *Model) withToast(content string) string {
 	case m.helpHidesBody():
 		footer = 0 // the help runs from the header to the bottom; the toast sits over its foot
 	}
-	x, y := m.width-w-2, max(m.height-footer-1-h, bodyTop)
-	return lipgloss.NewCompositor(
-		lipgloss.NewLayer(content),
-		lipgloss.NewLayer(box).X(x).Y(y).Z(1),
-	).Render()
+	return box, m.width - w - 2, max(m.height-footer-1-h, bodyTop), true
 }

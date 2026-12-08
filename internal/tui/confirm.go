@@ -13,6 +13,7 @@ import (
 // confirmForm asks before a change to the config file, such as removing a
 // project, and makes it on yes.
 type confirmForm struct {
+	noClicks
 	b     Backend
 	w     *worker
 	ask   []string                       // the question, a line each

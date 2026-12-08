@@ -48,6 +48,7 @@ func (r PassRequest) who() string { return RequesterName(r.Requester) + " " + r.
 // close it, and decline the request on the worker when it may still be
 // waiting.
 type passForm struct {
+	noClicks
 	b    Backend
 	w    *worker
 	r    PassRequest
