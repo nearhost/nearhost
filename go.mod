@@ -22,7 +22,7 @@ require (
 	github.com/joho/godotenv v1.5.1
 	github.com/kevinburke/ssh_config v1.6.0
 	github.com/klauspost/compress v1.20.5
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	github.com/nearhost/herdr v0.1.0
 	github.com/nearhost/pwa v0.1.0
 	github.com/pkg/sftp v1.13.13
