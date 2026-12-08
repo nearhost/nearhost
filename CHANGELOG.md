@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.18.0](https://github.com/nearhost/nearhost/compare/v0.17.0...v0.18.0) (2026-12-08)
+
+
+### Features
+
+* bring an installed Herdr panel up to date when Nearhost starts ([#768](https://github.com/nearhost/nearhost/issues/768)) ([a59c72d](https://github.com/nearhost/nearhost/commit/a59c72d62f0ce8e9e8856b9e7289f8d7fa1d5901))
+* install Nearhost's Herdr panel into Herdr's mods folder ([#766](https://github.com/nearhost/nearhost/issues/766)) ([58e887c](https://github.com/nearhost/nearhost/commit/58e887c524dc86635ee861b00f5b3a18c29d731b))
+* nearhost herdr install, uninstall and status ([#767](https://github.com/nearhost/nearhost/issues/767)) ([e6dea51](https://github.com/nearhost/nearhost/commit/e6dea51904a44fb1ceac252f27081cf260f8abce))
+* **tui:** click every key in footers, boxes and help ([#771](https://github.com/nearhost/nearhost/issues/771)) ([31e00f8](https://github.com/nearhost/nearhost/commit/31e00f8ccfa2fc09062bf2d5e0e199ac3bb4fa48))
+* **tui:** click log view entries ([#778](https://github.com/nearhost/nearhost/issues/778)) ([9b3a799](https://github.com/nearhost/nearhost/commit/9b3a799ab263120b38592d073453bc5f068f8bc5))
+* **tui:** click routes, passthroughs and documents in the main panel ([#777](https://github.com/nearhost/nearhost/issues/777)) ([15183d6](https://github.com/nearhost/nearhost/commit/15183d6d5afb3b67dc07b1041cc25a3d15cce58d))
+* **tui:** click sidebar rows and scroll it with the wheel ([#773](https://github.com/nearhost/nearhost/issues/773)) ([962dab3](https://github.com/nearhost/nearhost/commit/962dab3809115e38b0d1ad758fa6d867367087a4))
+* **tui:** click the project form's lists, routes and roles ([#776](https://github.com/nearhost/nearhost/issues/776)) ([d8296e0](https://github.com/nearhost/nearhost/commit/d8296e0aca9dbb195ef6cbbcbc0da54a669955ee))
+* **tui:** click the quit box and text fields ([#774](https://github.com/nearhost/nearhost/issues/774)) ([68ea0c6](https://github.com/nearhost/nearhost/commit/68ea0c6f144d55eec5b1f1d5fc7c69b629e26dbc))
+* **tui:** clicks in forms, starting with the server form ([#775](https://github.com/nearhost/nearhost/issues/775)) ([fd978fb](https://github.com/nearhost/nearhost/commit/fd978fb3669f6d0db251d4ec2d2dbf37b084a8c3))
+* **tui:** tag clickable cells and strip the tags from the screen ([#770](https://github.com/nearhost/nearhost/issues/770)) ([4dc9645](https://github.com/nearhost/nearhost/commit/4dc96455e670cad2d279751b11a450a38854885e))
+
+
+### Bug Fixes
+
+* **cli:** keep a later hosts warning, and log a running warning as a block ([#764](https://github.com/nearhost/nearhost/issues/764)) ([75d4c5f](https://github.com/nearhost/nearhost/commit/75d4c5ffd83936e6795bb7f2d1e43a7d2f995189))
+* **cli:** print the hosts warning once when up starts a networked project ([#758](https://github.com/nearhost/nearhost/issues/758)) ([0067787](https://github.com/nearhost/nearhost/commit/006778790da3f31c71a2f21d807778a99b4c87c3))
+* **pair:** skip more virtual bridges in the profile addresses ([#759](https://github.com/nearhost/nearhost/issues/759)) ([1a8dd4d](https://github.com/nearhost/nearhost/commit/1a8dd4d85e5bf111fdb1e9a05df052460ccf1de7))
+* **skill:** say tablet for a paired device ([#760](https://github.com/nearhost/nearhost/issues/760)) ([9ee78a1](https://github.com/nearhost/nearhost/commit/9ee78a1e3c341cb5471a9a489884b43d35e50de7))
+* **skill:** tidy the core choice and close-all edge cases ([#761](https://github.com/nearhost/nearhost/issues/761)) ([74ff8b2](https://github.com/nearhost/nearhost/commit/74ff8b25d99018fb543b3da85e6320cbdfd84324))
+* **tui:** clicks on a toast, the filter field and repeated clicks on keys ([#780](https://github.com/nearhost/nearhost/issues/780)) ([e817dea](https://github.com/nearhost/nearhost/commit/e817dea168354e0d7f6614e507b83d21dac9e99a))
+* **tui:** show a running project's warning in the warning colour ([#757](https://github.com/nearhost/nearhost/issues/757)) ([53530dd](https://github.com/nearhost/nearhost/commit/53530dd4b8f016616440e7d91970513083f3c0e3))
+
 ## [0.17.0](https://github.com/nearhost/nearhost/compare/v0.16.0...v0.17.0) (2026-12-07)
 
 
