@@ -16,7 +16,7 @@ import (
 // with no credential.
 func apiPairRequest(code, name string) *http.Request {
 	body, _ := json.Marshal(map[string]string{"code": code, "name": name})
-	r := netRequest("POST", "/api/v1/pair", strings.NewReader(string(body)))
+	r := netRequest("POST", "/api/v1/devices/pair", strings.NewReader(string(body)))
 	r.Header.Set("Content-Type", "application/json")
 	return r
 }
@@ -71,7 +71,7 @@ func TestAPIPairNeedsJSON(t *testing.T) {
 	freshSecret(t)
 	fake := setFakeDevices(t)
 	setFakeAPI(t)
-	r := netRequest("POST", "/api/v1/pair", strings.NewReader(url.Values{"code": {"ABCD2345"}, "name": {"x"}}.Encode()))
+	r := netRequest("POST", "/api/v1/devices/pair", strings.NewReader(url.Values{"code": {"ABCD2345"}, "name": {"x"}}.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	wantProblem(t, "form body", serveNet(t, netHome(), r), http.StatusForbidden, "proxy.api-write-refused")
 	if len(fake.pairs) != 0 || !fake.codes["ABCD2345"] {
@@ -79,14 +79,30 @@ func TestAPIPairNeedsJSON(t *testing.T) {
 	}
 }
 
+// Only POST is the pairing route: another method at the path, such as
+// revoking a device named "pair", meets the gate as any request.
 func TestAPIPairIsPostOnly(t *testing.T) {
 	freshSecret(t)
 	setFakeDevices(t)
+	fake := setFakeAPI(t)
+	for _, m := range []string{"GET", "DELETE"} {
+		wantProblem(t, m+" without a credential", serveNet(t, netHome(), netRequest(m, "/api/v1/devices/pair", nil)), http.StatusUnauthorized, "proxy.api-sign-in")
+	}
+	w := serveNet(t, netHome(), withBearer(netRequest("GET", "/api/v1/devices/pair", nil), "good-token"))
+	if w.Code != 200 || len(fake.called()) != 1 {
+		t.Errorf("GET with a bearer: status %d, calls %v", w.Code, fake.called())
+	}
+}
+
+func TestAPIPairRefusesAMalformedBody(t *testing.T) {
+	freshSecret(t)
+	fake := setFakeDevices(t)
 	setFakeAPI(t)
-	w := serveNet(t, netHome(), netRequest("GET", "/api/v1/pair", nil))
-	wantProblem(t, "GET", w, http.StatusMethodNotAllowed, "proxy.method-not-allowed")
-	if a := w.Header().Get("Allow"); a != "POST" {
-		t.Errorf("Allow %q", a)
+	r := netRequest("POST", "/api/v1/devices/pair", strings.NewReader("{nope"))
+	r.Header.Set("Content-Type", "application/json")
+	wantProblem(t, "malformed", serveNet(t, netHome(), r), http.StatusBadRequest, "control.bad-request")
+	if !fake.codes["ABCD2345"] {
+		t.Error("a code was spent")
 	}
 }
 

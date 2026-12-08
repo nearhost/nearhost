@@ -1154,16 +1154,8 @@ paths:
       operationId: pair
       tags: [network]
       summary: Give a new pairing code.
-      description: |
-        Answers 409 with the code `network.off` when the core does not serve to the network.
+      description: Answers 409 with the code `network.off` when the core does not serve to the network.
 
-        This is the control socket's route. The network host answers `POST /api/v1/pair`
-        itself, with no credential: the app sends a `PairRequest` as JSON (the code this
-        route gave, and a name) and gets a `PairResult` whose `token` it sends as
-        `Authorization: Bearer` from then on. A wrong, used or expired code answers 400
-        with `pair.code-invalid`; too many tries answer 429 with `pair.too-many-tries`.
-        A path holds one operation per method, so that route has no operation of its own
-        here.
       responses:
         "201":
           description: The pairing code.
@@ -1218,6 +1210,45 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "501": {$ref: "#/components/responses/Unimplemented"}
         default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/devices/pair:
+    post:
+      operationId: pairApp
+      x-nearhost-page: true
+      x-nearhost-network: true
+      tags: [network]
+      summary: Pair an app and get its token.
+      description: |
+        Answered by the network host at `/api/v1/devices/pair`, not by the control
+        socket, and the one route there that needs no credential. The body is JSON:
+        the code `POST /v1/pair` gave, and a name. The app sends the returned `token`
+        as `Authorization: Bearer` on every later request. A wrong, used or expired
+        code answers 400 with `pair.code-invalid`; too many tries answer 429 with
+        `pair.too-many-tries`. A body that is not JSON answers 403 with
+        `proxy.api-write-refused`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PairRequest"}
+      responses:
+        "200":
+          description: The device is paired.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PairResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403":
+          description: The body is not JSON.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "429":
+          description: Too many tries from this client.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
 
   /v1/devices/{name}:
     delete:

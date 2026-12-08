@@ -11,7 +11,7 @@ import (
 
 // apiPairPath is the one route under /api that needs no credential: it
 // gives one to an app that holds a pairing code.
-const apiPairPath = apiPrefix + "/v1/pair"
+const apiPairPath = apiPrefix + "/v1/devices/pair"
 
 // PairRequest is the body of POST /api/v1/pair.
 type PairRequest struct {
@@ -35,19 +35,14 @@ type PairResult struct {
 // serveAPIPair pairs an app that is not a browser: it takes a POST with a
 // JSON PairRequest from a client DeviceAuth.Allow admits, and answers a
 // PairResult whose token the app sends as Authorization: Bearer. Errors are
-// problems: 405 for another method, 403 for a body that is not JSON, 429
-// when the client has made too many tries, 400 for a code that is wrong,
-// used or expired. A refused request spends no code. It is the caller's
+// problems: 403 for a body that is not JSON, 429
+// when the client has made too many tries, 400 for a body that is not the
+// request or a code that is wrong, used or expired. A refused request spends no code. It is the caller's
 // to send only requests at the network host while devices are set.
 func (h *Home) serveAPIPair(w http.ResponseWriter, r *http.Request) {
 	d := currentDevices()
 	if d == nil {
 		report.WriteProblemStatus(w, apiSignInMessage(), http.StatusUnauthorized, nil)
-		return
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
-		report.WriteProblemStatus(w, report.Errorf(report.ProxyMethodNotAllowed, "%s does not take %s; it takes POST", apiPairPath, r.Method), http.StatusMethodNotAllowed, nil)
 		return
 	}
 	if !isJSON(r) {
@@ -68,8 +63,7 @@ func (h *Home) serveAPIPair(w http.ResponseWriter, r *http.Request) {
 	}
 	var req PairRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, apiBodyBytes)).Decode(&req); err != nil {
-		report.WriteProblemStatus(w, report.Errorf(report.ProxyAPIWriteRefused, "The pairing was refused").
-			Because("The body is not a JSON object with a code and a name."), http.StatusBadRequest, nil)
+		report.WriteProblemStatus(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes: %s", err).Wrap(err), http.StatusBadRequest, nil)
 		return
 	}
 	token, err := d.Pair(req.Code, deviceName(req.Name), client)

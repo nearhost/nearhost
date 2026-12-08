@@ -1004,14 +1004,6 @@ export interface paths {
         /**
          * Give a new pairing code.
          * @description Answers 409 with the code `network.off` when the core does not serve to the network.
-         *
-         *     This is the control socket's route. The network host answers `POST /api/v1/pair`
-         *     itself, with no credential: the app sends a `PairRequest` as JSON (the code this
-         *     route gave, and a name) and gets a `PairResult` whose `token` it sends as
-         *     `Authorization: Bearer` from then on. A wrong, used or expired code answers 400
-         *     with `pair.code-invalid`; too many tries answer 429 with `pair.too-many-tries`.
-         *     A path holds one operation per method, so that route has no operation of its own
-         *     here.
          */
         post: operations["pair"];
         delete?: never;
@@ -1048,6 +1040,32 @@ export interface paths {
         get: operations["listDevices"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/devices/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pair an app and get its token.
+         * @description Answered by the network host at `/api/v1/devices/pair`, not by the control
+         *     socket, and the one route there that needs no credential. The body is JSON:
+         *     the code `POST /v1/pair` gave, and a name. The app sends the returned `token`
+         *     as `Authorization: Bearer` on every later request. A wrong, used or expired
+         *     code answers 400 with `pair.code-invalid`; too many tries answer 429 with
+         *     `pair.too-many-tries`. A body that is not JSON answers 403 with
+         *     `proxy.api-write-refused`.
+         */
+        post: operations["pairApp"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3447,6 +3465,49 @@ export interface operations {
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
             default: components["responses"]["ActionFailed"];
+        };
+    };
+    pairApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairRequest"];
+            };
+        };
+        responses: {
+            /** @description The device is paired. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description The body is not JSON. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many tries from this client. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     revokeDevice: {
