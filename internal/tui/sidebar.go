@@ -309,9 +309,20 @@ type seg struct {
 // the start, right at the end, and a cell of space after it. left is cut
 // short when both do not fit. The selected row is filled to its ends.
 func renderRow(left, right []seg, width int, selected bool) string {
+	return renderRowTagged("", "", left, right, width, selected)
+}
+
+// renderRowTagged draws a row as renderRow does, with every cell of it a
+// click on the item id of list, but for a piece whose text has a tag of its
+// own, which keeps that tag: a link cannot hold another. An empty list
+// leaves the row without a tag.
+func renderRowTagged(list, id string, left, right []seg, width int, selected bool) string {
 	paint := func(sg seg) string {
 		if selected {
 			sg.style = sg.style.Background(colourSelected)
+		}
+		if list != "" && !strings.Contains(sg.text, tagScheme) {
+			return tagItem(list, id, sg.style.Render(sg.text))
 		}
 		return sg.style.Render(sg.text)
 	}

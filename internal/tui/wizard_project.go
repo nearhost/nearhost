@@ -47,7 +47,6 @@ var registryChoices = []struct {
 // finds (with the presets the registries suggest), the routes, the name and
 // alias, and a last look before it is saved.
 type projectForm struct {
-	noClicks
 	b   Backend
 	cfg *config.Config
 	dir string // where nearhost was started
@@ -1418,13 +1417,13 @@ func (f *projectForm) lines(width int) []string {
 			if s.Name != config.LocalServer {
 				title = clean(s.Name)
 			}
-			lines = append(lines, mark+fit(title, 16)+where)
+			lines = append(lines, tagItem(serversList, strconv.Itoa(i), mark+fit(title, 16)+where))
 		}
 		mark := "  "
 		if f.cursor == len(f.servers) {
 			mark = styleBeacon.Render("▸ ")
 		}
-		lines = append(lines, mark+"New server…")
+		lines = append(lines, tagItem(serversList, strconv.Itoa(len(f.servers)), mark+"New server…"))
 	case projectStepPath:
 		if f.edit != nil {
 			lines = append(lines, field("server", clean(f.srv.Name), width)...)
@@ -1432,15 +1431,15 @@ func (f *projectForm) lines(width int) []string {
 			break
 		}
 		focused := f.busy == "" && f.files != nil
-		view := f.path.view(focused)
+		ghost := "" // the rest of the suggestion, after the path
 		if s := f.suggestion(); focused && s != "" {
 			parent, part := splitPath(f.path.value, f.winLocal())
 			if len(part) > len(s) {
 				part = s
 			}
-			view += styleDim.Render(clean(s[len(part):] + pathSep(parent, f.winLocal())))
+			ghost = styleDim.Render(clean(s[len(part):] + pathSep(parent, f.winLocal())))
 		}
-		lines = append(lines, field("path", view, width)...)
+		lines = append(lines, field("path", f.path.viewTaggedThen(focused, pathField, pathField, ghost), width)...)
 		if c := f.candidates(); focused && len(c) > 1 {
 			names := make([]string, len(c))
 			for i, d := range c {
@@ -1448,6 +1447,7 @@ func (f *projectForm) lines(width int) []string {
 				if i == f.chosen%len(c) {
 					names[i] = styleBeacon.Render(clean(d))
 				}
+				names[i] = tagItem(suggestList, strconv.Itoa(i), names[i])
 			}
 			lines = append(lines, field("", ansi.Truncate(strings.Join(names, "  "), width-labelWidth, "…"), width)...)
 		}
@@ -1464,7 +1464,7 @@ func (f *projectForm) lines(width int) []string {
 			if i == f.choice {
 				mark = styleBeacon.Render("▸ ")
 			}
-			lines = append(lines, mark+c.label)
+			lines = append(lines, tagItem(registryList, strconv.Itoa(i), mark+c.label))
 		}
 	case projectStepPresets:
 		lines = append(lines, "Presets that suit this project:", "")
@@ -1477,7 +1477,7 @@ func (f *projectForm) lines(width int) []string {
 			if f.ticked[i] {
 				box = styleBeacon.Render("[x]")
 			}
-			lines = append(lines, mark+box+" "+clean(p.Name)+"  "+clean(p.Title)+styleDim.Render(" · "+clean(p.Repo)))
+			lines = append(lines, tagItem(approveList, strconv.Itoa(i), mark+box+" "+clean(p.Name)+"  "+clean(p.Title)+styleDim.Render(" · "+clean(p.Repo))))
 		}
 	case projectStepRoutes:
 		lines = append(lines, f.routeLines(width)...)
@@ -1486,13 +1486,13 @@ func (f *projectForm) lines(width int) []string {
 		if name := strings.TrimSpace(f.name.value); name != "" {
 			up = config.UpCommand(name)
 		}
-		lines = append(lines, field("name", f.name.view(f.focus == 0 && f.busy == ""), width)...)
+		lines = append(lines, field("name", f.name.viewTagged(f.focus == 0 && f.busy == "", detailsList, nameItem), width)...)
 		if f.nameErr != "" {
 			lines = append(lines, errorLines(f.nameErr, width)...)
 		}
 		lines = append(lines, field("", styleDim.Render("What Nearhost calls the project: in the sidebar, the log and `"+clean(up)+"`."), width)...)
 		lines = append(lines, "")
-		lines = append(lines, field("alias", styleDim.Render("https://")+f.alias.view(f.focus == 1 && f.busy == ""), width)...)
+		lines = append(lines, field("alias", styleDim.Render("https://")+f.alias.viewTagged(f.focus == 1 && f.busy == "", detailsList, aliasItem), width)...)
 		if f.aliasErr != "" {
 			lines = append(lines, errorLines(f.aliasErr, width)...)
 		}
@@ -1570,7 +1570,7 @@ func (f *projectForm) wide() bool { return true }
 func (f *projectForm) routeLines(width int) []string {
 	if len(f.routes) == 0 {
 		lines := []string{"No ports were found in this project's files.", ""}
-		return append(lines, field("web port", f.webPort.view(true), width)...)
+		return append(lines, field("web port", f.webPort.viewTagged(true, webPortField, webPortField), width)...)
 	}
 	found := fmt.Sprintf("Found %d ports. Pick what to serve.", len(f.routes))
 	if len(f.routes) == 1 {
@@ -1593,15 +1593,18 @@ func (f *projectForm) routeLines(width int) []string {
 		if r.Role == config.RoleIgnore {
 			text, box = styleDim, seg{styleDim, "[ ]"}
 		}
-		role := seg{text, fit(string(r.Role), 14)}
+		role := []seg{{text, fit(string(r.Role), 14)}}
 		switch {
 		case selected:
-			role = seg{styleBeacon, fit("‹ "+string(r.Role)+" ›", 14)}
+			// The marks are clicks of their own, as ← and →.
+			name := " " + string(r.Role) + " "
+			role = []seg{{styleBeacon, tagItem(roleList, rolePrev, "‹")}, {styleBeacon, name},
+				{styleBeacon, tagItem(roleList, roleNext, "›")}, {styleBeacon, fit("", 12-ansi.StringWidth(name))}}
 		case r.Role == config.RoleWeb:
-			role.style = styleBeacon
+			role[0].style = styleBeacon
 		}
-		cells := []seg{{text, " "}, box, {text, " " + fit(strconv.Itoa(r.Port), 8)}, role,
-			{text, fit(ansi.Truncate(opens[i], opensWidth, "…"), opensWidth+2)}, {text, clean(r.Label)}}
+		cells := append([]seg{{text, " "}, box, {text, " " + fit(strconv.Itoa(r.Port), 8)}}, role...)
+		cells = append(cells, seg{text, fit(ansi.Truncate(opens[i], opensWidth, "…"), opensWidth+2)}, seg{text, clean(r.Label)})
 		// The marks sit at the right, so a long label is cut before them.
 		var right []seg
 		switch {
@@ -1610,11 +1613,11 @@ func (f *projectForm) routeLines(width int) []string {
 		case f.fromRc(r.Port):
 			right = []seg{{styleDim, "from .nearhostrc"}}
 		}
-		lines = append(lines, renderRow(cells, right, width, selected))
+		lines = append(lines, renderRowTagged(routesList, strconv.Itoa(i), cells, right, width, selected))
 	}
 	if f.editingHosts {
 		lines = append(lines, "")
-		lines = append(lines, field("hosts", f.hosts.view(true), width)...)
+		lines = append(lines, field("hosts", f.hosts.viewTagged(true, hostsField, hostsField), width)...)
 		if f.hostsErr != "" {
 			lines = append(lines, errorLines(f.hostsErr, width)...)
 		}
@@ -1741,6 +1744,113 @@ func adviceLines(advice []Advisory, width int) []string {
 		}
 	}
 	return lines
+}
+
+// The tags of the add-project form: the rows of its lists, whose ids are
+// their indexes, the path and web port fields, and the marks either side
+// of the selected route's role.
+const (
+	serversList  = "servers"  // the server step's rows; the last is New server…
+	pathField    = "path"     // the path, as list and id
+	suggestList  = "suggest"  // the suggestions listed under the path
+	registryList = "registry" // the answers to the registry question
+	approveList  = "approve"  // the presets to tick
+	routesList   = "routes"   // the routes step's rows
+	roleList     = "role"     // the marks of the selected route's role
+	rolePrev     = "prev"     // ‹, as ←
+	roleNext     = "next"     // ›, as →
+	webPortField = "webport"  // the web port, as list and id
+	hostsField   = "hosts"    // the selected route's hosts, as list and id
+	detailsList  = "details"  // the name step's fields:
+	nameItem     = "name"     // the name
+	aliasItem    = "alias"    // and the alias
+)
+
+// click does what a click in the form does. A click on a row of a list
+// selects it, as the arrow keys would. A double-click on a server or a
+// suggestion chooses it, as enter (or, for a suggestion, tab) would; one on
+// a registry answer, a route or a preset only selects it, as a double-click
+// never changes the config, ticks a box or changes a role. The marks either
+// side of the selected route's role step it as ← and → do, on every click:
+// they change only the unsaved form, so two quick clicks step twice. A
+// click in a field (the path, the web port, the hosts, the name or the
+// alias) puts the focus and the cursor there.
+// While the add-server form is open from here, it takes the clicks.
+func (f *projectForm) click(a action, double bool) tea.Cmd {
+	if f.sub != nil {
+		return f.sub.click(a, double)
+	}
+	if f.busy != "" {
+		return nil
+	}
+	i, err := strconv.Atoi(a.id)
+	if a.kind == actItem && a.list != roleList && (err != nil || i < 0) {
+		return nil
+	}
+	switch {
+	case a.kind == actItem && a.list == serversList && f.step == projectStepServer:
+		if i > len(f.servers) {
+			return nil
+		}
+		f.cursor = i
+		if double {
+			return f.key(keyPress("enter"))
+		}
+	case a.kind == actField && a.list == pathField && f.step == projectStepPath:
+		if f.files != nil && f.edit == nil {
+			f.path.clickAt(a.at)
+			f.listNote = "" // as a move of the cursor by key clears it
+		}
+	case a.kind == actItem && a.list == suggestList && f.step == projectStepPath:
+		if f.files == nil || f.edit != nil || i >= len(f.candidates()) {
+			return nil
+		}
+		f.chosen = i
+		if double {
+			return f.accept()
+		}
+	case a.kind == actItem && a.list == registryList && f.step == projectStepRegistry:
+		if i >= len(registryChoices) {
+			return nil
+		}
+		f.choice = i
+	case a.kind == actItem && a.list == approveList && f.step == projectStepPresets:
+		if i < len(f.ticked) {
+			f.tickRow = i
+		}
+	case a.kind == actItem && a.list == routesList && f.step == projectStepRoutes:
+		if !f.editingHosts && i < len(f.routes) {
+			f.routeRow = i
+		}
+	case a.kind == actItem && a.list == roleList && f.step == projectStepRoutes:
+		if f.editingHosts || len(f.routes) == 0 {
+			return nil
+		}
+		switch a.id {
+		case rolePrev:
+			return f.routesKey(keyPress("left"))
+		case roleNext:
+			return f.routesKey(keyPress("right"))
+		}
+	case a.kind == actField && a.list == webPortField && f.step == projectStepRoutes:
+		if len(f.routes) == 0 {
+			f.webPort.clickAt(a.at)
+		}
+	case a.kind == actField && a.list == hostsField && f.step == projectStepRoutes:
+		if f.editingHosts {
+			f.hosts.clickAt(a.at)
+		}
+	case a.kind == actField && a.list == detailsList && f.step == projectStepDetails:
+		switch a.id {
+		case nameItem:
+			f.focus = 0
+			f.name.clickAt(a.at)
+		case aliasItem:
+			f.focus = 1
+			f.alias.clickAt(a.at)
+		}
+	}
+	return nil
 }
 
 func (f *projectForm) heading() heading {

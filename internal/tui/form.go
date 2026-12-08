@@ -177,6 +177,15 @@ func (f *textField) view(focused bool) string {
 // after the text, one at the end of the text: the cursor's bar, or a blank
 // when the field has no focus or the cursor is elsewhere.
 func (f *textField) viewTagged(focused bool, list, id string) string {
+	return f.viewTaggedThen(focused, list, id, "")
+}
+
+// viewTaggedThen draws the field as viewTagged does, followed by next (such
+// as a suggestion's rest, drawn as it is to be seen), whose cells are each a
+// click at the end of the text. With next there is no blank at the end: its
+// cells take the click past the end, and the text runs on into them. The
+// cursor's bar still comes before next when the cursor is at the end.
+func (f *textField) viewTaggedThen(focused bool, list, id, next string) string {
 	cur := -1
 	if focused {
 		cur = f.cursor()
@@ -199,8 +208,10 @@ func (f *textField) viewTagged(focused bool, list, id string) string {
 	end := " " // a click past the end
 	if focused && cur == i {
 		end = styleBeacon.Render("▏")
+	} else if next != "" {
+		end = ""
 	}
-	sb.WriteString(tagField(list, id, i, end))
+	sb.WriteString(tagField(list, id, i, end+next))
 	return sb.String()
 }
 
