@@ -211,22 +211,6 @@ func TestMoveIntoPinnedRows(t *testing.T) {
 	}
 }
 
-// A click on a pinned row selects it.
-func TestClickPinnedRow(t *testing.T) {
-	m := sized(newFake(t, sampleConfig()))
-	y := m.bodyHeight() - 1
-	if got := m.sidebarKeyAt(y); got != "documents" {
-		t.Fatalf("line %d maps to %q", y, got)
-	}
-	if got := m.sidebarKeyAt(y - 2); got != "" {
-		t.Errorf("the blank line maps to %q", got)
-	}
-	click(m, 3, bodyTop+y)
-	if m.sel != "documents" {
-		t.Errorf("selected %q", m.sel)
-	}
-}
-
 // A running project with a warning keeps the running dot, and its word is
 // drawn in the warning colour. An error-level problem on a running project
 // and a plain running one are drawn as before.

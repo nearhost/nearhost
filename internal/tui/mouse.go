@@ -199,11 +199,6 @@ func (m *Model) mouseUp(mouse tea.Mouse) tea.Cmd {
 		ms.pending, ms.pendingRow, ms.pendingY, ms.pendingLo, ms.pendingHi, ms.pendingAt = url, row, ms.to.y, lo, hi, at
 		return m.showToast(toast, false)
 	}
-	if key := m.sidebarRowAt(mouse); key != "" {
-		ms.lastAt = time.Time{}
-		m.selectRow(key)
-		return nil
-	}
 	double := ms.to == ms.lastClick && at.Sub(ms.lastAt) <= doubleClick
 	ms.lastClick, ms.lastAt = ms.to, at
 	if !double {
