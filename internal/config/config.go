@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/nearhost/nearhost/internal/hostname"
+	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
 	"gopkg.in/yaml.v3"
 )
@@ -93,6 +94,16 @@ func (s *RcSnapshot) Clone() *RcSnapshot {
 		c.Routes[i] = r
 	}
 	return &c
+}
+
+// ShownPath is the project's path as it is shown to people: a Windows
+// server's /C:/Users/x as C:\Users\x. A project on this machine shows its
+// path as it is.
+func (p Project) ShownPath() string {
+	if p.Server == LocalServer {
+		return p.Path
+	}
+	return remotepath.Display(p.Path)
 }
 
 // DockerClients reports whether the project's approved .nearhostrc asks to be

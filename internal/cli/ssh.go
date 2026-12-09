@@ -16,6 +16,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/discovery"
+	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/transport"
@@ -342,17 +343,23 @@ func (c sshClient) openServer(ctx context.Context, srv config.Server, then strin
 }
 
 // projectPathOn works out which directory on a server the path given to add
-// means. "~" and "~/..." are under the home directory there. An absolute path
-// under this machine's home that is not a directory on the server is taken
-// under the server's home instead, when that is one: the shell expanded an
-// unquoted ~ before add saw it. Otherwise the path is returned as given.
+// means. "~", "~/..." and "~\..." are under the home directory there. A
+// Windows drive path is taken in the form the server's SFTP uses (/C:/x). An
+// absolute path under this machine's home that is not a directory on the
+// server is taken under the server's home instead, when that is one: the
+// shell expanded an unquoted ~ before add saw it. Otherwise the path is
+// returned as given.
 func projectPathOn(given, localHome string, remoteHome func() (string, error), isDir func(string) bool) (string, error) {
-	if given == "~" || strings.HasPrefix(given, "~/") {
+	if _, ok := remotepath.ExpandHome(given, ""); ok {
 		home, err := remoteHome()
 		if err != nil {
 			return "", err
 		}
-		return path.Join(home, given[1:]), nil
+		expanded, _ := remotepath.ExpandHome(given, home)
+		return expanded, nil
+	}
+	if remotepath.Drive(given) != "" {
+		return remotepath.ToSFTP(given), nil
 	}
 	rel, under := strings.CutPrefix(given, strings.TrimSuffix(localHome, "/")+"/")
 	if localHome == "" || !under || isDir(given) {

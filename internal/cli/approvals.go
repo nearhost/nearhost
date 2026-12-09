@@ -204,7 +204,7 @@ func approvalSummary(a control.Approval) string {
 	case a.Doc != nil:
 		return fmt.Sprintf("%s %s asks to show %s", tui.RequesterName(a.Doc.Requester), onOrigin(a.Doc.Origin), printable(a.Doc.Doc))
 	case a.Proposal != nil:
-		return fmt.Sprintf("A coding agent %s proposes adding %s", onOrigin(a.Proposal.Origin), printable(a.Proposal.Path))
+		return fmt.Sprintf("A coding agent %s proposes adding %s", onOrigin(a.Proposal.Origin), printable(config.Project{Server: a.Proposal.Origin, Path: a.Proposal.Path}.ShownPath()))
 	}
 	// The queue only holds the three kinds; an approval of none asks nothing.
 	return "A coding agent asks for something"

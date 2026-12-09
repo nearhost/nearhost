@@ -165,3 +165,17 @@ func TestOddFolderNamesEncodeAsJSON(t *testing.T) {
 		t.Errorf("decoded %q, %v", back, err)
 	}
 }
+
+// On a Windows server the picker climbs to the drive's root and stops there.
+func TestRemoteParentStopsAtTheDrive(t *testing.T) {
+	for _, tc := range []struct{ dir, want string }{
+		{"/C:/Users", "/C:/"},
+		{"/C:/Users/ecs/code", "/C:/Users/ecs"},
+		{"/C:/", ""},
+		{"/C:", ""},
+	} {
+		if got := RemoteParent("/C:/Users/ecs", tc.dir); got != tc.want {
+			t.Errorf("RemoteParent(%q) = %q, want %q", tc.dir, got, tc.want)
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/discovery"
+	"github.com/nearhost/nearhost/internal/report"
 )
 
 const askServer = "Server apollo is not in the config. Add it? [Y/n]: "
@@ -196,4 +197,55 @@ func TestAddRefusesWhenAnotherAddSavedTheServerElsewhere(t *testing.T) {
 	if _, ok := saved.Project("blog"); ok {
 		t.Error("the project was saved under the other server")
 	}
+}
+
+// windowsServer is an add backend for server hera, whose projects are read
+// from the compose-literal fixture whatever path is asked for. opened
+// records the path the project was read from.
+func windowsServer(t *testing.T, opened *string) (string, addBackend) {
+	t.Helper()
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	off := false
+	saveConfig(t, cfgPath, &config.Config{RegistryPrompt: &off, Servers: []config.Server{{Name: "hera", SSHHost: "hera"}}})
+	return cfgPath, addBackend{
+		openRemote: func(_ context.Context, _ config.Server, projectPath string) (discovery.FileReader, string, func() error, error) {
+			*opened = projectPath
+			return discovery.DirReader{Root: fixture(t, "compose-literal")}, projectPath, func() error { return nil }, nil
+		},
+	}
+}
+
+// A Windows server's path, typed as Windows users write it, is stored in
+// the form its SFTP uses. A path with no separator after the drive, or none
+// at all, is still refused as relative.
+func TestAddServerTakesAWindowsPath(t *testing.T) {
+	var opened string
+	cfgPath, b := windowsServer(t, &opened)
+	out, err := execute(t, newAddCmd(b), "--config", cfgPath, "add", `C:\Users\ecs\proj`, "--server", "hera", "--web", "9000")
+	if err != nil {
+		t.Fatalf("add: %v\n%s", err, out)
+	}
+	if opened != "/C:/Users/ecs/proj" {
+		t.Errorf("read the project from %q, want /C:/Users/ecs/proj", opened)
+	}
+	if p, ok := loadSaved(t, cfgPath).Project("proj"); !ok || p.Path != "/C:/Users/ecs/proj" {
+		t.Errorf("saved project = %+v %v, want path /C:/Users/ecs/proj", p, ok)
+	}
+	for _, given := range []string{`C:rel`, `proj\x`} {
+		cfgPath, b := windowsServer(t, &opened)
+		_, err := execute(t, newAddCmd(b), "--config", cfgPath, "add", given, "--server", "hera", "--web", "9000")
+		if m, ok := report.As(err); !ok || m.Code != report.AddRelativePath {
+			t.Errorf("add %q = %v, want %s", given, err, report.AddRelativePath)
+		}
+	}
+}
+
+func TestAddPrintsAWindowsPathAsWindowsShowsIt(t *testing.T) {
+	var opened string
+	cfgPath, b := windowsServer(t, &opened)
+	out, err := execute(t, newAddCmd(b), "--config", cfgPath, "add", "/c:/Users/ecs/proj", "--server", "hera", "--web", "9000")
+	if err != nil {
+		t.Fatalf("add: %v\n%s", err, out)
+	}
+	wantContains(t, out, `Routes found for proj (hera:C:\Users\ecs\proj):`)
 }

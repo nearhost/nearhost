@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,9 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pkg/sftp"
+
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/testutil"
+	"github.com/nearhost/nearhost/internal/transport"
 )
 
 func TestLocalFiles(t *testing.T) {
@@ -231,5 +235,40 @@ func TestVisibleDirsStatsOnlyWhatItLists(t *testing.T) {
 	entries = append(entries, dirEntry{name: "zz", link: true})
 	if got, truncated = visibleDirs(entries, func(n string) bool { return n != "zz" }); len(got) != setup.FolderLimit || truncated {
 		t.Errorf("a link to a file past the limit: %d folders, truncated %v", len(got), truncated)
+	}
+}
+
+// windowsSFTP is a server's files over an in-memory SFTP server that names
+// its folders as a Windows server's does, starting in /C:/Users/ecs, which
+// holds proj.
+func windowsSFTP(t *testing.T) *sftpFiles {
+	t.Helper()
+	serverReader, clientWriter := io.Pipe()
+	clientReader, serverWriter := io.Pipe()
+	server := sftp.NewRequestServer(struct {
+		io.Reader
+		io.WriteCloser
+	}{serverReader, serverWriter}, sftp.InMemHandler(), sftp.WithStartDirectory("/C:/Users/ecs"))
+	go server.Serve()
+	client, err := sftp.NewClientPipe(clientReader, clientWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		server.Close()
+		client.Close()
+	})
+	if err := client.MkdirAll("/C:/Users/ecs/proj"); err != nil {
+		t.Fatal(err)
+	}
+	return &sftpFiles{client: &transport.SFTP{Client: client}, server: "hera", localHome: "/home/dev"}
+}
+
+func TestResolveExpandsTildeOnAWindowsHome(t *testing.T) {
+	f := windowsSFTP(t)
+	for _, p := range []string{`~\proj`, "~/proj", `C:\Users\ecs\proj`} {
+		if got, err := f.resolve(p); err != nil || got != "/C:/Users/ecs/proj" {
+			t.Errorf("resolve(%q) = %q, %v; want /C:/Users/ecs/proj", p, got, err)
+		}
 	}
 }

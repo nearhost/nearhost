@@ -18,6 +18,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/nearhost/nearhost/internal/discovery"
+	"github.com/nearhost/nearhost/internal/remotepath"
 )
 
 // SFTP is an SFTP client running over the session's master connection.
@@ -330,14 +331,12 @@ func linkedTarget(root, name string, lstat func(string) (fs.FileInfo, error), re
 
 // withinSFTPRoot reports whether target is root itself or inside it, using
 // slash-separated paths and whole path elements, so /proj2 is not inside /proj.
-// A root on a drive (C:/proj) is compared without case, as Windows names
-// are; a root from "/" (a Unix server or the Mac) keeps case.
+// A root on a drive, as C:/proj or as a Windows server's SFTP names it
+// (/C:/proj), is compared without case, as Windows names are, and holds
+// nothing on another drive; a root from "/" (a Unix server or the Mac)
+// keeps case.
 func withinSFTPRoot(root, target string) bool {
-	root, target = path.Clean(root), path.Clean(target)
-	if slashVolume(root) != "" {
-		root, target = strings.ToLower(root), strings.ToLower(target)
-	}
-	return target == root || strings.HasPrefix(target, strings.TrimSuffix(root, "/")+"/")
+	return remotepath.Within(target, root)
 }
 
 func randomSuffix() (string, error) {

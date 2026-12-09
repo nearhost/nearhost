@@ -38,12 +38,12 @@ func (m *Model) projectPanel(name string, width int) []string {
 	sep := styleDim.Render(" · ")
 	var lines []string
 	if m.narrow() {
-		lines = []string{title, state + sep + server + sep + clean(p.Path)}
+		lines = []string{title, state + sep + server + sep + clean(p.ShownPath())}
 	} else {
-		meta := styleDim.Render("server") + " " + server + "    " + styleDim.Render("path") + " " + clean(p.Path)
+		meta := styleDim.Render("server") + " " + server + "    " + styleDim.Render("path") + " " + clean(p.ShownPath())
 		if presets := m.presetNames(name); presets != "" {
 			meta = styleDim.Render("server") + " " + server + "    " + styleDim.Render("preset") + " " + presets +
-				"    " + styleDim.Render("path") + " " + clean(p.Path)
+				"    " + styleDim.Render("path") + " " + clean(p.ShownPath())
 		}
 		lines = []string{spread(title, state, width), fit(meta, width)}
 	}
