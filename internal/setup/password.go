@@ -68,6 +68,10 @@ func (c SSHHostConfig) Account() string {
 // carry the password. It tries the password once, by the password method or
 // else keyboard-interactive, which has every question answered with it.
 //
+// On a Windows server, which the version string it sends says, the key
+// goes in by a PowerShell script instead (see installCommandFor), and only
+// the script's last line on standard output says it worked.
+//
 // A refused password is ssh.password-refused; a key that changed is
 // setup.fingerprint-moved or ssh.host-key-changed, and a key known_hosts
 // does not hold ssh.host-key-unknown, with no password sent. The password
@@ -205,6 +209,7 @@ func InstallKey(ctx context.Context, cfg SSHHostConfig, fingerprint string, pass
 	}
 	signedIn := ssh.NewClient(sc, chans, reqs)
 	defer signedIn.Close()
+	windows := windowsServer(string(signedIn.ServerVersion()))
 	failed := func(err error, stderr string) error {
 		m := report.Errorf(report.SSHKeyInstallFailed, "The key could not be added to authorized_keys on %s.", cfg.SSHHost).
 			Because("The password was taken, but adding the key failed.").
@@ -218,10 +223,13 @@ func InstallKey(ctx context.Context, cfg SSHHostConfig, fingerprint string, pass
 		if len(quoted) == 0 && err != nil {
 			quoted = []string{redact(err.Error(), password)}
 		}
-		return m.Quote(quoted...).
-			Step("Add the key yourself, from a terminal on this machine:", "ssh-copy-id "+cfg.SSHHost).
-			Step("Or add this line to ~/.ssh/authorized_keys on the server:", line).
-			With("host", cfg.SSHHost)
+		m.Quote(quoted...).With("host", cfg.SSHHost)
+		if windows {
+			// ssh-copy-id needs a POSIX shell on the server.
+			return m.Step(`Add this line to C:\ProgramData\ssh\administrators_authorized_keys on the server (administrator accounts), or to %USERPROFILE%\.ssh\authorized_keys:`, line)
+		}
+		return m.Step("Add the key yourself, from a terminal on this machine:", "ssh-copy-id "+cfg.SSHHost).
+			Step("Or add this line to ~/.ssh/authorized_keys on the server:", line)
 	}
 	session, err := signedIn.NewSession()
 	if err != nil {
@@ -231,16 +239,41 @@ func InstallKey(ctx context.Context, cfg SSHHostConfig, fingerprint string, pass
 		return failed(err, "")
 	}
 	defer session.Close()
-	var stderr limitedBuffer
-	session.Stdin = strings.NewReader(line + "\n")
+	var stdout, stderr limitedBuffer
+	if !windows {
+		session.Stdin = strings.NewReader(line + "\n")
+	}
+	session.Stdout = &stdout
 	session.Stderr = &stderr
-	if err := session.Run(InstallCommand); err != nil {
+	err = session.Run(installCommandFor(string(signedIn.ServerVersion()), line))
+	if windows {
+		// The exit code is not to be trusted there: the default shell
+		// flattens it to 0 or 1. The marker line says the script finished.
+		if lastLine(stdout.String()) == windowsKeyInstalled {
+			return nil
+		}
+		if err == nil {
+			err = errors.New("the install script did not say it had added the key")
+		}
+	}
+	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return ctx.Err()
 		}
 		return failed(err, stderr.String())
 	}
 	return nil
+}
+
+// lastLine is the last line of s that is not blank, trimmed.
+func lastLine(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			return l
+		}
+	}
+	return ""
 }
 
 // watchedConn notes when reading from the connection fails, so a password

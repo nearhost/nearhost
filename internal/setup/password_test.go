@@ -2,13 +2,19 @@ package setup
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"golang.org/x/crypto/ssh"
 
@@ -321,5 +327,150 @@ func TestPasswordTakenOnlyWhenTheServerTookIt(t *testing.T) {
 	}
 	if !PasswordTaken(nil) {
 		t.Error("a success")
+	}
+}
+
+const windowsVersion = "SSH-2.0-OpenSSH_for_Windows_9.5"
+
+// decodedScript is the PowerShell script in a Windows install command.
+func decodedScript(t *testing.T, cmd string) string {
+	t.Helper()
+	const prefix = "powershell -NoProfile -NonInteractive -EncodedCommand "
+	enc, ok := strings.CutPrefix(cmd, prefix)
+	if !ok {
+		t.Fatalf("not an encoded PowerShell command: %.80q", cmd)
+	}
+	b, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil || len(b)%2 != 0 {
+		t.Fatalf("the command is not base64 of UTF-16: %v", err)
+	}
+	u := make([]uint16, len(b)/2)
+	for i := range u {
+		u[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	return string(utf16.Decode(u))
+}
+
+func TestInstallCommandForWindowsIsEncodedPowerShell(t *testing.T) {
+	line := publicLine(t)
+	script := decodedScript(t, installCommandFor(windowsVersion, line))
+	for _, want := range []string{
+		"'" + line + "'",
+		"$ProgressPreference = 'SilentlyContinue'",
+		"$ErrorActionPreference = 'Stop'",
+		`$env:ProgramData\ssh\sshd_config`,
+		"administrators_authorized_keys",
+		`$env:USERPROFILE\.ssh`,
+		"*S-1-5-18:F",
+		"*S-1-5-32-544:F",
+		"/inheritance:r",
+		"UTF8Encoding",
+		"nearhost-key-installed",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the script lacks %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "\uFEFF") {
+		t.Error("the script holds a BOM")
+	}
+}
+
+func TestInstallCommandForWindowsQuotesTheKey(t *testing.T) {
+	_, blob, _ := strings.Cut(publicLine(t), " ")
+	blob, _, _ = strings.Cut(blob, " ")
+	// PowerShell takes the curly quotes as single quotes too.
+	line := "ssh-ed25519 " + blob + " o'brien\u2019s ‘laptop’"
+	script := decodedScript(t, installCommandFor(windowsVersion, line))
+	want := "'ssh-ed25519 " + blob + " o''brien\u2019\u2019s ‘‘laptop’’'"
+	if !strings.Contains(script, want) {
+		t.Errorf("the script lacks %q:\n%s", want, script)
+	}
+}
+
+func TestInstallCommandForWindowsFitsACommandLine(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment := strings.Repeat("a-long-comment.", 8) + "@a-long-machine-name.example.lan"
+	for _, line := range []string{
+		publicLine(t),
+		strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " " + comment,
+	} {
+		// cmd.exe takes 8191 characters; leave room for the shell's own
+		// wrapping of the command.
+		if n := len(installCommandFor(windowsVersion, line)); n > 7000 {
+			t.Errorf("a %d-character key line makes a %d-character command", len(line), n)
+		}
+	}
+}
+
+func TestInstallKeyOnWindowsNeedsTheMarker(t *testing.T) {
+	cases := []struct {
+		reply testutil.CommandReply
+		ok    bool
+	}{
+		{testutil.CommandReply{Status: 0, Stdout: "done\r\n"}, false},
+		{testutil.CommandReply{Status: 0}, false},
+		{testutil.CommandReply{Status: 0, Stdout: "nearhost-key-installed\r\nmore\r\n"}, false},
+		{testutil.CommandReply{Status: 1, Stdout: "icacls: done\r\nnearhost-key-installed\r\n\r\n", Stderr: "noise\r\n"}, true},
+		{testutil.CommandReply{Status: 0, Stdout: "nearhost-key-installed\n"}, true},
+	}
+	for _, c := range cases {
+		reply := c.reply
+		srv, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ServerVersion: windowsVersion, Reply: &reply})
+		pub := publicLine(t)
+		err := install(cfg, fp, goodPassword, pub)
+		if c.ok {
+			if err != nil {
+				t.Errorf("%+v: %v", c.reply, err)
+			}
+		} else {
+			m, ok := report.As(err)
+			if !ok || m.Code != report.SSHKeyInstallFailed || !PasswordTaken(err) {
+				t.Errorf("%+v: InstallKey = %v", c.reply, err)
+				continue
+			}
+			steps := stepsOf(m)
+			if strings.Contains(steps, "ssh-copy-id") || !strings.Contains(steps, `C:\ProgramData\ssh\administrators_authorized_keys`) ||
+				!strings.Contains(steps, `%USERPROFILE%\.ssh\authorized_keys`) || !strings.Contains(steps, pub) {
+				t.Errorf("%+v: steps %q", c.reply, steps)
+			}
+		}
+		cmds, stdins := srv.Commands(), srv.Stdins()
+		if len(cmds) != 1 || !strings.HasPrefix(cmds[0], "powershell ") || stdins[0] != "" {
+			t.Errorf("commands %.60q, stdins %q", cmds, stdins)
+		}
+	}
+}
+
+func TestInstallKeyOnWindowsQuotesStderr(t *testing.T) {
+	reply := testutil.CommandReply{Status: 1, Stderr: "Access to the path is denied.\r\n"}
+	_, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ServerVersion: windowsVersion, Reply: &reply})
+	err := install(cfg, fp, goodPassword, publicLine(t))
+	m, ok := report.As(err)
+	if !ok || !slices.Contains(m.Verbatim, "Access to the path is denied.") {
+		t.Errorf("InstallKey = %v", err)
+	}
+}
+
+func TestInstallKeyOnPOSIXIsUnchanged(t *testing.T) {
+	line := publicLine(t)
+	for _, v := range []string{"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13", "SSH-2.0-Go", ""} {
+		if got := installCommandFor(v, line); got != InstallCommand {
+			t.Errorf("%q: %.60q", v, got)
+		}
+	}
+	srv, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ServerVersion: "SSH-2.0-OpenSSH_9.6p1"})
+	if err := install(cfg, fp, goodPassword, line); err != nil {
+		t.Fatal(err)
+	}
+	if cmds := srv.Commands(); len(cmds) != 1 || cmds[0] != InstallCommand {
+		t.Errorf("commands %q", cmds)
 	}
 }
