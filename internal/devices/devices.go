@@ -31,6 +31,9 @@ const (
 	touchEvery   = time.Minute
 	failWindow   = 10 * time.Minute
 	failLimit    = 10
+	// maxExtraTokens is how many extra tokens a device keeps; adding more
+	// drops the oldest.
+	maxExtraTokens = 16
 )
 
 var (
@@ -41,11 +44,13 @@ var (
 )
 
 // Device is one paired device. Hash is the SHA-256 of its token; the token
-// itself is never stored.
+// itself is never stored. Extra holds the hashes of further tokens for the
+// same device, oldest first, such as one for each browser it signs in.
 type Device struct {
 	Name     string    `json:"name"`
 	ID       string    `json:"id"`
 	Hash     string    `json:"hash"`
+	Extra    []string  `json:"extra,omitempty"`
 	Paired   time.Time `json:"paired"`
 	LastSeen time.Time `json:"last_seen"`
 	LastAddr string    `json:"last_addr"`
@@ -266,7 +271,7 @@ func (s *Store) Device(token string) (Device, bool) {
 	}
 	for i := range s.devices {
 		d := &s.devices[i]
-		if subtle.ConstantTimeCompare([]byte(d.Hash), []byte(h)) != 1 {
+		if !d.owns(h) {
 			continue
 		}
 		if now := s.now(); now.Sub(d.LastSeen) >= touchEvery {
@@ -276,6 +281,45 @@ func (s *Store) Device(token string) (Device, bool) {
 		return *d, true
 	}
 	return Device{}, false
+}
+
+// owns reports whether h is the hash of one of the device's tokens. It
+// compares every hash in constant time.
+func (d *Device) owns(h string) bool {
+	match := subtle.ConstantTimeCompare([]byte(d.Hash), []byte(h))
+	for _, e := range d.Extra {
+		match |= subtle.ConstantTimeCompare([]byte(e), []byte(h))
+	}
+	return match == 1
+}
+
+// AddToken mints another token for the device with deviceID and returns it,
+// shown once. It keeps at most maxExtraTokens extras, dropping the oldest.
+func (s *Store) AddToken(deviceID string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.refresh(); err != nil {
+		return "", err
+	}
+	for i := range s.devices {
+		d := &s.devices[i]
+		if d.ID != deviceID {
+			continue
+		}
+		token := base64.RawURLEncoding.EncodeToString(randomBytes(32))
+		old := d.Extra
+		extra := append(append([]string(nil), old...), hash(token))
+		if len(extra) > maxExtraTokens {
+			extra = extra[len(extra)-maxExtraTokens:]
+		}
+		d.Extra = extra
+		if err := s.save(); err != nil {
+			d.Extra = old
+			return "", err
+		}
+		return token, nil
+	}
+	return "", ErrNoDevice
 }
 
 // List returns the paired devices.
