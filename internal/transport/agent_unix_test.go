@@ -518,3 +518,35 @@ func wantTCPAdvice(t *testing.T, h Health) {
 		t.Fatalf("health %+v, report %+v", h, h.AgentReport)
 	}
 }
+
+// stoppingCtx is a context that says it has ended but never closes Done:
+// the contexts derived from it carry on, so a pass given it finishes its
+// work and only then finds, as a stop that came meanwhile would have it,
+// that it is stopping.
+type stoppingCtx struct{ context.Context }
+
+func (stoppingCtx) Err() error { return context.Canceled }
+
+// A stop that comes while the loopback forward's .addr is being written
+// leaves it recorded, so the stop that follows removes it.
+func TestAStopDuringApplyLoopbackStillRemovesTheAddr(t *testing.T) {
+	home, env := windowsServer(t)
+	s, _ := newFakeSession(t, env...)
+	withLoopback(s)
+	s.Start()
+	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentAddr != "" }, "the loopback forward")
+	addr := filepath.Join(home, AgentDir, "k3f9q2.addr")
+	// As if the pass had just begun: nothing recorded, the file not yet
+	// written.
+	s.mu.Lock()
+	f := *s.agent
+	s.agentPath, s.agentAddr, s.agentLocal = "", "", ""
+	s.mu.Unlock()
+	os.Remove(addr)
+	s.applyLoopback(stoppingCtx{context.Background()}, f)
+	wantFile(t, addr, "127.0.0.1:50885\n")
+	s.Stop()
+	if _, err := os.Stat(addr); !os.IsNotExist(err) {
+		t.Fatalf("the .addr is still there after a stop during the pass: %v", err)
+	}
+}

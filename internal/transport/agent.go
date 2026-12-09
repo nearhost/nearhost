@@ -234,12 +234,14 @@ func (s *Session) applyLoopback(ctx context.Context, f AgentForward) {
 		fail(err, AgentNotReady)
 		return
 	}
-	if ctx.Err() != nil {
-		return
-	}
+	// Recorded even when a stop came meanwhile: the .addr is written, and
+	// cancelAgent removes only what is recorded.
 	s.mu.Lock()
 	s.agentPath, s.agentErr, s.agentProblem, s.agentAddr, s.agentLocal = addrPath, "", AgentOK, addr, local
 	s.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	s.Logf("%s: agents reach nearhost at %s, written in %s", s.Name, addr, addrPath)
 }
 
