@@ -124,6 +124,12 @@ func pathQuery(w http.ResponseWriter, r *http.Request) (p, real string, ok bool)
 // stored in, so it is turned into that before any check. A request from
 // the laptop keeps its own form, as the laptop reads it with its own
 // system.
+//
+// Any server's drive path is turned, not only a Windows server's: the
+// listener does not know what the server runs, and need not. A POSIX
+// server has no /C:/… project, so on one such a path finds nothing, and a
+// proposal of it names a folder that is not there. A drive-relative C:rel
+// is no drive path, and stays refused as relative.
 func serverPath(origin, v string) string {
 	if origin == config.LocalServer {
 		return v
