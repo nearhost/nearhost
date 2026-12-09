@@ -74,7 +74,9 @@ export interface paths {
          * @description Answered by the page host at `/api/v1/session`, not by the control socket.
          *     The `csrf` token goes in `X-Nearhost-CSRF` on every write. It belongs to
          *     this device (this sign-in): another device's token is refused. Answers 401
-         *     without a page or device credential.
+         *     without a page or device credential. An app paired through
+         *     `POST /api/v1/pair` sends its token as `Authorization: Bearer` and needs
+         *     no CSRF token.
          */
         get: operations["getSession"];
         put?: never;
