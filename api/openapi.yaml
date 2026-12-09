@@ -139,7 +139,7 @@ paths:
         The `csrf` token goes in `X-Nearhost-CSRF` on every write. It belongs to
         this device (this sign-in): another device's token is refused. Answers 401
         without a page or device credential. An app paired through
-        `POST /api/v1/pair` sends its token as `Authorization: Bearer` and needs
+        `POST /api/v1/devices/pair` sends its token as `Authorization: Bearer` and needs
         no CSRF token.
       responses:
         "200":
@@ -1155,7 +1155,6 @@ paths:
       tags: [network]
       summary: Give a new pairing code.
       description: Answers 409 with the code `network.off` when the core does not serve to the network.
-
       responses:
         "201":
           description: The pairing code.
@@ -1244,11 +1243,17 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
+        "401":
+          description: The core is not networked, or the request is not at the network host.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
         "429":
           description: Too many tries from this client.
           content:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
+        "500": {$ref: "#/components/responses/InternalError"}
 
   /v1/sign-in:
     post:
@@ -1292,6 +1297,17 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
+        "405":
+          description: Not a POST.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "429":
+          description: Too many requests from this device.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "500": {$ref: "#/components/responses/InternalError"}
 
   /v1/devices/{name}:
     delete:

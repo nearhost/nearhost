@@ -149,7 +149,7 @@ func wantAPIHeaders(t *testing.T, what string, w *httptest.ResponseRecorder) {
 		"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
 		"X-Content-Type-Options":  "nosniff",
 		"Cache-Control":           "no-store",
-		"Vary":                    "Cookie",
+		"Vary":                    "Cookie, Authorization",
 		"Referrer-Policy":         "same-origin",
 	} {
 		if got := w.Header().Get(k); got != v {
@@ -775,18 +775,36 @@ func TestAPIRefusesABadBearerEvenWithACookie(t *testing.T) {
 	}
 }
 
+// The scheme is case-insensitive (RFC 9110); nothing else is loosened.
+func TestAPIAcceptsTheBearerSchemeInAnyCase(t *testing.T) {
+	freshSecret(t)
+	setFakeDevices(t)
+	fake := setFakeAPI(t)
+	for _, scheme := range []string{"bearer", "BEARER", "BeArEr"} {
+		r := netRequest("GET", "/api/v1/state", nil)
+		r.Header.Set("Authorization", scheme+" good-token")
+		if w := serveNet(t, netHome(), r); w.Code != 200 {
+			t.Errorf("%s: status %d, body %s", scheme, w.Code, w.Body.String())
+		}
+	}
+	if calls := fake.called(); len(calls) != 3 {
+		t.Errorf("API calls %v, want 3", calls)
+	}
+}
+
 func TestAPIRefusesAMalformedAuthorization(t *testing.T) {
 	freshSecret(t)
 	setFakeDevices(t)
 	fake := setFakeAPI(t)
 	for name, change := range map[string]func(r *http.Request){
-		"Basic":          func(r *http.Request) { r.Header.Set("Authorization", "Basic x") },
-		"Bearer alone":   func(r *http.Request) { r.Header.Set("Authorization", "Bearer") },
-		"Bearer, blank":  func(r *http.Request) { r.Header.Set("Authorization", "Bearer  ") },
-		"empty":          func(r *http.Request) { r.Header.Set("Authorization", "") },
-		"no space":       func(r *http.Request) { r.Header.Set("Authorization", "Bearergood-token") },
-		"two spaces":     func(r *http.Request) { r.Header.Set("Authorization", "Bearer  good-token") },
-		"trailing space": func(r *http.Request) { r.Header.Set("Authorization", "Bearer good-token ") },
+		"Basic":             func(r *http.Request) { r.Header.Set("Authorization", "Basic x") },
+		"Bearer alone":      func(r *http.Request) { r.Header.Set("Authorization", "Bearer") },
+		"Bearer, blank":     func(r *http.Request) { r.Header.Set("Authorization", "Bearer  ") },
+		"empty":             func(r *http.Request) { r.Header.Set("Authorization", "") },
+		"no space":          func(r *http.Request) { r.Header.Set("Authorization", "Bearergood-token") },
+		"two spaces":        func(r *http.Request) { r.Header.Set("Authorization", "Bearer  good-token") },
+		"lower, two spaces": func(r *http.Request) { r.Header.Set("Authorization", "bearer  good-token") },
+		"trailing space":    func(r *http.Request) { r.Header.Set("Authorization", "Bearer good-token ") },
 		"two headers": func(r *http.Request) {
 			r.Header.Set("Authorization", "Bearer good-token")
 			r.Header.Add("Authorization", "Bearer good-token")
@@ -809,9 +827,7 @@ func TestAPIBearerCountsAtPageHostsOnly(t *testing.T) {
 	fake := setFakeAPI(t)
 	site := withBearer(netRequest("GET", "/api/v1/state", nil), "good-token")
 	site.Host = "shop.lab.example.dev:7443"
-	if w := serveNet(t, netHome(), site); w.Code == 200 {
-		t.Errorf("at a site host: status 200, body %s", w.Body.String())
-	}
+	wantProblem(t, "at a site host", serveNet(t, netHome(), site), http.StatusUnauthorized, "proxy.api-sign-in")
 	lan := withBearer(lanAtPageHost("GET", "/api/v1/state"), "good-token")
 	wantProblem(t, "nearhost.localhost from 100.79.1.1", serveNet(t, netHome(), lan), http.StatusUnauthorized, "proxy.api-sign-in")
 	if calls := fake.called(); len(calls) != 0 {
@@ -833,7 +849,11 @@ func TestAPIBearerWritesNeedJSONOnly(t *testing.T) {
 	} {
 		r := bearerWrite("good-token")
 		change(r)
-		wantProblem(t, name, serveNet(t, netHome(), r), http.StatusForbidden, "proxy.api-write-refused")
+		w := serveNet(t, netHome(), r)
+		wantProblem(t, name, w, http.StatusForbidden, "proxy.api-write-refused")
+		if body := w.Body.String(); !strings.Contains(body, "as JSON") || strings.Contains(body, "its token") {
+			t.Errorf("%s: the reason should say to send JSON, not name a token: %s", name, body)
+		}
 	}
 	if calls := fake.called(); len(calls) != 1 {
 		t.Errorf("API calls %v, want 1", calls)

@@ -75,7 +75,7 @@ export interface paths {
          *     The `csrf` token goes in `X-Nearhost-CSRF` on every write. It belongs to
          *     this device (this sign-in): another device's token is refused. Answers 401
          *     without a page or device credential. An app paired through
-         *     `POST /api/v1/pair` sends its token as `Authorization: Bearer` and needs
+         *     `POST /api/v1/devices/pair` sends its token as `Authorization: Bearer` and needs
          *     no CSRF token.
          */
         get: operations["getSession"];
@@ -3529,6 +3529,15 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            /** @description The core is not networked, or the request is not at the network host. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description The body is not JSON. */
             403: {
                 headers: {
@@ -3547,6 +3556,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            500: components["responses"]["InternalError"];
         };
     };
     signIn: {
@@ -3590,6 +3600,25 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Not a POST. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this device. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
         };
     };
     revokeDevice: {

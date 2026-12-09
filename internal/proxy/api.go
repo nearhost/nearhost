@@ -115,7 +115,7 @@ func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
 	hdr.Set("Content-Security-Policy", apiCSP)
 	hdr.Set("X-Content-Type-Options", "nosniff")
 	hdr.Set("Cache-Control", "no-store")
-	hdr.Set("Vary", "Cookie")
+	hdr.Set("Vary", "Cookie, Authorization")
 	hdr.Set("Referrer-Policy", "same-origin")
 	a := currentAPI()
 	if a == nil {
@@ -136,8 +136,11 @@ func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	writeOK := isJSON(r) && (cred.Bearer || (sameOrigin(r) && apiTokenMatches(r, cred)))
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && !writeOK {
-		report.WriteProblemStatus(w, report.Errorf(report.ProxyAPIWriteRefused, "The change was refused").
-			Because("A change through Nearhost's API must come from Nearhost's page itself, with its token, as JSON."), http.StatusForbidden, nil)
+		why := "A change through Nearhost's API must come from Nearhost's page itself, with its token, as JSON."
+		if cred.Bearer {
+			why = "A change through Nearhost's API must be sent as JSON, with a Content-Type of application/json."
+		}
+		report.WriteProblemStatus(w, report.Errorf(report.ProxyAPIWriteRefused, "The change was refused").Because("%s", why), http.StatusForbidden, nil)
 		return
 	}
 	if r.URL.EscapedPath() == apiSessionPath {
@@ -167,22 +170,23 @@ type apiCred struct {
 	Bearer bool
 }
 
-// bearerPrefix starts the one Authorization the API takes.
+// bearerPrefix starts the one Authorization the API takes; its scheme is
+// matched in any case (RFC 9110).
 const bearerPrefix = "Bearer "
 
 // apiCredential returns r's credential for the API, and false when it has
 // none. A request with an Authorization header is judged by it alone, so a
 // bad token is refused even beside a good cookie: it must be one header,
-// "Bearer " and a paired device's token with nothing around it, at a page
+// "Bearer " (in any case) and a paired device's token with nothing around it, at a page
 // host (see atPairingHost), as the device cookie must. Without one, the
 // device cookie counts (see pairedDevice), or else the page cookie (see
 // hasPageCookie); a device wins if r has both.
 func (h *Home) apiCredential(r *http.Request) (apiCred, bool) {
 	if auth, ok := r.Header["Authorization"]; ok {
-		if len(auth) != 1 || !strings.HasPrefix(auth[0], bearerPrefix) {
+		if len(auth) != 1 || len(auth[0]) < len(bearerPrefix) || !strings.EqualFold(auth[0][:len(bearerPrefix)], bearerPrefix) {
 			return apiCred{}, false
 		}
-		token := strings.TrimPrefix(auth[0], bearerPrefix)
+		token := auth[0][len(bearerPrefix):]
 		d := currentDevices()
 		if token == "" || strings.TrimSpace(token) != token || d == nil || !h.atPairingHost(r) {
 			return apiCred{}, false

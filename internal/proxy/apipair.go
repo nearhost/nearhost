@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/nearhost/nearhost/internal/devices"
@@ -13,7 +14,7 @@ import (
 // gives one to an app that holds a pairing code.
 const apiPairPath = apiPrefix + "/v1/devices/pair"
 
-// PairRequest is the body of POST /api/v1/pair.
+// PairRequest is the body of POST /api/v1/devices/pair.
 type PairRequest struct {
 	// Code is the pairing code the core showed.
 	Code string `json:"code"`
@@ -22,7 +23,7 @@ type PairRequest struct {
 	Name string `json:"name"`
 }
 
-// PairResult is the body of a successful POST /api/v1/pair.
+// PairResult is the body of a successful POST /api/v1/devices/pair.
 type PairResult struct {
 	// Token is the device's token, for Authorization: Bearer.
 	Token string `json:"token"`
@@ -62,7 +63,7 @@ func (h *Home) serveAPIPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req PairRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, apiBodyBytes)).Decode(&req); err != nil {
+	if err := decodeStrict(http.MaxBytesReader(w, r.Body, apiBodyBytes), &req); err != nil {
 		report.WriteProblemStatus(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes: %s", err).Wrap(err), http.StatusBadRequest, nil)
 		return
 	}
@@ -92,4 +93,12 @@ func (h *Home) serveAPIPair(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	w.Write(body)
+}
+
+// decodeStrict decodes the JSON value in r into v, refusing a field v has
+// not, as the schema's additionalProperties: false does.
+func decodeStrict(r io.Reader, v any) error {
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
 }
