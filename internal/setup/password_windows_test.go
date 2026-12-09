@@ -2,11 +2,16 @@ package setup
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // runInstallScript runs the Windows install command for line with
@@ -27,7 +32,7 @@ func runInstallScript(t *testing.T, programData, profile, line string) string {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("the script failed: %v\n%s", err, stderr.String())
+		t.Fatalf("the script failed: %v\n%s", err, fromCLIXML(stderr.String()))
 	}
 	return string(out)
 }
@@ -45,18 +50,44 @@ func elevated(t *testing.T) bool {
 }
 
 // fileACL is path's owner, whether its ACL is cut off from inheritance,
-// and its access rules, by SID, sorted.
+// and its access rules (SID, Allow or Deny, the access mask, and whether
+// the rule is inherited), sorted. It reads the security descriptor itself:
+// Get-Acl in a Windows PowerShell started from PowerShell 7 can load
+// PowerShell 7's own security module and fail.
 func fileACL(t *testing.T, path string) string {
 	t.Helper()
-	script := "$a = Get-Acl -LiteralPath '" + strings.ReplaceAll(path, "'", "''") + "'\n" +
-		"$sid = [Security.Principal.SecurityIdentifier]\n" +
-		"'owner ' + $a.GetOwner($sid).Value + ' protected ' + $a.AreAccessRulesProtected\n" +
-		"$a.GetAccessRules($true, $true, $sid) | ForEach-Object { $_.IdentityReference.Value + ' ' + $_.AccessControlType + ' ' + $_.FileSystemRights + ' ' + $_.IsInherited } | Sort-Object"
-	out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script).Output()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatalf("read the ACL of %s: %v", path, err)
+	}
+	owner, _, err := sd.Owner()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.ReplaceAll(strings.TrimSpace(string(out)), "\r\n", "\n")
+	control, _, err := sd.Control()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		t.Fatalf("no DACL: %v", err)
+	}
+	var rules []string
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			t.Fatal(err)
+		}
+		kind := "Allow"
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			kind = fmt.Sprintf("type%d", ace.Header.AceType)
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		rules = append(rules, fmt.Sprintf("%s %s %#x inherited %v", sid, kind, uint32(ace.Mask), ace.Header.AceFlags&windows.INHERITED_ACE != 0))
+	}
+	slices.Sort(rules)
+	return fmt.Sprintf("owner %s protected %v\n", owner, control&windows.SE_DACL_PROTECTED != 0) + strings.Join(rules, "\n")
 }
 
 func TestInstallScriptPicksTheKeyFile(t *testing.T) {
@@ -109,7 +140,8 @@ func TestInstallScriptPicksTheKeyFile(t *testing.T) {
 			if c.adminFile {
 				// sshd takes the shared file only if SYSTEM and
 				// Administrators alone may use it.
-				want := "owner S-1-5-32-544 protected True\nS-1-5-18 Allow FullControl False\nS-1-5-32-544 Allow FullControl False"
+				// 0x1f01ff is FullControl.
+				want := "owner S-1-5-32-544 protected true\nS-1-5-18 Allow 0x1f01ff inherited false\nS-1-5-32-544 Allow 0x1f01ff inherited false"
 				if got := fileACL(t, adminPath); got != want {
 					t.Errorf("%s ACL:\n%s\nwant:\n%s", adminPath, got, want)
 				}
