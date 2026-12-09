@@ -59,6 +59,10 @@ func (m *Model) serverPanel(name string, width, height int) []string {
 	}
 	if st == transport.StatusConnected {
 		switch {
+		case h.AgentAddr != "":
+			// A Windows server has no socket: agents reach Nearhost on a
+			// loopback port, which its address file in ~/.nearhost names.
+			lines = append(lines, field("agents", glyph(markRunning).String()+" reach Nearhost through ~/"+transport.AgentDir+" (loopback "+clean(h.AgentAddr)+")", width)...)
 		case h.AgentPath != "":
 			lines = append(lines, field("agents", glyph(markRunning).String()+" reach Nearhost at "+clean(h.AgentPath), width)...)
 		case h.AgentErr != "":

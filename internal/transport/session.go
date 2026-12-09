@@ -233,7 +233,7 @@ func (s *Session) Check(ctx context.Context) error {
 }
 
 // checkArgs are the arguments of the connectivity check: a connection of its
-// own that runs `true`, with nothing from the user's configuration that would
+// own that runs `exit`, which a Windows shell runs as well as a POSIX one, with nothing from the user's configuration that would
 // change it.
 func checkArgs(host string) []string {
 	return []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
@@ -241,7 +241,7 @@ func checkArgs(host string) []string {
 		"-o", "ClearAllForwardings=yes",
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
-		"--", host, "true"}
+		"--", host, "exit"}
 }
 
 // checkHost runs the connectivity check cmd against v's host and returns a

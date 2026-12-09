@@ -57,7 +57,7 @@ func TestCheckSucceedsAndUsesBatchMode(t *testing.T) {
 		t.Fatalf("Check: %v", err)
 	}
 	log := readLog(t, logPath)
-	if !strings.Contains(log, "-o BatchMode=yes") || !strings.HasSuffix(strings.TrimSpace(log), "mini true") {
+	if !strings.Contains(log, "-o BatchMode=yes") || !strings.HasSuffix(strings.TrimSpace(log), "mini exit") {
 		t.Fatalf("unexpected ssh invocation: %q", log)
 	}
 }
@@ -408,7 +408,7 @@ func TestCheckIsNotDivertedByUserConfig(t *testing.T) {
 	if err := s.Check(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	want := "-o BatchMode=yes -o ConnectTimeout=10 -o RemoteCommand=none -o ClearAllForwardings=yes -o ControlMaster=no -o ControlPath=none -- mini true"
+	want := "-o BatchMode=yes -o ConnectTimeout=10 -o RemoteCommand=none -o ClearAllForwardings=yes -o ControlMaster=no -o ControlPath=none -- mini exit"
 	if got := logLines(t, logPath); len(got) != 1 || got[0] != want {
 		t.Fatalf("check ran\n  %q\nwant\n  %q", got, want)
 	}
@@ -880,4 +880,13 @@ func TestSessionRefusedLoginIsClassifiedWhileAChildHoldsStderr(t *testing.T) {
 	}
 	s.Stop()
 	waitNoStderrReaders(t)
+}
+
+// The connectivity check runs `exit`, which a Windows shell runs as well as
+// a POSIX one; `true` is not a command there.
+func TestCheckArgsRunsExit(t *testing.T) {
+	args := checkArgs("mini")
+	if last := args[len(args)-1]; last != "exit" {
+		t.Errorf("the check runs %q, want exit", last)
+	}
 }
