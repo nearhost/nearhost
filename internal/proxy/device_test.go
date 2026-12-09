@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/caddyserver/caddy/v2"
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 
 	"github.com/nearhost/nearhost/internal/devices"
 )
@@ -413,5 +415,48 @@ func TestDeviceGuardStripsDeviceCookie(t *testing.T) {
 		if next.calls != 1 || next.cookies[0] != "session=1" {
 			t.Errorf("%s: next %d, site saw Cookie %q", client, next.calls, next.cookies)
 		}
+	}
+}
+
+// withVars gives r Caddy's per-request vars, as the server does.
+func withVars(r *http.Request) *http.Request {
+	ctx := context.WithValue(r.Context(), caddyhttp.VarsCtxKey, map[string]any{})
+	return r.WithContext(ctx)
+}
+
+func TestDeviceGuardAdmitsAgainInErrorRoutes(t *testing.T) {
+	setFakeDevices(t)
+	g := &DeviceGuard{Page: testPage}
+	r := withVars(guardRequest("/", "100.79.1.1:1"))
+	r.Header.Set("Cookie", "__Host-nearhost-site=dev1.app.lab.example.dev; session=1")
+	_, next := serveGuard(t, g, r)
+	if next.calls != 1 {
+		t.Fatalf("a paired device's request did not reach the site")
+	}
+	// The error route runs the guard again, the cookie stripped.
+	if len(r.CookiesNamed(siteCookie)) != 0 {
+		t.Fatalf("site cookie not stripped")
+	}
+	w, next2 := serveGuard(t, g, r)
+	if next2.calls != 1 || w.Code == http.StatusFound {
+		t.Errorf("second run: calls %d, status %d; want passed, not redirected", next2.calls, w.Code)
+	}
+}
+
+func TestDeviceGuardNoMarkStillRedirects(t *testing.T) {
+	setFakeDevices(t)
+	r := withVars(guardRequest("/", "100.79.1.1:1"))
+	w, next := serveGuard(t, &DeviceGuard{Page: testPage}, r)
+	if next.calls != 0 || w.Code != http.StatusFound {
+		t.Errorf("calls %d, status %d; want 0 and 302", next.calls, w.Code)
+	}
+	// A bad cookie sets no mark either.
+	r = withVars(guardRequest("/", "100.79.1.1:1"))
+	r.Header.Set("Cookie", "__Host-nearhost-site=bad")
+	g := &DeviceGuard{Page: testPage}
+	serveGuard(t, g, r)
+	w, next = serveGuard(t, g, r)
+	if next.calls != 0 || w.Code != http.StatusFound {
+		t.Errorf("bad cookie: calls %d, status %d; want 0 and 302", next.calls, w.Code)
 	}
 }

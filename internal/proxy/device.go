@@ -41,6 +41,10 @@ const siteAuthPath = "/.nearhost/auth"
 // the most browsers keep a cookie.
 const cookieMaxAge = 400 * 24 * 60 * 60
 
+// admittedVar is the Caddy request var, private to Nearhost, that the guard
+// sets on a request its site cookie admitted.
+const admittedVar = "nearhost.device_admitted"
+
 // pairingCookie is the Set-Cookie value of the cookie name with value, as
 // the device and site cookies are both set.
 func pairingCookie(name, value string) string {
@@ -246,6 +250,14 @@ func (g *DeviceGuard) ServeHTTP(w http.ResponseWriter, r *http.Request, next cad
 		stripSiteCookie(r)
 		return next.ServeHTTP(w, r)
 	}
+	// A request this guard admitted already, by its site cookie, which it
+	// stripped: when the app fails, Caddy runs the error routes, and this
+	// guard again, on the same request. The mark is in Caddy's per-request
+	// vars, shared by the primary and error chains, so nothing the client
+	// sends can set it.
+	if caddyhttp.GetVar(r.Context(), admittedVar) == true {
+		return next.ServeHTTP(w, r)
+	}
 	d := currentDevices()
 	hdr := w.Header()
 	hdr.Set("Cache-Control", "no-store")
@@ -263,6 +275,7 @@ func (g *DeviceGuard) ServeHTTP(w http.ResponseWriter, r *http.Request, next cad
 	for _, c := range r.CookiesNamed(siteCookie) {
 		if _, ok := d.CheckSite(c.Value, host); ok {
 			hdr.Del("Cache-Control")
+			caddyhttp.SetVar(r.Context(), admittedVar, true)
 			stripSiteCookie(r)
 			return next.ServeHTTP(w, r)
 		}
