@@ -2203,7 +2203,9 @@ func shWord(s string) string {
 // fakeWindowsHost puts in home/bin an ssh and an scp that answer as those
 // of a Windows host, hera, whose default shell has no sh, sharing home as
 // its home folder. ssh notes each command it is given in home/ssh-cmds and
-// answers sh -s as PowerShell 7 does, that sh is not recognized. scp notes
+// answers sh -s as PowerShell 7 does, that sh is not recognized, or with
+// $FAKE_WIN_SH_ERR, as a Windows in another language does; asked -v, it
+// announces OpenSSH_for_Windows on stderr, as Windows' sshd does. scp notes
 // its arguments in home/scp-args and copies to hera's .nearhost, failing
 // while there is none; winMkdir makes it. For winRun, ssh notes the
 // arguments' word in home/win-b64 and runs run, with the word in $B64 and
@@ -2232,20 +2234,28 @@ if [ ! -d `+shWord(dir)+` ]; then
 fi
 cp "$1" `+shWord(ps1)+`
 `)
-	return fakeSSHWith(t, shell, home, `while [ $# -gt 0 ]; do
+	return fakeSSHWith(t, shell, home, `verbose=
+while [ $# -gt 0 ]; do
 	case $1 in
 	-o) shift 2 ;;
 	--) shift; break ;;
+	-v) verbose=1; shift ;;
 	-*) shift ;;
 	*) break ;;
 	esac
 done
 shift
 printf '%s\n' "$*" >>`+shWord(filepath.Join(home, "ssh-cmds"))+`
+if [ -n "$verbose" ]; then
+	echo 'debug1: Remote protocol version 2.0, remote software version OpenSSH_for_Windows_9.5' >&2
+fi
 if [ "$*" = 'sh -s' ]; then
 	cat >/dev/null
-	echo "sh: The term 'sh' is not recognized as a name of a cmdlet, function, script file, or executable program." >&2
+	echo "${FAKE_WIN_SH_ERR:-sh: The term 'sh' is not recognized as a name of a cmdlet, function, script file, or executable program.}" >&2
 	exit 1
+fi
+if [ "$*" = exit ]; then
+	exit 0
 fi
 if [ "$*" = `+shWord(winMkdir)+` ]; then
 	mkdir -p `+shWord(dir)+`
@@ -2421,6 +2431,78 @@ func TestScriptOnAWindowsHostSendsArgumentsWhole(t *testing.T) {
 			}
 			if opens := p.opened(); len(opens) != i+1 || opens[i].Label != label || opens[i].Requester != "claude-code" || opens[i].Session != "s1" {
 				t.Fatalf("%q: opened %+v", label, opens)
+			}
+		}
+	})
+}
+
+// A Windows host in another language says sh is not recognized in its own
+// words: --on knows it by the banner its sshd gives, OpenSSH_for_Windows,
+// and runs nearhost.ps1 there all the same.
+func TestScriptOnALocalisedWindowsHostKnowsItByTheBanner(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		heraHome(t, home)
+		env := append([]string{
+			fakeWindowsHost(t, shell, home, `echo '{"state":"open"}'; echo nearhost-exit:0`),
+			"FAKE_WIN_SH_ERR=sh : Der Begriff \"sh\" wurde nicht als Name eines Cmdlet, einer Funktion, einer Skriptdatei oder eines ausfuehrbaren Programms erkannt.",
+		}, claudeEnv...)
+		r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera")
+		if r.code != 0 || r.stdout != "{\"state\":\"open\"}\n" || strings.Contains(r.stderr, "Begriff") {
+			t.Fatalf("passthrough --on a German hera: %+v", r)
+		}
+		if got := winArgs(t, home); !slices.Equal(got[2:], []string{"passthrough", "3000"}) {
+			t.Fatalf("hera was sent %q", got)
+		}
+	})
+}
+
+// A POSIX host whose sh -s fails in words --on does not know is not taken
+// for Windows: its banner says so. Nor is a Windows host whose sh, as Git
+// for Windows' is, ran the script, which printed what it found: the
+// failure and its output are the script's, and pass through.
+func TestScriptOnAHostWhoseShFailsStaysPOSIX(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		for _, tc := range []struct{ name, software, out string }{
+			{"POSIX", "OpenSSH_9.6", ""},
+			{"Windows with sh", "OpenSSH_for_Windows_9.5", `{"error":"x"}`},
+		} {
+			home := shortDir(t)
+			path := fakeSSHWith(t, shell, home, `verbose=
+while [ $# -gt 0 ]; do
+	case $1 in
+	-o) shift 2 ;;
+	--) shift; break ;;
+	-v) verbose=1; shift ;;
+	-*) shift ;;
+	*) break ;;
+	esac
+done
+shift
+printf '%s\n' "$*" >>`+shWord(filepath.Join(home, "ssh-cmds"))+`
+if [ -n "$verbose" ]; then
+	echo 'debug1: Remote protocol version 2.0, remote software version `+tc.software+`' >&2
+	exit 0
+fi
+cat >/dev/null
+[ -z `+shWord(tc.out)+` ] || echo `+shWord(tc.out)+`
+echo 'sh: kaputt' >&2
+exit 1
+`)
+			r := shell.run(t, home, append([]string{path}, claudeEnv...), "passthrough", "3000", "--on", "hera")
+			want := ""
+			if tc.out != "" {
+				want = tc.out + "\n"
+			}
+			if r.code != 1 || r.stdout != want || !strings.Contains(r.stderr, "sh: kaputt") {
+				t.Fatalf("%s: %+v", tc.name, r)
+			}
+			cmds, _ := os.ReadFile(filepath.Join(home, "ssh-cmds"))
+			if strings.Contains(string(cmds), "powershell") {
+				t.Fatalf("%s: ran nearhost.ps1:\n%s", tc.name, cmds)
+			}
+			if _, err := os.Stat(filepath.Join(home, "scp-args")); err == nil {
+				t.Fatalf("%s: copied nearhost.ps1", tc.name)
 			}
 		}
 	})

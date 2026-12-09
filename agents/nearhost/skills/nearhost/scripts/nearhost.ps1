@@ -1096,6 +1096,18 @@ function Invoke-Windows([string]$Ssh, [string]$OnHost, [string[]]$Arguments) {
 	return @{ Code = [int]$m.Groups[1].Value; Out = $out; Err = $err; Id = $id }
 }
 
+# Test-WindowsBanner says whether OnHost's sshd announces Windows' OpenSSH,
+# OpenSSH_for_Windows, in the banner ssh -v shows: windows_banner in
+# nearhost.sh.
+function Test-WindowsBanner([string]$Ssh, [string]$OnHost) {
+	try {
+		$run = Wait-Native (Start-Native $Ssh "-v -o BatchMode=yes -o ConnectTimeout=5 -- $OnHost exit" ([byte[]]@()))
+	} catch {
+		return $false
+	}
+	return ([string]$run.Err).Contains('OpenSSH_for_Windows')
+}
+
 # Invoke-On runs nearhost.sh's Arguments on OnHost over SSH, with the
 # requester and session from here, and exits with its status: run_on in
 # nearhost.sh. Its output passes through, but for an SSH failure, which
@@ -1127,7 +1139,14 @@ function Invoke-On([string]$OnHost, [string[]]$Arguments) {
 		Exit-Script 2 "SSH could not reach ${OnHost}: $first"
 	}
 	$target = "ssh $ssh $OnHost"
-	if ($rc -ne 0 -and $err.Contains('is not recognized')) {
+	# A Windows in another language says sh is not recognized in its own
+	# words: a failure that printed nothing asks the host's banner, which
+	# says Windows in every language. Only a failure pays for asking.
+	$windows = $false
+	if ($rc -ne 0) {
+		$windows = $err.Contains('is not recognized') -or (-not $out -and (Test-WindowsBanner $ssh $OnHost))
+	}
+	if ($windows) {
 		$run = Invoke-Windows -Ssh $ssh -OnHost $OnHost -Arguments $Arguments
 		$out = $run.Out
 		$err = $run.Err

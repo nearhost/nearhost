@@ -618,8 +618,14 @@ run_on() {
 	# what the command did; both are passed on. A Windows host's shell, cmd
 	# or PowerShell, says sh is not recognized: the subshell then exits
 	# with win_host, a status neither nearhost.sh nor sh gives, and says
-	# nothing.
+	# nothing. A Windows in another language says it in other words: a
+	# failure whose words are not those exits with maybe_win, and leaves
+	# its status and stderr after on_mark, at the end of its output, for
+	# the check below, which needs to see whether the command printed
+	# anything.
 	win_host=125
+	maybe_win=124
+	on_mark=nearhost-on-status:
 	rc=0
 	out=$(
 		rc=0
@@ -632,10 +638,36 @@ run_on() {
 			case $err in
 			(*"is not recognized"*) exit "$win_host" ;;
 			esac
+			printf '\n%s%s\n%s' "$on_mark" "$rc" "$err"
+			exit "$maybe_win"
 		fi
 		[ -n "$err" ] && printf '%s\n' "$err" >&2
 		exit "$rc"
 	) || rc=$?
+	if [ "$rc" -eq "$maybe_win" ]; then
+		nl='
+'
+		rest=${out##*"$on_mark"}
+		out=${out%"$on_mark"*}
+		while :; do
+			case $out in
+			*"$nl") out=${out%"$nl"} ;;
+			*) break ;;
+			esac
+		done
+		rc=${rest%%"$nl"*}
+		err=""
+		case $rest in
+		*"$nl"*) err=${rest#*"$nl"} ;;
+		esac
+		# sh failed and printed nothing: Windows' sshd says it is Windows,
+		# in any language. Only a failure pays for asking.
+		if [ -z "$out" ] && windows_banner "$ssh" "$host"; then
+			rc=$win_host
+		else
+			[ -n "$err" ] && printf '%s\n' "$err" >&2
+		fi
+	fi
 	target="ssh $ssh $host"
 	if [ "$rc" -eq "$win_host" ]; then
 		run_windows "$ssh" "$host" "$@"
@@ -655,6 +687,17 @@ run_on() {
 		esac
 	fi
 	exit "$rc"
+}
+
+# windows_banner SSH HOST succeeds when HOST's sshd announces Windows'
+# OpenSSH, OpenSSH_for_Windows, in the banner ssh -v shows: the same in
+# every language Windows speaks.
+windows_banner() {
+	wb=$("$1" -v -o BatchMode=yes -o ConnectTimeout=5 -- "$2" exit </dev/null 2>&1) || :
+	case $wb in
+	*OpenSSH_for_Windows*) return 0 ;;
+	esac
+	return 1
 }
 
 # win_word ARGS... prints ARGS joined by NUL in base64url without padding:
