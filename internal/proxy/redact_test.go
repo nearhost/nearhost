@@ -111,3 +111,20 @@ func TestRedactSecretsLeavesOtherLinesAlone(t *testing.T) {
 		}
 	}
 }
+
+// A parameter given more than once has every value redacted: the redeem
+// reads the first, and a greedy match would only find the last.
+func TestRedactSecretsRedactsEveryRepeatedValue(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{`"uri":"/.nearhost/auth?t=A1&t=B2&to=%2F"`, `"uri":"/.nearhost/auth?t=REDACTED&t=REDACTED&to=%2F"`},
+		{`"uri":"/.nearhost/auth?to=%2F&t=A1&x=1&t=B2"`, `"uri":"/.nearhost/auth?to=%2F&t=REDACTED&x=1&t=REDACTED"`},
+		{`"uri":"/?k=A1&keep=1&k=B2"`, `"uri":"/?k=REDACTED&keep=1&k=REDACTED"`},
+		{`GET /?k=A1&k=B2 200 in 1ms`, `GET /?k=REDACTED&k=REDACTED 200 in 1ms`},
+		{`"uri":"/.nearhost/auth?at=1&t=A1&tt=2"`, `"uri":"/.nearhost/auth?at=1&t=REDACTED&tt=2"`},
+	}
+	for _, tc := range cases {
+		if got := redactSecrets(tc.in); got != tc.want {
+			t.Errorf("redactSecrets(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
