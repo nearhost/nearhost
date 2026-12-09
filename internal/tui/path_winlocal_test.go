@@ -241,3 +241,32 @@ func TestResolveTranslatesTildeOnWindowsLocal(t *testing.T) {
 		t.Errorf("drive root candidates = %q", c)
 	}
 }
+
+// A drive path on a Windows server completes after a backslash as after a
+// slash, is listed in the form the server's SFTP names it, and keeps the
+// separator typed.
+func TestWindowsServerPathCompletion(t *testing.T) {
+	l := &dirLister{dirs: map[string][]string{
+		"/C:/Users/": {"Public", "ecs"},
+		"/C:/users/": {"Public", "ecs"}, // Windows names ignore case
+		"/C:/":       {"Users", "Windows"},
+	}}
+	for _, laptopWindows := range []bool{false, true} {
+		for _, c := range []struct{ typed, want, asked string }{
+			{`C:\Users\e`, `C:\Users\ecs\`, "/C:/Users/"},
+			{`c:\users\E`, `c:\users\ecs\`, "/C:/users/"},
+			{`C:\`, `C:\Users\`, "/C:/"},
+			{`/C:/Users/e`, `/C:/Users/ecs/`, "/C:/Users/"},
+			{`C:/Users/e`, `C:/Users/ecs/`, "/C:/Users/"},
+		} {
+			l.asked = nil
+			f := winForm("hera", c.typed, l)
+			f.laptopWindows = laptopWindows
+			listNow(t, f)
+			f.accept()
+			if f.path.value != c.want || len(l.asked) != 1 || l.asked[0] != c.asked {
+				t.Errorf("windows laptop %v: %q accepted %q, listed %q; want %q, %q", laptopWindows, c.typed, f.path.value, l.asked, c.want, c.asked)
+			}
+		}
+	}
+}

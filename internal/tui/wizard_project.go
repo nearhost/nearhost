@@ -13,6 +13,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
+	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/setup"
 )
 
@@ -188,7 +189,7 @@ func newProjectEditForm(b Backend, cfg *config.Config, p config.Project, w *work
 	f.edit = &p
 	f.srv, _ = cfg.Server(p.Server)
 	f.step, f.resolved = projectStepPath, p.Path
-	f.path.set(p.Path)
+	f.path.set(f.shownPath(p.Path))
 	f.name.set(p.Name)
 	f.alias.set(p.Alias)
 	f.aliasEdited = p.Alias != config.AliasFor(p.Name)
@@ -887,6 +888,32 @@ func routeAt(routes []config.Route, port int) int {
 	return 0
 }
 
+// shownPath is p as people read it: a Windows server's /C:/Users/x as
+// C:\Users\x. The form keeps and saves the stored form.
+func (f *projectForm) shownPath(p string) string {
+	if f.srv.Name == config.LocalServer {
+		return p
+	}
+	return remotepath.Display(p)
+}
+
+// winPath reports whether the path typed takes Windows separators: one of a
+// Windows laptop's own files, or a drive path on a Windows server, which
+// may be typed with backslashes (C:\Users\x) as well as slashes.
+func (f *projectForm) winPath() bool {
+	return f.winLocal() || f.srv.Name != config.LocalServer && remotepath.Drive(f.path.value) != ""
+}
+
+// listDir is the directory the lister is given for parent: listPath's,
+// except that a Windows server's drive path is listed in the form its SFTP
+// names it, /C:/Users/x/, whatever separators were typed.
+func (f *projectForm) listDir(parent string) string {
+	if !f.winLocal() && f.winPath() && remotepath.Drive(parent) != "" {
+		return strings.TrimSuffix(remotepath.ToSFTP(parent), "/") + "/"
+	}
+	return listPath(parent, f.winLocal())
+}
+
 // winLocal reports whether the path is one of a Windows laptop's own files,
 // the only paths with backslashes: the server is this machine and it runs
 // Windows. A server reached over ssh has POSIX paths whatever the laptop is.
@@ -1017,12 +1044,12 @@ func (f *projectForm) listAhead() tea.Cmd {
 	if f.files == nil || f.edit != nil {
 		return nil
 	}
-	parent, part := splitPath(f.path.value, f.winLocal())
-	if _, ok := f.listings[parent]; ok || driveRelative(parent, part, f.winLocal()) {
+	parent, part := splitPath(f.path.value, f.winPath())
+	if _, ok := f.listings[parent]; ok || driveRelative(parent, part, f.winPath()) {
 		return nil
 	}
 	f.listings[parent] = listing{}
-	conn, files, list := f.conn, f.files, listPath(parent, f.winLocal())
+	conn, files, list := f.conn, f.files, f.listDir(parent)
 	return f.w.do(func(ctx context.Context) tea.Msg {
 		dirs, err := files.ListDirs(ctx, list)
 		return listedMsg{conn, parent, dirs, err}
@@ -1043,16 +1070,16 @@ func (f *projectForm) candidates() []string {
 	if !f.path.atEnd() {
 		return nil // completion works at the end of the path only
 	}
-	parent, part := splitPath(f.path.value, f.winLocal())
+	parent, part := splitPath(f.path.value, f.winPath())
 	l := f.listings[parent]
-	if !l.done || l.err != nil || part == "~" && parent == "" || driveRelative(parent, part, f.winLocal()) {
+	if !l.done || l.err != nil || part == "~" && parent == "" || driveRelative(parent, part, f.winPath()) {
 		return nil
 	}
 	var found []string
 	for _, d := range l.dirs {
 		hidden := strings.HasPrefix(d, ".") && !strings.HasPrefix(part, ".") ||
-			f.winLocal() && hiddenWindowsDir(d)
-		if hasNamePrefix(d, part, f.winLocal()) && !hidden {
+			f.winPath() && hiddenWindowsDir(d)
+		if hasNamePrefix(d, part, f.winPath()) && !hidden {
 			found = append(found, d)
 		}
 	}
@@ -1070,8 +1097,8 @@ func (f *projectForm) suggestion() string {
 
 // accept puts the suggestion in the path, as a directory.
 func (f *projectForm) accept() tea.Cmd {
-	parent, _ := splitPath(f.path.value, f.winLocal())
-	f.path.set(parent + f.suggestion() + pathSep(parent, f.winLocal()))
+	parent, _ := splitPath(f.path.value, f.winPath())
+	f.path.set(parent + f.suggestion() + pathSep(parent, f.winPath()))
 	return f.edited()
 }
 
@@ -1082,20 +1109,20 @@ func (f *projectForm) tab() tea.Cmd {
 		f.listNote = "Move to the end of the path to complete." // the path is the only field of its step
 		return nil
 	}
-	parent, part := splitPath(f.path.value, f.winLocal())
+	parent, part := splitPath(f.path.value, f.winPath())
 	switch {
 	case f.suggestion() != "":
 		return f.accept()
 	case isDirName(parent, part):
-		f.path.set(f.path.value + pathSep(parent, f.winLocal()))
+		f.path.set(f.path.value + pathSep(parent, f.winPath()))
 		return f.edited()
-	case driveRelative(parent, part, f.winLocal()):
+	case driveRelative(parent, part, f.winPath()):
 		f.listNote = "no directories match"
 		return nil
 	}
 	f.seq = nextSeq()
 	f.busy, f.listNote = "Listing…", ""
-	seq, files, list := f.seq, f.files, listPath(parent, f.winLocal())
+	seq, files, list := f.seq, f.files, f.listDir(parent)
 	return f.w.do(func(ctx context.Context) tea.Msg {
 		dirs, err := files.ListDirs(ctx, list)
 		return completedMsg{seq, parent, part, dirs, err}
@@ -1139,7 +1166,7 @@ func (f *projectForm) discover() tea.Cmd {
 	if f.srv.Name == config.LocalServer {
 		where = "on this machine"
 	}
-	f.busy, f.err = "Reading "+clean(f.resolved)+" "+where+"…", ""
+	f.busy, f.err = "Reading "+clean(f.shownPath(f.resolved))+" "+where+"…", ""
 	seq, files, p := f.seq, f.files, f.resolved
 	return f.w.do(func(ctx context.Context) tea.Msg {
 		d, err := files.Discover(ctx, p)
@@ -1427,17 +1454,17 @@ func (f *projectForm) lines(width int) []string {
 	case projectStepPath:
 		if f.edit != nil {
 			lines = append(lines, field("server", clean(f.srv.Name), width)...)
-			lines = append(lines, field("path", clean(f.resolved), width)...)
+			lines = append(lines, field("path", clean(f.shownPath(f.resolved)), width)...)
 			break
 		}
 		focused := f.busy == "" && f.files != nil
 		ghost := "" // the rest of the suggestion, after the path
 		if s := f.suggestion(); focused && s != "" {
-			parent, part := splitPath(f.path.value, f.winLocal())
+			parent, part := splitPath(f.path.value, f.winPath())
 			if len(part) > len(s) {
 				part = s
 			}
-			ghost = styleDim.Render(clean(s[len(part):] + pathSep(parent, f.winLocal())))
+			ghost = styleDim.Render(clean(s[len(part):] + pathSep(parent, f.winPath())))
 		}
 		lines = append(lines, field("path", f.path.viewTaggedThen(focused, pathField, pathField, ghost), width)...)
 		if c := f.candidates(); focused && len(c) > 1 {
@@ -1507,7 +1534,7 @@ func (f *projectForm) lines(width int) []string {
 			server = clean(f.srv.Name) + styleDim.Render(" (ssh "+clean(f.srv.SSHHost)+")")
 		}
 		lines = append(lines, field("server", server, width)...)
-		lines = append(lines, field("path", clean(f.resolved), width)...)
+		lines = append(lines, field("path", clean(f.shownPath(f.resolved)), width)...)
 		lines = append(lines, field("name", clean(f.name.value), width)...)
 		lines = append(lines, field("alias", styleBeacon.Render("https://"+clean(f.alias.value)), width)...)
 		for i, r := range f.project().Routes { // as they are saved
@@ -1553,7 +1580,7 @@ func (f *projectForm) summary(width int) []string {
 		server = clean(f.srv.Name)
 	}
 	lines := field("server", server, width)
-	lines = append(lines, field("path", clean(f.resolved), width)...)
+	lines = append(lines, field("path", clean(f.shownPath(f.resolved)), width)...)
 	if f.step > projectStepPresets && len(f.enabled) > 0 {
 		lines = append(lines, field("presets", clean(strings.Join(f.enabled, ", ")), width)...)
 	}
