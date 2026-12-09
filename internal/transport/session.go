@@ -293,8 +293,9 @@ type Health struct {
 	// AgentProblem is the kind of problem AgentErr describes.
 	AgentProblem AgentProblem
 	// AgentLoopback is whether AgentErr is about a Windows server's forward
-	// from a loopback port, not the socket.
-	AgentLoopback bool
+	// from a loopback port, not the socket. Only the doctor reads it, so it
+	// stays out of the API.
+	AgentLoopback bool `json:"-"`
 	// Problem is why the session is not connected, as a message whose
 	// title is LastError; nil while it is connected or has no error.
 	Problem *report.Message
