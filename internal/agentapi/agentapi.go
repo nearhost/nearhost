@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nearhost/nearhost/internal/doctor"
@@ -280,9 +281,12 @@ type change struct{ name, sha string }
 // listener is where one origin is served: a Unix socket at path, or a
 // loopback port at addr, whose requests must carry token.
 type listener struct {
-	path  string
-	addr  string
-	token string
+	path string
+	addr string
+	// token is what a request to a loopback listener must carry. It is
+	// swapped by RenewLoopback while the listener serves, so requireToken
+	// reads it on each request.
+	token atomic.Pointer[string]
 	srv   *http.Server
 	l     net.Listener
 }
@@ -499,36 +503,68 @@ const noToken = "this request has no valid Nearhost token: update the Nearhost s
 // X-Nearhost-Token header. Any process on this machine can connect to the
 // port, so a request without the token is refused: only one that came
 // through nearhost's own forward has it. Listening again for an origin
-// already on a loopback port returns the same address and token; one on a
-// socket moves to a port.
+// already on a loopback port returns the same address and its current
+// token; one on a socket moves to a port.
+//
+// Each origin has a listener and token of its own, so the requests on a
+// port are always that origin's, and renewing one origin's token leaves
+// every other server's alone.
 func (s *Server) ListenLoopback(origin string) (addr, token string, err error) {
-	s.mu.Lock()
-	if cur := s.listeners[origin]; cur != nil && cur.addr != "" {
-		s.mu.Unlock()
-		return cur.addr, cur.token, nil
-	}
-	s.mu.Unlock()
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
+	return s.listenLoopback(origin, false)
+}
+
+// RenewLoopback is ListenLoopback with a fresh token: the one it returns
+// replaces the origin's last, which is refused from then on. It is called
+// on each connect to a Windows server. Its port is the forward's only
+// while the forward is up: once it drops, another account on the server
+// can bind the port and catch the token the skill sends there, and that
+// token must be no use after the reconnect.
+func (s *Server) RenewLoopback(origin string) (addr, token string, err error) {
+	return s.listenLoopback(origin, true)
+}
+
+func (s *Server) listenLoopback(origin string, renew bool) (addr, token string, err error) {
+	token, err = newToken()
+	if err != nil {
 		return "", "", err
 	}
-	token = hex.EncodeToString(b)
+	s.mu.Lock()
+	if cur := s.listeners[origin]; cur != nil && cur.addr != "" {
+		if renew {
+			cur.token.Store(&token)
+		}
+		addr, token = cur.addr, *cur.token.Load()
+		s.mu.Unlock()
+		return addr, token, nil
+	}
+	s.mu.Unlock()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", "", err
 	}
 	addr = l.Addr().String()
-	if err := s.serve(origin, l, &listener{addr: addr, token: token}, requireToken(token, s.handler)); err != nil {
+	ln := &listener{addr: addr}
+	ln.token.Store(&token)
+	if err := s.serve(origin, l, ln, requireToken(ln, s.handler)); err != nil {
 		return "", "", err
 	}
 	return addr, token, nil
 }
 
-// requireToken serves next only to requests that carry token, compared in
-// constant time so the time taken tells nothing of it.
-func requireToken(token string, next http.Handler) http.Handler {
-	want := []byte(token)
+// newToken is a loopback listener's token: 32 random bytes in hex.
+func newToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// requireToken serves next only to requests that carry ln's current token,
+// compared in constant time so the time taken tells nothing of it.
+func requireToken(ln *listener, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		want := []byte(*ln.token.Load())
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get(tokenHeader)), want) != 1 {
 			fail(w, http.StatusUnauthorized, report.Errorf(report.AgentNoToken, "%s", noToken))
 			return

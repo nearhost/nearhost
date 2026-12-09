@@ -155,7 +155,9 @@ func errorCases() []errCase {
 		{name: "no such call", run: get("mini", "/v1/nope"), status: 404, text: "no such call; GET /v1 says which API this is"},
 		{name: "no token", run: func(_ *testing.T, e *errEnv) *httptest.ResponseRecorder {
 			w := httptest.NewRecorder()
-			requireToken("secret", e.s.handler).ServeHTTP(w, request("mini", "GET", "/v1", ""))
+			ln, secret := &listener{}, "secret"
+			ln.token.Store(&secret)
+			requireToken(ln, e.s.handler).ServeHTTP(w, request("mini", "GET", "/v1", ""))
 			return w
 		}, status: 401, text: "this request has no valid Nearhost token: update the Nearhost skill on this machine"},
 		{name: "no project holds", run: get("mini", "/v1/projects"+query("path", "/home/dev/elsewhere")), status: 404,

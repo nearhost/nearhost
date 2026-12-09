@@ -59,7 +59,9 @@ type AgentForward struct {
 	// that turns out to run Windows, and returns its address and the token
 	// a request there must carry: the server's port is forwarded to it.
 	// It is called on each connect to such a server, so it returns the
-	// same listener each time. nil forwards the socket whatever the server
+	// same listener each time, but with a fresh token that replaces the
+	// last: once the forward drops, another account on the server can
+	// bind its port and catch the token sent there. nil forwards the socket whatever the server
 	// runs, and the server is not asked what it runs.
 	Loopback func() (local, token string, err error)
 }

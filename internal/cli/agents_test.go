@@ -1297,8 +1297,16 @@ func TestWindowsForwardRefusesARequestWithoutTheToken(t *testing.T) {
 	if status, _ := get(token); status != http.StatusOK {
 		t.Fatalf("with the token: %d", status)
 	}
-	// Each connect asks again, and gets the same listener.
-	if again, againToken, err := f.Loopback(); err != nil || again != local || againToken != token {
+	// Each connect asks again, and gets the same listener with a fresh
+	// token: one caught on the server's port while it was away is refused.
+	again, againToken, err := f.Loopback()
+	if err != nil || again != local || againToken == token || againToken == "" {
 		t.Fatalf("again: %q, %q, %v", again, againToken, err)
+	}
+	if status, _ := get(token); status != http.StatusUnauthorized {
+		t.Fatalf("with the last connect's token: %d", status)
+	}
+	if status, _ := get(againToken); status != http.StatusOK {
+		t.Fatalf("with this connect's token: %d", status)
 	}
 }

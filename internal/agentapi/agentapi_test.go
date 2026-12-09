@@ -1560,3 +1560,48 @@ func TestHelloNamesTheMachine(t *testing.T) {
 		t.Errorf("machine %v", out["machine"])
 	}
 }
+
+// A Windows server's port is the forward's only while it is up: once it
+// drops, another account there can bind it and catch the token the skill
+// sends. Each connect renews the token, so one caught while the server was
+// away is refused after the reconnect.
+func TestRenewLoopbackRefusesTheOldToken(t *testing.T) {
+	s, _, _, _, _ := newServer(t, false)
+	addr, old, err := s.ListenLoopback("leto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, otherToken, err := s.ListenLoopback("hera")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr2, renewed, err := s.RenewLoopback("leto")
+	if err != nil || addr2 != addr || renewed == old || len(renewed) != 64 {
+		t.Fatalf("renewed: %q %q %v, first %q %q", addr2, renewed, err, addr, old)
+	}
+	if status, _ := loopbackGet(t, addr, old, "GET", "/v1", ""); status != http.StatusUnauthorized {
+		t.Fatalf("the old token after a renewal: %d", status)
+	}
+	if status, out := loopbackGet(t, addr, renewed, "GET", "/v1", ""); status != http.StatusOK || out["origin"] != "leto" {
+		t.Fatalf("the new token: %d %v", status, out)
+	}
+	// Each origin has its own listener and token: hera's is untouched.
+	if status, _ := loopbackGet(t, other, otherToken, "GET", "/v1", ""); status != http.StatusOK {
+		t.Fatalf("hera's token after leto's renewal: %d", status)
+	}
+	// ListenLoopback hands out the current token, not the first.
+	if _, cur, _ := s.ListenLoopback("leto"); cur != renewed {
+		t.Fatalf("ListenLoopback after a renewal: %q, want %q", cur, renewed)
+	}
+}
+
+func TestRenewLoopbackListensForANewOrigin(t *testing.T) {
+	s, _, _, _, _ := newServer(t, false)
+	addr, token, err := s.RenewLoopback("leto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := loopbackGet(t, addr, token, "GET", "/v1", ""); status != http.StatusOK {
+		t.Fatalf("a first renewal: %d", status)
+	}
+}
