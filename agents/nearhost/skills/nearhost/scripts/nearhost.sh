@@ -27,7 +27,9 @@
 #
 # --on H runs the command on H, an SSH host this machine reaches, where the
 # dev server runs: the script sends itself there and Nearhost lists the
-# passthrough under that server. When SSH cannot reach H, it exits 2.
+# passthrough under that server. A Windows host, which has no sh, gets
+# nearhost.ps1, from beside this script, instead. When SSH cannot reach H,
+# it exits 2.
 
 set -u
 
@@ -594,7 +596,8 @@ check_host() {
 # the requester and session from here, and exits with its status. Its
 # output passes through, but for an SSH failure, which exits 2. When CMD
 # opened a passthrough there, or asked for one, the session's marker here
-# gains HOST, so the session's end closes it.
+# gains HOST, so the session's end closes it. A Windows host, which has no
+# sh, runs nearhost.ps1 instead, with run_windows.
 run_on() {
 	host=$1
 	shift
@@ -612,7 +615,11 @@ run_on() {
 	# POSIX (fish, csh), so it is the constant sh -s and nothing else. The
 	# arguments go on stdin ahead of the script, where sh reads them. ssh's
 	# stderr is caught to tell its own failure apart, and its stdout to see
-	# what the command did; both are passed on.
+	# what the command did; both are passed on. A Windows host's shell, cmd
+	# or PowerShell, says sh is not recognized: the subshell then exits
+	# with win_host, a status neither nearhost.sh nor sh gives, and says
+	# nothing.
+	win_host=125
 	rc=0
 	out=$(
 		rc=0
@@ -621,9 +628,21 @@ run_on() {
 			first=$(printf '%s\n' "$err" | sed -n '1p')
 			die 2 "SSH could not reach $host: ${first:-ssh exited with status 255}"
 		fi
+		if [ "$rc" -ne 0 ]; then
+			case $err in
+			*"is not recognized"*) exit "$win_host" ;;
+			esac
+		fi
 		[ -n "$err" ] && printf '%s\n' "$err" >&2
 		exit "$rc"
 	) || rc=$?
+	target="ssh $ssh $host"
+	if [ "$rc" -eq "$win_host" ]; then
+		run_windows "$ssh" "$host" "$@"
+		out=$WIN_OUT
+		rc=$WIN_RC
+		target="ssh-win $ssh $host"
+	fi
 	[ -n "$out" ] && printf '%s\n' "$out"
 	if [ "$rc" -eq 0 ]; then
 		# As here: a passthrough that opened, or one the user is asked about,
@@ -631,11 +650,82 @@ run_on() {
 		case $1:$(field state "$out") in
 		passthrough:open | passthrough: | passthrough-wait:open)
 			SESSION=$(session)
-			save_session "ssh $ssh $host"
+			save_session "$target"
 			;;
 		esac
 	fi
 	exit "$rc"
+}
+
+# win_word ARGS... prints ARGS joined by NUL in base64url without padding:
+# one word that cmd and PowerShell, which each re-parse a command line and
+# quote differently, pass on as it is, for nearhost.ps1 to decode.
+win_word() {
+	{
+		printf '%s' "$1"
+		shift
+		for arg in "$@"; do
+			printf '\000%s' "$arg"
+		done
+	} | base64 | tr -d '\n=' | tr '+/' '-_'
+}
+
+# win_command ARGS... prints the command that runs nearhost.ps1's ARGS on a
+# Windows host, as --on, from the copy copy_windows made in .nearhost there.
+win_command() {
+	printf 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .nearhost\\nearhost-%s.ps1 --remote --args-b64 %s' \
+		"$API" "$(win_word "$(requester)" "$(session)" "$@")"
+}
+
+# copy_windows SSH HOST copies nearhost.ps1, beside this script, to HOST's
+# .nearhost, where Nearhost keeps its files once it has connected, or exits
+# 2. Without that folder the copy fails, and it is made, with SSH, first.
+copy_windows() {
+	ps1=$(dirname "$0")/nearhost.ps1
+	[ -f "$ps1" ] || die 1 "--on $2 needs nearhost.ps1 beside this script, at $ps1, as $2 is a Windows host"
+	# A path that is not absolute starts ./, so scp cannot read a colon in
+	# it as a host's.
+	case $ps1 in
+	/*) ;;
+	*) ps1=./$ps1 ;;
+	esac
+	scp=$(command -v scp 2>/dev/null) || die 2 "scp is needed for --on a Windows host and is not installed here."
+	dest="$2:.nearhost/nearhost-$API.ps1"
+	"$scp" -q -o BatchMode=yes -o ConnectTimeout=5 "$ps1" "$dest" </dev/null >/dev/null 2>&1 && return 0
+	# shellcheck disable=SC2016 # $HOME is for PowerShell on the host.
+	"$1" -o BatchMode=yes -o ConnectTimeout=5 -- "$2" 'powershell -NoProfile -Command "New-Item -ItemType Directory -Force $HOME\.nearhost | Out-Null"' </dev/null >/dev/null 2>&1
+	err=$("$scp" -q -o BatchMode=yes -o ConnectTimeout=5 "$ps1" "$dest" </dev/null 2>&1 >/dev/null) && return 0
+	first=$(printf '%s\n' "$err" | sed -n '1p')
+	die 2 "SSH could not copy nearhost.ps1 to $2: ${first:-scp failed}"
+}
+
+# run_windows SSH HOST ARGS... runs nearhost.ps1's ARGS on HOST, a Windows
+# host, from a fresh copy, and sets WIN_OUT to what it printed and WIN_RC to
+# its status, passing its stderr on. A Windows host's sshd gives the
+# command's status as 0 or 1, so the status is the one nearhost.ps1 prints
+# last, nearhost-exit:N, and a run without it did not finish: that exits 2.
+run_windows() {
+	rw_ssh=$1
+	rw_host=$2
+	shift 2
+	command -v base64 >/dev/null 2>&1 || die 2 "base64 is needed for --on a Windows host and is not installed here."
+	copy_windows "$rw_ssh" "$rw_host"
+	rw_cmd=$(win_command "$@")
+	WIN_OUT=$(
+		rc=0
+		# shellcheck disable=SC2086 # rw_cmd is words that need no quoting.
+		{ err=$("$rw_ssh" -o BatchMode=yes -o ConnectTimeout=5 -- "$rw_host" $rw_cmd </dev/null 2>&1 1>&3 3>&-) || rc=$?; } 3>&1
+		if [ "$rc" -eq 255 ]; then
+			first=$(printf '%s\n' "$err" | sed -n '1p')
+			die 2 "SSH could not reach $rw_host: ${first:-ssh exited with status 255}"
+		fi
+		[ -n "$err" ] && printf '%s\n' "$err" >&2
+		exit 0
+	) || exit $?
+	WIN_OUT=$(printf '%s\n' "$WIN_OUT" | tr -d '\r')
+	WIN_RC=$(printf '%s\n' "$WIN_OUT" | sed -n '$s/^nearhost-exit:\([0-9][0-9]*\)$/\1/p')
+	[ -n "$WIN_RC" ] || die 2 "--on $rw_host ran, but Nearhost's script there did not finish"
+	WIN_OUT=$(printf '%s\n' "$WIN_OUT" | sed '$d')
 }
 
 # remote_input ARGS... prints what run_on sends to sh -s: a line setting the
@@ -831,16 +921,32 @@ runnable() {
 	esac
 }
 
-# close_ssh SSH HOST SESSION closes SESSION's passthroughs on HOST, running
-# this script there with SSH, and fails unless it confirms that. Sent TERM,
-# it ends the ssh too.
+# close_ssh SSH HOST SESSION [WIN] closes SESSION's passthroughs on HOST,
+# running this script there with SSH, and fails unless it confirms that.
+# With WIN set, HOST is a Windows host: nearhost.ps1, which the passthrough's
+# --on copied there, runs it, and only its last line, nearhost-exit:0,
+# confirms it, which is kept in a file to read. Sent TERM, it ends the ssh
+# too.
 close_ssh() {
 	cs=""
-	trap 'if [ -n "$cs" ]; then kill "$cs" 2>/dev/null; fi; exit 1' TERM
+	co=""
+	trap 'if [ -n "$cs" ]; then kill "$cs" 2>/dev/null; fi; [ -z "$co" ] || rm -f "$co"; exit 1' TERM
 	ssh_bin=$(runnable "$1")
-	remote_input passthrough-close --session "$3" | "$ssh_bin" -o BatchMode=yes -o ConnectTimeout=2 -- "$2" 'sh -s' &
+	if [ -z "${4:-}" ]; then
+		remote_input passthrough-close --session "$3" | "$ssh_bin" -o BatchMode=yes -o ConnectTimeout=2 -- "$2" 'sh -s' &
+		cs=$!
+		wait "$cs"
+		return
+	fi
+	co=$(mktemp 2>/dev/null) || return 1
+	cc=$(win_command passthrough-close --session "$3")
+	# shellcheck disable=SC2086 # cc is words that need no quoting.
+	"$ssh_bin" -o BatchMode=yes -o ConnectTimeout=2 -- "$2" $cc </dev/null >"$co" 2>/dev/null &
 	cs=$!
 	wait "$cs"
+	last=$(sed -n '$p' "$co" | tr -d '\r')
+	rm -f "$co"
+	[ "$last" = nearhost-exit:0 ]
 }
 
 # close_session SESSION closes SESSION's passthroughs at every target in its
@@ -860,8 +966,15 @@ close_session() {
 			(close_socket "$line" "$1") </dev/null >/dev/null 2>&1 &
 			job=$!
 			;;
-		"ssh "*)
-			rest=${line#ssh }
+		"ssh "* | "ssh-win "*)
+			win=""
+			case $line in
+			"ssh-win "*)
+				win=1
+				rest=${line#ssh-win }
+				;;
+			*) rest=${line#ssh } ;;
+			esac
 			host=${rest##* }
 			bin=${rest% *}
 			if [ "$bin" != "$rest" ] && good_host "$host"; then
@@ -870,7 +983,7 @@ close_session() {
 				case $bin in
 				/* | [A-Za-z]:[\\/]*)
 					if [ -f "$0" ] && [ -r "$0" ]; then
-						(close_ssh "$bin" "$host" "$1") </dev/null >/dev/null 2>&1 &
+						(close_ssh "$bin" "$host" "$1" "$win") </dev/null >/dev/null 2>&1 &
 					else
 						(exit 1) &
 					fi

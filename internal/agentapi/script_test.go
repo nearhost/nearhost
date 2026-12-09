@@ -3,6 +3,7 @@ package agentapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1941,24 +1942,30 @@ func fakeSSHWith(t *testing.T, shell scriptShell, home, body string) string {
 // reach the test's Nearhost when it has one, the test skips, or fails in CI.
 func fakeSSHIn(t *testing.T, shell scriptShell, home, dir, body string) string {
 	t.Helper()
+	return fakeCommandIn(t, shell, home, dir, "ssh", ": >'"+filepath.Join(home, "ssh-ran")+"'\n", body)
+}
+
+// fakeCommandIn puts a command name in dir that runs first, then body, as
+// fakeSSHIn does for ssh, and returns the PATH to run shell's script with.
+func fakeCommandIn(t *testing.T, shell scriptShell, home, dir, name, first, body string) string {
+	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ran := ": >'" + filepath.Join(home, "ssh-ran") + "'\n"
 	if runtime.GOOS != "windows" {
-		if err := os.WriteFile(fakeSSHPath(dir), []byte("#!/bin/sh\n"+ran+body), 0o755); err != nil {
+		if err := os.WriteFile(fakeCommandPath(dir, name), []byte("#!/bin/sh\n"+first+body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		return "PATH=" + dir + ":/usr/bin:/bin"
 	}
 	sh, dirs := gitSh(t, home)
-	script := filepath.Join(dir, "ssh.sh")
-	src := ran + "sed 's/\\[ -S /[ -e /g' | {\n" + body + "\n}\n"
+	script := filepath.Join(dir, name+".sh")
+	src := first + "sed 's/\\[ -S /[ -e /g' | {\n" + body + "\n}\n"
 	if err := os.WriteFile(script, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cmd := "@set \"PATH=" + dirs + ";%PATH%\"\r\n@\"" + sh + "\" \"" + script + "\" %*\r\n@exit %ERRORLEVEL%\r\n"
-	if err := os.WriteFile(fakeSSHPath(dir), []byte(cmd), 0o755); err != nil {
+	if err := os.WriteFile(fakeCommandPath(dir, name), []byte(cmd), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	path := ""
@@ -1973,10 +1980,15 @@ func fakeSSHIn(t *testing.T, shell scriptShell, home, dir, body string) string {
 // fakeSSHPath is the fake ssh fakeSSHIn puts in dir, as Get-Command ssh
 // finds it.
 func fakeSSHPath(dir string) string {
+	return fakeCommandPath(dir, "ssh")
+}
+
+// fakeCommandPath is the fake command name fakeCommandIn puts in dir.
+func fakeCommandPath(dir, name string) string {
 	if runtime.GOOS == "windows" {
-		return filepath.Join(dir, "ssh.cmd")
+		return filepath.Join(dir, name+".cmd")
 	}
-	return filepath.Join(dir, "ssh")
+	return filepath.Join(dir, name)
 }
 
 // gitSh finds Git for Windows' sh, before the scripts' PATH drops it, and
@@ -2147,6 +2159,293 @@ func TestScriptRefusesRemoteFromATerminal(t *testing.T) {
 		r = shell.run(t, home, []string{"SSH_CONNECTION=fake"}, "--remote", "../x", "s1", "passthrough", "3000")
 		if r.code != 1 || r.stdout != "" {
 			t.Fatalf("--remote with a bad requester: %+v", r)
+		}
+	})
+}
+
+// winRun is what --on sends a Windows host to run nearhost.ps1, but for
+// the word that carries the arguments, and winMkdir what it sends to make
+// .nearhost there when the copy finds none.
+const (
+	winRun   = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .nearhost\nearhost-1.ps1 --remote --args-b64`
+	winMkdir = `powershell -NoProfile -Command "New-Item -ItemType Directory -Force $HOME\.nearhost | Out-Null"`
+)
+
+// shWord is s single-quoted for sh.
+func shWord(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// fakeWindowsHost puts in home/bin an ssh and an scp that answer as those
+// of a Windows host, hera, whose default shell has no sh, sharing home as
+// its home folder. ssh notes each command it is given in home/ssh-cmds and
+// answers sh -s as PowerShell 7 does, that sh is not recognized. scp notes
+// its arguments in home/scp-args and copies to hera's .nearhost, failing
+// while there is none; winMkdir makes it. For winRun, ssh notes the
+// arguments' word in home/win-b64 and runs run, with the word in $B64 and
+// the copied script in $PS1, and its status comes back as 0 or 1, as a
+// Windows host flattens it. It returns the PATH to run shell's script with.
+func fakeWindowsHost(t *testing.T, shell scriptShell, home, run string) string {
+	t.Helper()
+	bin := filepath.Join(home, "bin")
+	dir := filepath.Join(home, ".nearhost")
+	ps1 := filepath.Join(dir, "nearhost-1.ps1")
+	fakeCommandIn(t, shell, home, bin, "scp", "", `while [ $# -gt 0 ]; do
+	case $1 in
+	-o) shift 2 ;;
+	-*) shift ;;
+	*) break ;;
+	esac
+done
+printf '%s\n' "$@" >>`+shWord(filepath.Join(home, "scp-args"))+`
+if [ "$2" != hera:.nearhost/nearhost-1.ps1 ]; then
+	echo "scp: no such file: $2" >&2
+	exit 1
+fi
+if [ ! -d `+shWord(dir)+` ]; then
+	echo 'scp: dest open ".nearhost/nearhost-1.ps1": No such file or directory' >&2
+	exit 1
+fi
+cp "$1" `+shWord(ps1)+`
+`)
+	return fakeSSHWith(t, shell, home, `while [ $# -gt 0 ]; do
+	case $1 in
+	-o) shift 2 ;;
+	--) shift; break ;;
+	-*) shift ;;
+	*) break ;;
+	esac
+done
+shift
+printf '%s\n' "$*" >>`+shWord(filepath.Join(home, "ssh-cmds"))+`
+if [ "$*" = 'sh -s' ]; then
+	cat >/dev/null
+	echo "sh: The term 'sh' is not recognized as a name of a cmdlet, function, script file, or executable program." >&2
+	exit 1
+fi
+if [ "$*" = `+shWord(winMkdir)+` ]; then
+	mkdir -p `+shWord(dir)+`
+	exit 0
+fi
+case "$# $*" in
+`+shWord("10 "+winRun+" ")+`*) ;;
+*)
+	echo 'fake host: not a command --on sends' >&2
+	exit 1
+	;;
+esac
+for B64 do :; done
+printf '%s' "$B64" >`+shWord(filepath.Join(home, "win-b64"))+`
+PS1=`+shWord(ps1)+`
+rc=0
+(
+`+run+`
+) </dev/null || rc=$?
+[ "$rc" = 0 ] || exit 1
+`)
+}
+
+// heraHome makes .nearhost in home, as on a Windows host Nearhost has
+// connected to.
+func heraHome(t *testing.T, home string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(home, ".nearhost"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// realPS1 is the run for fakeWindowsHost that runs the copied nearhost.ps1
+// with pwsh, as powershell runs it on hera, or skips without pwsh, but in
+// CI, where the workflow installs it.
+func realPS1(t *testing.T) string {
+	t.Helper()
+	pwsh, err := exec.LookPath("pwsh")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("no pwsh to run nearhost.ps1 on the fake Windows host with")
+		}
+		t.Skip("no pwsh to run nearhost.ps1 on the fake Windows host with")
+	}
+	return `SSH_CONNECTION=fake POWERSHELL_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off ` + shWord(pwsh) +
+		` -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PS1" --remote --args-b64 "$B64"`
+}
+
+// winArgs decodes the word in home/win-b64: the arguments, joined by NUL.
+func winArgs(t *testing.T, home string) []string {
+	t.Helper()
+	word, err := os.ReadFile(filepath.Join(home, "win-b64"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^[A-Za-z0-9_-]+$`).Match(word) {
+		t.Fatalf("the arguments' word %q is not base64url without padding", word)
+	}
+	data, err := base64.RawURLEncoding.DecodeString(string(word))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(string(data), "\x00")
+}
+
+// A Windows host has no sh: --on copies nearhost.ps1 there and runs it with
+// powershell, and its status is the one the script's last line gives, as
+// the host flattens the command's own to 0 or 1.
+func TestScriptOnAWindowsHostCopiesAndRunsThePowerShellScript(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		run := realPS1(t)
+		home := shortDir(t)
+		_, p, g, _ := passScript(t, home, "mini", false)
+		g.tokens[[2]string{"mini", "claude-code"}] = "tok-x"
+		storeToken(t, home, "claude-code", "tok-x")
+		env := append([]string{fakeWindowsHost(t, shell, home, run)}, claudeEnv...)
+		r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera")
+		if r.code != 0 || !strings.Contains(r.stdout, `"state":"open"`) || strings.Contains(r.stdout, "nearhost-exit") || !json.Valid([]byte(r.stdout)) {
+			t.Fatalf("passthrough --on hera: %+v", r)
+		}
+		if opens := p.opened(); len(opens) != 1 || opens[0].Requester != "claude-code" || opens[0].Session != "s1" || opens[0].Remote != 3000 {
+			t.Fatalf("opened %+v", opens)
+		}
+		want, _ := os.ReadFile(psScript)
+		if got, err := os.ReadFile(filepath.Join(home, ".nearhost", "nearhost-1.ps1")); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("hera has %d bytes of nearhost.ps1, want %d: %v", len(got), len(want), err)
+		}
+		if args, err := os.ReadFile(filepath.Join(home, "scp-args")); err != nil || !strings.HasSuffix(string(args), "nearhost.ps1\nhera:.nearhost/nearhost-1.ps1\n") {
+			t.Fatalf("scp ran with %q: %v", args, err)
+		}
+		// The session's end closes it the Windows way, without sh -s first.
+		marker := filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1")
+		if data, err := os.ReadFile(marker); err != nil || string(data) != "ssh-win "+fakeSSHPath(filepath.Join(home, "bin"))+" hera\n" {
+			t.Fatalf("marker %q: %v", data, err)
+		}
+
+		// A refusal: no passthrough has the id.
+		r = shell.run(t, home, env, "passthrough-wait", "abc123", "--on", "hera")
+		if r.code != 1 || strings.Contains(r.stdout, "nearhost-exit") {
+			t.Fatalf("passthrough-wait --on hera of an unknown id: %+v", r)
+		}
+
+		// A status the host would flatten to 1: no Nearhost answers there.
+		// hera has no .nearhost yet, so it is made before the copy. On
+		// Windows the fake ssh is a .cmd, and cmd.exe reads the | in the
+		// command that makes it as a pipe, where ssh.exe passes it whole, so
+		// there the folder is made for it.
+		home = shortDir(t)
+		if runtime.GOOS == "windows" {
+			heraHome(t, home)
+		}
+		env = append([]string{fakeWindowsHost(t, shell, home, run)}, claudeEnv...)
+		r = shell.run(t, home, env, "passthrough", "3000", "--on", "hera")
+		if r.code != 2 || !strings.Contains(r.stderr, "No Nearhost reaches this server.") || r.stdout != "" {
+			t.Fatalf("passthrough --on hera with no Nearhost there: %+v", r)
+		}
+		if cmds, err := os.ReadFile(filepath.Join(home, "ssh-cmds")); runtime.GOOS != "windows" && (err != nil || !strings.Contains(string(cmds), "\n"+winMkdir+"\n")) {
+			t.Fatalf("ssh ran %q: %v", cmds, err)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".nearhost", "nearhost-1.ps1")); err != nil {
+			t.Fatalf("the copy after making .nearhost: %v", err)
+		}
+	})
+}
+
+// A run that ends without its last line, nearhost-exit:N, did not finish,
+// whatever the host's status.
+func TestScriptOnAWindowsHostWithoutTheMarkerFails(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		for _, run := range []string{`echo '{"state":"open"}'`, `echo '{"state":"open"}'; exit 1`, `echo 'nearhost-exit:0'; echo '{"state":"open"}'`} {
+			home := shortDir(t)
+			heraHome(t, home)
+			env := append([]string{fakeWindowsHost(t, shell, home, run)}, claudeEnv...)
+			r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera")
+			if r.code != 2 || !strings.Contains(r.stderr, "--on hera ran, but Nearhost's script there did not finish") {
+				t.Fatalf("%s: %+v", run, r)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1")); !os.IsNotExist(err) {
+				t.Fatalf("%s: marker written: %v", run, err)
+			}
+		}
+	})
+}
+
+// cmd and PowerShell each re-parse the command line, and quote differently,
+// so the arguments cross as one word that neither reads anything into.
+func TestScriptOnAWindowsHostSendsArgumentsWhole(t *testing.T) {
+	label := `my app's "x"`
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		heraHome(t, home)
+		env := append([]string{fakeWindowsHost(t, shell, home, `echo '{"state":"open"}'; echo nearhost-exit:0`)}, claudeEnv...)
+		r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera", "--label", label)
+		if r.code != 0 || r.stdout != "{\"state\":\"open\"}\n" {
+			t.Fatalf("%+v", r)
+		}
+		if got, want := winArgs(t, home), []string{"claude-code", "s1", "passthrough", "3000", "--label", label}; !slices.Equal(got, want) {
+			t.Fatalf("hera was sent %q, want %q", got, want)
+		}
+		// nearhost.ps1 there reads them back byte for byte.
+		run := realPS1(t)
+		home = shortDir(t)
+		_, p, g, _ := passScript(t, home, "mini", false)
+		g.tokens[[2]string{"mini", "claude-code"}] = "tok-x"
+		storeToken(t, home, "claude-code", "tok-x")
+		env = append([]string{fakeWindowsHost(t, shell, home, run)}, claudeEnv...)
+		if r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera", "--label", label); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		if opens := p.opened(); len(opens) != 1 || opens[0].Label != label || opens[0].Requester != "claude-code" || opens[0].Session != "s1" {
+			t.Fatalf("opened %+v", opens)
+		}
+	})
+}
+
+// A session marker's ssh-win line names a Windows host: its close goes
+// straight to nearhost.ps1 there, and counts only with nearhost-exit:0.
+func TestScriptClosesAWindowsOnSession(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		for _, tc := range []struct {
+			run    string
+			closed bool
+		}{{"echo nearhost-exit:0", true}, {"echo nearhost-exit:1", false}, {"exit 0", false}} {
+			home := shortDir(t)
+			env := []string{fakeWindowsHost(t, shell, home, tc.run), "CLAUDE_CODE_SESSION_ID=s1"}
+			marker := writeMarker(t, home, "s1", "ssh-win "+fakeSSHPath(filepath.Join(home, "bin"))+" hera")
+			r := shell.run(t, home, env, "passthrough-close", "--session", "s1")
+			if r.code != 0 || r.stdout != "" || r.stderr != "" {
+				t.Fatalf("%s: %+v", tc.run, r)
+			}
+			if cmds, err := os.ReadFile(filepath.Join(home, "ssh-cmds")); err != nil || !strings.HasPrefix(string(cmds), winRun+" ") || strings.Count(string(cmds), "\n") != 1 {
+				t.Fatalf("%s: ssh ran %q: %v", tc.run, cmds, err)
+			}
+			if got := winArgs(t, home); len(got) < 3 || !slices.Equal(got[len(got)-3:], []string{"passthrough-close", "--session", "s1"}) {
+				t.Fatalf("%s: hera was sent %q", tc.run, got)
+			}
+			if _, err := os.Stat(marker); os.IsNotExist(err) == !tc.closed {
+				t.Fatalf("%s: marker left %v, want closed %v", tc.run, err, tc.closed)
+			}
+		}
+
+		// nearhost.ps1 there closes the session's passthroughs. On Windows the
+		// fake host's pwsh, run by cmd.exe and Git for Windows' sh, may take
+		// longer to start than the close's 2.5 seconds.
+		if runtime.GOOS == "windows" {
+			return
+		}
+		run := realPS1(t)
+		home := shortDir(t)
+		_, p, g, _ := passScript(t, home, "mini", false)
+		g.tokens[[2]string{"mini", "claude-code"}] = "tok-x"
+		storeToken(t, home, "claude-code", "tok-x")
+		env := append([]string{fakeWindowsHost(t, shell, home, run)}, claudeEnv...)
+		if r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera"); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		if r := shell.run(t, home, env, "passthrough-close", "--session", "s1"); r.code != 0 || r.stdout != "" || r.stderr != "" {
+			t.Fatalf("close: %+v", r)
+		}
+		if len(p.closed()) != 1 {
+			t.Fatalf("closed %v", p.closed())
+		}
+		if _, err := os.Stat(filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1")); !os.IsNotExist(err) {
+			t.Fatalf("marker stayed: %v", err)
 		}
 	})
 }
