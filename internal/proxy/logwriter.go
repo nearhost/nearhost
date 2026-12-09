@@ -40,7 +40,12 @@ func SetSink(s LogSink) {
 	globalSink = s
 }
 
+// emit passes line to the sink with its secrets taken out (see
+// redactSecrets). Every line the proxy logs, Caddy's own through its log
+// writers and the standard log package and Nearhost's, comes this way, so no
+// sink sees a secret.
 func emit(alias, line string) {
+	line = redactSecrets(line)
 	sinkMu.RLock()
 	s := globalSink
 	sinkMu.RUnlock()

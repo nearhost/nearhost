@@ -1576,7 +1576,12 @@ export interface components {
             Server: string;
             /** @description The new state; empty unless this is a state change. */
             State: components["schemas"]["EngineState"] | "";
+            /** @description The text of the event. For a proxy log line, the line as the proxy wrote it, JSON for Caddy's lines; a client that shows the line uses Plain. */
             Message: string;
+            /** @description For a proxy log line, the short plain form that core.log shows ("GET /path 200 in 12ms", or "<level>: <message>…"). Absent for other events. */
+            Plain?: string;
+            /** @description For a proxy log line that Caddy wrote, its level, such as info, warn or error. Absent for any other line and for other events. */
+            Level?: string;
             /** @description The warning or error the event carries. */
             Report?: components["schemas"]["Message"] | null;
         };
