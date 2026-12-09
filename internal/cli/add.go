@@ -296,7 +296,7 @@ func runAdd(cmd *cobra.Command, b addBackend, flags addFlags, args []string) err
 		return err
 	}
 	if opened != project.Path && !strings.HasPrefix(project.Path, "~") {
-		fmt.Fprintf(out, "Read %s as %s on %s, since the shell turned ~ into this machine's home.\n\n", printable(project.ShownPath()), printable(remotepath.Display(opened)), printable(srv.Name))
+		fmt.Fprintf(out, "Read %s as %s on %s, since the shell turned ~ into this machine's home.\n\n", printable(project.ShownPath()), printable(config.Project{Server: srv.Name, Path: opened}.ShownPath()), printable(srv.Name))
 	}
 	project.Path = opened
 	// A name with characters a .test name can't hold, typed or from the
