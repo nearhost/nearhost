@@ -816,7 +816,9 @@ func (e *Engine) probeAddr(ctx context.Context, what string, port int, addr stri
 
 // proxyLog receives the proxy's log lines; alias is empty for its own logs.
 // A passthrough's access lines are dropped: it is no project, and nothing
-// shows a passthrough's log.
+// shows a passthrough's log. The event keeps the line in Message, as the TUI
+// and core.log read Caddy's JSON, and gives clients that show it as it is
+// the plain form in Plain and Caddy's level in Level.
 func (e *Engine) proxyLog(alias, line string) {
 	if strings.HasPrefix(alias, passthroughSiteAlias) {
 		return
@@ -827,7 +829,8 @@ func (e *Engine) proxyLog(alias, line string) {
 		project = name
 	}
 	e.mu.Unlock()
-	e.bus.Publish(Event{Project: project, Message: e.redactText(line)})
+	line = e.redactText(line)
+	e.bus.Publish(Event{Project: project, Message: line, Plain: proxy.PlainLog(line), Level: proxy.Level(line)})
 }
 
 // Shutdown stops every project, ends every SSH master and stops the proxy. If

@@ -26,6 +26,14 @@ type Event struct {
 	Server  string // empty for local projects and proxy-level events
 	State   State  // the new state; empty unless this is a state change
 	Message string
+	// Plain is, for a proxy log line, the short plain form that core.log
+	// shows ("GET /path 200 in 12ms", or "<level>: <message>…"); Message
+	// keeps the line as the proxy wrote it, JSON for Caddy's lines. Empty
+	// for other events.
+	Plain string `json:",omitempty"`
+	// Level is, for a proxy log line Caddy wrote, its level, such as "info"
+	// or "error"; empty for any other line and for other events.
+	Level string `json:",omitempty"`
 	// Report is the warning or error the event carries, with its code and
 	// fix; nil for an event that carries none. Its title is the reason in
 	// Message: the whole of a log line's, the part after "state: <state>: "
