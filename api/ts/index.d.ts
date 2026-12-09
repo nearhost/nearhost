@@ -1046,6 +1046,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/devices/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pair an app and get its token.
+         * @description Answered by the network host at `/api/v1/devices/pair`, not by the control
+         *     socket, and the one route there that needs no credential. The body is JSON:
+         *     the code `POST /v1/pair` gave, and a name. The app sends the returned `token`
+         *     as `Authorization: Bearer` on every later request. A wrong, used or expired
+         *     code answers 400 with `pair.code-invalid`; too many tries answer 429 with
+         *     `pair.too-many-tries`. A body that is not JSON answers 403 with
+         *     `proxy.api-write-refused`.
+         */
+        post: operations["pairApp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{name}": {
         parameters: {
             query?: never;
@@ -1674,6 +1700,22 @@ export interface components {
             machine: string;
             /** @description Whether the core opens what agents show in a browser on its own machine. False on a networked core unless `network.open_locally` is set: the app shows those things instead. */
             opensLinks: boolean;
+        };
+        /** @description The code and the name an app pairs with. */
+        PairRequest: {
+            /** @description The pairing code the core showed. */
+            code: string;
+            /** @description What the device is called. Control characters are dropped and it is cut to 64 characters; empty becomes `device`. */
+            name: string;
+        };
+        /** @description The token of a newly paired device. */
+        PairResult: {
+            /** @description The device's token, sent as `Authorization: Bearer`. */
+            token: string;
+            /** @description The name the device was paired under. */
+            device: string;
+            /** @description This machine's name; empty when unknown. */
+            machine: string;
         };
         /** @description The change to accept or decline. The Go handler decodes an unnamed struct. */
         ChangeRequest: {
@@ -3423,6 +3465,49 @@ export interface operations {
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];
             default: components["responses"]["ActionFailed"];
+        };
+    };
+    pairApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairRequest"];
+            };
+        };
+        responses: {
+            /** @description The device is paired. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description The body is not JSON. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many tries from this client. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     revokeDevice: {
