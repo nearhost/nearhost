@@ -641,7 +641,7 @@ run_on() {
 		run_windows "$ssh" "$host" "$@"
 		out=$WIN_OUT
 		rc=$WIN_RC
-		target="ssh-win $ssh $host"
+		target="ssh-win $WIN_ID $ssh $host"
 	fi
 	[ -n "$out" ] && printf '%s\n' "$out"
 	if [ "$rc" -eq 0 ]; then
@@ -670,16 +670,45 @@ win_word() {
 	} | base64 | tr -d '\n=' | tr '+/' '-_'
 }
 
-# win_command ARGS... prints the command that runs nearhost.ps1's ARGS on a
-# Windows host, as --on, from the copy copy_windows made in .nearhost there.
+# win_command ID ARGS... prints the command that runs nearhost.ps1's ARGS
+# on a Windows host, as --on, from the copy copy_windows made in .nearhost
+# there, named by its ID.
 win_command() {
-	printf 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .nearhost\\nearhost-%s.ps1 --remote --args-b64 %s' \
-		"$API" "$(win_word "$(requester)" "$(session)" "$@")"
+	wc_id=$1
+	shift
+	printf 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .nearhost\\nearhost-%s-%s.ps1 --remote --args-b64 %s' \
+		"$API" "$wc_id" "$(win_word "$(requester)" "$(session)" "$@")"
+}
+
+# win_id FILE prints FILE's id: the first 12 hex digits of its SHA-256, or
+# fails without a tool to hash it with.
+win_id() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		wi=$(sha256sum <"$1") || return 1
+	elif command -v shasum >/dev/null 2>&1; then
+		wi=$(shasum -a 256 <"$1") || return 1
+	else
+		return 1
+	fi
+	wi=$(printf '%s' "$wi" | cut -c1-12)
+	plain_id "$wi" || return 1
+	printf '%s' "$wi"
+}
+
+# plain_id WORD succeeds when WORD is a copy's id, 12 lower-case hex digits.
+plain_id() {
+	case $1 in
+	[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+	*) return 1 ;;
+	esac
 }
 
 # copy_windows SSH HOST copies nearhost.ps1, beside this script, to HOST's
-# .nearhost, where Nearhost keeps its files once it has connected, or exits
-# 2. Without that folder the copy fails, and it is made, with SSH, first.
+# .nearhost, where Nearhost keeps its files once it has connected, and sets
+# WIN_ID to its id, or exits 2. The copy is named by its content, so another
+# version of the skill, from this machine or another, runs its own, and the
+# session's end closes with the one that opened. Without that folder the
+# copy fails, and it is made, with SSH, first.
 copy_windows() {
 	ps1=$(dirname "$0")/nearhost.ps1
 	[ -f "$ps1" ] || die 1 "--on $2 needs nearhost.ps1 beside this script, at $ps1, as $2 is a Windows host"
@@ -689,8 +718,9 @@ copy_windows() {
 	/*) ;;
 	*) ps1=./$ps1 ;;
 	esac
+	WIN_ID=$(win_id "$ps1") || die 2 "sha256sum or shasum is needed for --on a Windows host and is not installed here."
 	scp=$(command -v scp 2>/dev/null) || die 2 "scp is needed for --on a Windows host and is not installed here."
-	dest="$2:.nearhost/nearhost-$API.ps1"
+	dest="$2:.nearhost/nearhost-$API-$WIN_ID.ps1"
 	"$scp" -q -o BatchMode=yes -o ConnectTimeout=5 "$ps1" "$dest" </dev/null >/dev/null 2>&1 && return 0
 	# shellcheck disable=SC2016 # $HOME is for PowerShell on the host.
 	"$1" -o BatchMode=yes -o ConnectTimeout=5 -- "$2" 'powershell -NoProfile -Command "New-Item -ItemType Directory -Force $HOME\.nearhost | Out-Null"' </dev/null >/dev/null 2>&1
@@ -700,7 +730,7 @@ copy_windows() {
 }
 
 # run_windows SSH HOST ARGS... runs nearhost.ps1's ARGS on HOST, a Windows
-# host, from a fresh copy, and sets WIN_OUT to what it printed and WIN_RC to
+# host, from a fresh copy, whose id it sets WIN_ID to, and sets WIN_OUT to what it printed and WIN_RC to
 # its status, passing its stderr on. A Windows host's sshd gives the
 # command's status as 0 or 1, so the status is the one nearhost.ps1 prints
 # last, nearhost-exit:N, and a run without it did not finish: that exits 2.
@@ -710,7 +740,7 @@ run_windows() {
 	shift 2
 	command -v base64 >/dev/null 2>&1 || die 2 "base64 is needed for --on a Windows host and is not installed here."
 	copy_windows "$rw_ssh" "$rw_host"
-	rw_cmd=$(win_command "$@")
+	rw_cmd=$(win_command "$WIN_ID" "$@")
 	WIN_OUT=$(
 		rc=0
 		# shellcheck disable=SC2086 # rw_cmd is words that need no quoting.
@@ -921,10 +951,10 @@ runnable() {
 	esac
 }
 
-# close_ssh SSH HOST SESSION [WIN] closes SESSION's passthroughs on HOST,
+# close_ssh SSH HOST SESSION [ID] closes SESSION's passthroughs on HOST,
 # running this script there with SSH, and fails unless it confirms that.
-# With WIN set, HOST is a Windows host: nearhost.ps1, which the passthrough's
-# --on copied there, runs it, and only its last line, nearhost-exit:0,
+# With ID set, HOST is a Windows host: the copy of nearhost.ps1 with that
+# id, which the passthrough's --on made there, runs it, and only its last line, nearhost-exit:0,
 # confirms it, which is kept in a file to read. Sent TERM, it ends the ssh
 # too.
 close_ssh() {
@@ -939,7 +969,7 @@ close_ssh() {
 		return
 	fi
 	co=$(mktemp 2>/dev/null) || return 1
-	cc=$(win_command passthrough-close --session "$3")
+	cc=$(win_command "$4" passthrough-close --session "$3")
 	# shellcheck disable=SC2086 # cc is words that need no quoting.
 	"$ssh_bin" -o BatchMode=yes -o ConnectTimeout=2 -- "$2" $cc </dev/null >"$co" 2>/dev/null &
 	cs=$!
@@ -970,8 +1000,11 @@ close_session() {
 			win=""
 			case $line in
 			"ssh-win "*)
-				win=1
+				# The id of the copy of nearhost.ps1 that opened it.
 				rest=${line#ssh-win }
+				win=${rest%% *}
+				rest=${rest#* }
+				plain_id "$win" || rest=""
 				;;
 			*) rest=${line#ssh } ;;
 			esac

@@ -1012,25 +1012,46 @@ function ConvertTo-WinWord([string[]]$Words) {
 
 # Get-WinCommand gives the command that runs this script's Arguments on a
 # Windows host for --on, from the copy Copy-ToWindows made in .nearhost
-# there, with the requester and session from here: win_command in
-# nearhost.sh.
-function Get-WinCommand([string[]]$Arguments) {
+# there, named by its Id, with the requester and session from here:
+# win_command in nearhost.sh.
+function Get-WinCommand([string]$Id, [string[]]$Arguments) {
 	$word = ConvertTo-WinWord (@((Get-Requester), (Get-SessionId)) + $Arguments)
-	return "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .nearhost\nearhost-$Api.ps1 --remote --args-b64 $word"
+	return "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .nearhost\nearhost-$Api-$Id.ps1 --remote --args-b64 $word"
+}
+
+# Get-WinId gives this script's id: the first 12 hex digits of its SHA-256,
+# as win_id in nearhost.sh gives it.
+function Get-WinId {
+	$sha = [Security.Cryptography.SHA256]::Create()
+	try {
+		$sum = $sha.ComputeHash([IO.File]::ReadAllBytes($PSCommandPath))
+	} finally {
+		$sha.Dispose()
+	}
+	return (-join ($sum | ForEach-Object { $_.ToString('x2') })).Substring(0, 12)
+}
+
+# Test-WinId says whether Id is a copy's id, 12 lower-case hex digits.
+function Test-WinId([string]$Id) {
+	return $Id -cmatch '^[0-9a-f]{12}\z'
 }
 
 # Copy-ToWindows copies this script to OnHost's .nearhost, where Nearhost
-# keeps its files once it has connected, or exits 2. Without that folder the
-# copy fails, and it is made, with Ssh, first: copy_windows in nearhost.sh.
+# keeps its files once it has connected, and gives the copy's id, or exits 2.
+# The copy is named by its content, so another version of the skill, from
+# this machine or another, runs its own, and the session's end closes with
+# the one that opened. Without that folder the copy fails, and it is made,
+# with Ssh, first: copy_windows in nearhost.sh.
 function Copy-ToWindows([string]$Ssh, [string]$OnHost) {
 	$scp = Get-Command scp -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 	if (-not $scp) {
 		Exit-Script 2 'scp is needed for --on a Windows host and is not installed here.'
 	}
-	$copy = "-q -o BatchMode=yes -o ConnectTimeout=5 `"$PSCommandPath`" ${OnHost}:.nearhost/nearhost-$Api.ps1"
+	$id = Get-WinId
+	$copy = "-q -o BatchMode=yes -o ConnectTimeout=5 `"$PSCommandPath`" ${OnHost}:.nearhost/nearhost-$Api-$id.ps1"
 	$run = Wait-Native (Start-Native $scp.Path $copy ([byte[]]@()))
 	if ($run.Code -eq 0) {
-		return
+		return $id
 	}
 	$null = Wait-Native (Invoke-SSH -Ssh $Ssh -OnHost $OnHost -Timeout 5 -Data ([byte[]]@()) -Command '"powershell -NoProfile -Command \"New-Item -ItemType Directory -Force $HOME\.nearhost | Out-Null\""')
 	$run = Wait-Native (Start-Native $scp.Path $copy ([byte[]]@()))
@@ -1041,16 +1062,17 @@ function Copy-ToWindows([string]$Ssh, [string]$OnHost) {
 		}
 		Exit-Script 2 "SSH could not copy nearhost.ps1 to ${OnHost}: $first"
 	}
+	return $id
 }
 
 # Invoke-Windows runs this script's Arguments on OnHost, a Windows host,
-# from a fresh copy, and gives its stdout, stderr and status: run_windows in
+# from a fresh copy, and gives its stdout, stderr, status and the copy's id: run_windows in
 # nearhost.sh. A Windows host's sshd gives the command's status as 0 or 1,
 # so the status is the one the script prints last, nearhost-exit:N, which
 # is taken off its stdout; a run without it did not finish, and exits 2.
 function Invoke-Windows([string]$Ssh, [string]$OnHost, [string[]]$Arguments) {
-	Copy-ToWindows $Ssh $OnHost
-	$run = Wait-Native (Invoke-SSH -Ssh $Ssh -OnHost $OnHost -Timeout 5 -Data ([byte[]]@()) -Command (Get-WinCommand $Arguments))
+	$id = Copy-ToWindows $Ssh $OnHost
+	$run = Wait-Native (Invoke-SSH -Ssh $Ssh -OnHost $OnHost -Timeout 5 -Data ([byte[]]@()) -Command (Get-WinCommand $id $Arguments))
 	$err = [string]$run.Err
 	if ($run.Code -eq 255) {
 		$first = ($err -split "`n")[0].TrimEnd("`r")
@@ -1071,7 +1093,7 @@ function Invoke-Windows([string]$Ssh, [string]$OnHost, [string[]]$Arguments) {
 	if ($lines.Count -gt 1) {
 		$out = ($lines[0..($lines.Count - 2)] -join "`n") + "`n"
 	}
-	return @{ Code = [int]$m.Groups[1].Value; Out = $out; Err = $err }
+	return @{ Code = [int]$m.Groups[1].Value; Out = $out; Err = $err; Id = $id }
 }
 
 # Invoke-On runs nearhost.sh's Arguments on OnHost over SSH, with the
@@ -1081,7 +1103,8 @@ function Invoke-Windows([string]$Ssh, [string]$OnHost, [string[]]$Arguments) {
 # session's marker here gains "ssh <ssh> <host>", so the session's end
 # closes it with the same ssh. A Windows host's shell, cmd or PowerShell,
 # says sh is not recognized: it runs this script there instead, with
-# Invoke-Windows, and the marker's line is "ssh-win <ssh> <host>".
+# Invoke-Windows, and the marker's line is "ssh-win <id> <ssh> <host>",
+# with the id of the copy that ran.
 function Invoke-On([string]$OnHost, [string[]]$Arguments) {
 	Assert-OnHost $OnHost
 	if (-not (Test-Path -LiteralPath $script:ShScript -PathType Leaf)) {
@@ -1109,7 +1132,7 @@ function Invoke-On([string]$OnHost, [string[]]$Arguments) {
 		$out = $run.Out
 		$err = $run.Err
 		$rc = $run.Code
-		$target = "ssh-win $ssh $OnHost"
+		$target = "ssh-win $($run.Id) $ssh $OnHost"
 	}
 	if ($out) {
 		[Console]::Out.Write($out)
@@ -1200,8 +1223,19 @@ function Close-Session([string]$Id) {
 		# An ssh-win line names a Windows host, where this script, which the
 		# passthrough's --on copied there, closes them.
 		$win = $line.StartsWith('ssh-win ')
+		$copyId = ''
 		if ($win) {
+			# The id of the copy of this script that opened it.
 			$rest = $line.Substring(8)
+			$at = $rest.IndexOf(' ')
+			if ($at -lt 0) {
+				continue
+			}
+			$copyId = $rest.Substring(0, $at)
+			$rest = $rest.Substring($at + 1)
+			if (-not (Test-WinId $copyId)) {
+				continue
+			}
 		} elseif ($line.StartsWith('ssh ')) {
 			$rest = $line.Substring(4)
 		} else {
@@ -1219,7 +1253,7 @@ function Close-Session([string]$Id) {
 		$keep[$i] = $true
 		try {
 			if ($win) {
-				$run = Invoke-SSH -Ssh $bin -OnHost $onHost -Timeout 2 -Data ([byte[]]@()) -Command (Get-WinCommand @('passthrough-close', '--session', $Id))
+				$run = Invoke-SSH -Ssh $bin -OnHost $onHost -Timeout 2 -Data ([byte[]]@()) -Command (Get-WinCommand $copyId @('passthrough-close', '--session', $Id))
 			} else {
 				if ($null -eq $data) {
 					$data = Get-RemoteInput @('passthrough-close', '--session', $Id)

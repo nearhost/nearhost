@@ -3,7 +3,9 @@ package agentapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2163,13 +2165,35 @@ func TestScriptRefusesRemoteFromATerminal(t *testing.T) {
 	})
 }
 
-// winRun is what --on sends a Windows host to run nearhost.ps1, but for
-// the word that carries the arguments, and winMkdir what it sends to make
-// .nearhost there when the copy finds none.
-const (
-	winRun   = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .nearhost\nearhost-1.ps1 --remote --args-b64`
-	winMkdir = `powershell -NoProfile -Command "New-Item -ItemType Directory -Force $HOME\.nearhost | Out-Null"`
-)
+// winMkdir is what --on sends a Windows host to make .nearhost there when
+// the copy finds none.
+const winMkdir = `powershell -NoProfile -Command "New-Item -ItemType Directory -Force $HOME\.nearhost | Out-Null"`
+
+// psID is the id of this nearhost.ps1, which names its copy on a Windows
+// host: the first 12 hex digits of its SHA-256.
+func psID(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(psScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// psCopy is the name of this nearhost.ps1's copy in a Windows host's
+// .nearhost.
+func psCopy(t *testing.T) string {
+	t.Helper()
+	return "nearhost-1-" + psID(t) + ".ps1"
+}
+
+// winRun is what --on sends a Windows host to run this nearhost.ps1's
+// copy, but for the word that carries the arguments.
+func winRun(t *testing.T) string {
+	t.Helper()
+	return `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .nearhost\` + psCopy(t) + ` --remote --args-b64`
+}
 
 // shWord is s single-quoted for sh.
 func shWord(s string) string {
@@ -2189,7 +2213,7 @@ func fakeWindowsHost(t *testing.T, shell scriptShell, home, run string) string {
 	t.Helper()
 	bin := filepath.Join(home, "bin")
 	dir := filepath.Join(home, ".nearhost")
-	ps1 := filepath.Join(dir, "nearhost-1.ps1")
+	ps1 := filepath.Join(dir, psCopy(t))
 	fakeCommandIn(t, shell, home, bin, "scp", "", `while [ $# -gt 0 ]; do
 	case $1 in
 	-o) shift 2 ;;
@@ -2198,12 +2222,12 @@ func fakeWindowsHost(t *testing.T, shell scriptShell, home, run string) string {
 	esac
 done
 printf '%s\n' "$@" >>`+shWord(filepath.Join(home, "scp-args"))+`
-if [ "$2" != hera:.nearhost/nearhost-1.ps1 ]; then
+if [ "$2" != `+shWord("hera:.nearhost/"+psCopy(t))+` ]; then
 	echo "scp: no such file: $2" >&2
 	exit 1
 fi
 if [ ! -d `+shWord(dir)+` ]; then
-	echo 'scp: dest open ".nearhost/nearhost-1.ps1": No such file or directory' >&2
+	echo 'scp: dest open: No such file or directory' >&2
 	exit 1
 fi
 cp "$1" `+shWord(ps1)+`
@@ -2228,7 +2252,7 @@ if [ "$*" = `+shWord(winMkdir)+` ]; then
 	exit 0
 fi
 case "$# $*" in
-`+shWord("10 "+winRun+" ")+`*) ;;
+`+shWord("10 "+winRun(t)+" ")+`*) ;;
 *)
 	echo 'fake host: not a command --on sends' >&2
 	exit 1
@@ -2306,15 +2330,16 @@ func TestScriptOnAWindowsHostCopiesAndRunsThePowerShellScript(t *testing.T) {
 			t.Fatalf("opened %+v", opens)
 		}
 		want, _ := os.ReadFile(psScript)
-		if got, err := os.ReadFile(filepath.Join(home, ".nearhost", "nearhost-1.ps1")); err != nil || !bytes.Equal(got, want) {
+		if got, err := os.ReadFile(filepath.Join(home, ".nearhost", psCopy(t))); err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("hera has %d bytes of nearhost.ps1, want %d: %v", len(got), len(want), err)
 		}
-		if args, err := os.ReadFile(filepath.Join(home, "scp-args")); err != nil || !strings.HasSuffix(string(args), "nearhost.ps1\nhera:.nearhost/nearhost-1.ps1\n") {
+		if args, err := os.ReadFile(filepath.Join(home, "scp-args")); err != nil || !strings.HasSuffix(string(args), "nearhost.ps1\nhera:.nearhost/"+psCopy(t)+"\n") {
 			t.Fatalf("scp ran with %q: %v", args, err)
 		}
-		// The session's end closes it the Windows way, without sh -s first.
+		// The session's end closes it the Windows way, without sh -s first,
+		// with the same copy.
 		marker := filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1")
-		if data, err := os.ReadFile(marker); err != nil || string(data) != "ssh-win "+fakeSSHPath(filepath.Join(home, "bin"))+" hera\n" {
+		if data, err := os.ReadFile(marker); err != nil || string(data) != "ssh-win "+psID(t)+" "+fakeSSHPath(filepath.Join(home, "bin"))+" hera\n" {
 			t.Fatalf("marker %q: %v", data, err)
 		}
 
@@ -2341,7 +2366,7 @@ func TestScriptOnAWindowsHostCopiesAndRunsThePowerShellScript(t *testing.T) {
 		if cmds, err := os.ReadFile(filepath.Join(home, "ssh-cmds")); runtime.GOOS != "windows" && (err != nil || !strings.Contains(string(cmds), "\n"+winMkdir+"\n")) {
 			t.Fatalf("ssh ran %q: %v", cmds, err)
 		}
-		if _, err := os.Stat(filepath.Join(home, ".nearhost", "nearhost-1.ps1")); err != nil {
+		if _, err := os.Stat(filepath.Join(home, ".nearhost", psCopy(t))); err != nil {
 			t.Fatalf("the copy after making .nearhost: %v", err)
 		}
 	})
@@ -2369,30 +2394,34 @@ func TestScriptOnAWindowsHostWithoutTheMarkerFails(t *testing.T) {
 // cmd and PowerShell each re-parse the command line, and quote differently,
 // so the arguments cross as one word that neither reads anything into.
 func TestScriptOnAWindowsHostSendsArgumentsWhole(t *testing.T) {
-	label := `my app's "x"`
+	labels := []string{`my app's "x"`, "caf\u00e9 \u00fcn\u00ef \"x\""}
 	eachShell(t, func(t *testing.T, shell scriptShell) {
-		home := shortDir(t)
-		heraHome(t, home)
-		env := append([]string{fakeWindowsHost(t, shell, home, `echo '{"state":"open"}'; echo nearhost-exit:0`)}, claudeEnv...)
-		r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera", "--label", label)
-		if r.code != 0 || r.stdout != "{\"state\":\"open\"}\n" {
-			t.Fatalf("%+v", r)
-		}
-		if got, want := winArgs(t, home), []string{"claude-code", "s1", "passthrough", "3000", "--label", label}; !slices.Equal(got, want) {
-			t.Fatalf("hera was sent %q, want %q", got, want)
+		for _, label := range labels {
+			home := shortDir(t)
+			heraHome(t, home)
+			env := append([]string{fakeWindowsHost(t, shell, home, `echo '{"state":"open"}'; echo nearhost-exit:0`)}, claudeEnv...)
+			r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera", "--label", label)
+			if r.code != 0 || r.stdout != "{\"state\":\"open\"}\n" {
+				t.Fatalf("%q: %+v", label, r)
+			}
+			if got, want := winArgs(t, home), []string{"claude-code", "s1", "passthrough", "3000", "--label", label}; !slices.Equal(got, want) {
+				t.Fatalf("hera was sent %q, want %q", got, want)
+			}
 		}
 		// nearhost.ps1 there reads them back byte for byte.
 		run := realPS1(t)
-		home = shortDir(t)
+		home := shortDir(t)
 		_, p, g, _ := passScript(t, home, "mini", false)
 		g.tokens[[2]string{"mini", "claude-code"}] = "tok-x"
 		storeToken(t, home, "claude-code", "tok-x")
-		env = append([]string{fakeWindowsHost(t, shell, home, run)}, claudeEnv...)
-		if r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera", "--label", label); r.code != 0 {
-			t.Fatalf("%+v", r)
-		}
-		if opens := p.opened(); len(opens) != 1 || opens[0].Label != label || opens[0].Requester != "claude-code" || opens[0].Session != "s1" {
-			t.Fatalf("opened %+v", opens)
+		env := append([]string{fakeWindowsHost(t, shell, home, run)}, claudeEnv...)
+		for i, label := range labels {
+			if r := shell.run(t, home, env, "passthrough", strconv.Itoa(3000+i), "--on", "hera", "--label", label); r.code != 0 {
+				t.Fatalf("%q: %+v", label, r)
+			}
+			if opens := p.opened(); len(opens) != i+1 || opens[i].Label != label || opens[i].Requester != "claude-code" || opens[i].Session != "s1" {
+				t.Fatalf("%q: opened %+v", label, opens)
+			}
 		}
 	})
 }
@@ -2407,12 +2436,12 @@ func TestScriptClosesAWindowsOnSession(t *testing.T) {
 		}{{"echo nearhost-exit:0", true}, {"echo nearhost-exit:1", false}, {"exit 0", false}} {
 			home := shortDir(t)
 			env := []string{fakeWindowsHost(t, shell, home, tc.run), "CLAUDE_CODE_SESSION_ID=s1"}
-			marker := writeMarker(t, home, "s1", "ssh-win "+fakeSSHPath(filepath.Join(home, "bin"))+" hera")
+			marker := writeMarker(t, home, "s1", "ssh-win "+psID(t)+" "+fakeSSHPath(filepath.Join(home, "bin"))+" hera")
 			r := shell.run(t, home, env, "passthrough-close", "--session", "s1")
 			if r.code != 0 || r.stdout != "" || r.stderr != "" {
 				t.Fatalf("%s: %+v", tc.run, r)
 			}
-			if cmds, err := os.ReadFile(filepath.Join(home, "ssh-cmds")); err != nil || !strings.HasPrefix(string(cmds), winRun+" ") || strings.Count(string(cmds), "\n") != 1 {
+			if cmds, err := os.ReadFile(filepath.Join(home, "ssh-cmds")); err != nil || !strings.HasPrefix(string(cmds), winRun(t)+" ") || strings.Count(string(cmds), "\n") != 1 {
 				t.Fatalf("%s: ssh ran %q: %v", tc.run, cmds, err)
 			}
 			if got := winArgs(t, home); len(got) < 3 || !slices.Equal(got[len(got)-3:], []string{"passthrough-close", "--session", "s1"}) {
