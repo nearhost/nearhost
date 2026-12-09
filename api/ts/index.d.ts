@@ -1072,6 +1072,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Get a one-time link that signs this app's browser in.
+         * @description Answered by the network host at `/api/v1/sign-in`, not by the control
+         *     socket. Only a paired app may ask, with its token as `Authorization: Bearer`;
+         *     a browser has its own cookie, and a cookie request answers 403 with
+         *     `proxy.api-write-refused`. The body is JSON: `to`, an https address under
+         *     the network domain, a site's or the page's own. The returned `url` signs the
+         *     browser on the app's machine in as the app's device and sends it on to `to`.
+         *     It works once, at `to`'s host only, for sixty seconds. At the page, the
+         *     browser gets a device cookie of its own for the same device; a browser that
+         *     already has one keeps it. An address not under the network domain answers
+         *     400 with `pair.bad-target`.
+         */
+        post: operations["signIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{name}": {
         parameters: {
             query?: never;
@@ -1716,6 +1745,16 @@ export interface components {
             device: string;
             /** @description This machine's name; empty when unknown. */
             machine: string;
+        };
+        /** @description Where an app's browser is to be signed in. */
+        SignInRequest: {
+            /** @description An https address under the network domain: a site's, or the page's own. */
+            to: string;
+        };
+        /** @description A one-time sign-in link for an app's browser. */
+        SignInResult: {
+            /** @description The link to open in the browser. It works once, at the address's host only, for sixty seconds. */
+            url: string;
         };
         /** @description The change to accept or decline. The Go handler decodes an unnamed struct. */
         ChangeRequest: {
@@ -3501,6 +3540,49 @@ export interface operations {
             };
             /** @description Too many tries from this client. */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    signIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignInRequest"];
+            };
+        };
+        responses: {
+            /** @description The link. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description No paired app's token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A cookie instead of a token, or a body that is not JSON. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

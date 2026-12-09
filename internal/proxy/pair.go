@@ -6,7 +6,6 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -86,8 +85,9 @@ func guessDeviceName(userAgent string) string {
 
 // servePairing answers pairing's paths at the page's host while the core is
 // networked and devices are set, and reports whether it did: /pair and /pair/{code} (the form,
-// and its POST), /pair.js, /auth, and, with certificates from the local
-// CA, /profile.mobileconfig. Anything else is left to the page.
+// and its POST), /pair.js, /auth, /.nearhost/auth at the network host only
+// (see serveRedeem), and, with certificates from the local CA,
+// /profile.mobileconfig. Anything else is left to the page.
 func (h *Home) servePairing(w http.ResponseWriter, r *http.Request) bool {
 	// A core that is not networked has no pairing: its page answers as it
 	// always did, though the store may stay open for networking to start.
@@ -101,6 +101,16 @@ func (h *Home) servePairing(w http.ResponseWriter, r *http.Request) bool {
 		}
 		if allowMethods(w, r, false) {
 			h.serveProfile(w, r)
+		}
+		return true
+	}
+	if path == siteAuthPath {
+		d := currentDevices()
+		if d == nil || !h.atNetworkHost(r) {
+			return false
+		}
+		if allowMethods(w, r, false) {
+			h.serveRedeem(w, r, d)
 		}
 		return true
 	}
@@ -268,10 +278,9 @@ func (h *Home) serveAuth(w http.ResponseWriter, r *http.Request, d DeviceAuth) {
 		w.WriteHeader(http.StatusFound)
 		return
 	}
-	to, err := url.Parse(r.URL.Query().Get("to"))
-	if err != nil || to.Scheme != "https" || to.User != nil || to.Opaque != "" || !h.underNetworkDomain(to.Hostname()) {
-		htmlview.Write(w, r, report.Errorf(report.PairBadTarget, "Nearhost signs devices in to sites under its own domain only").
-			Because("The address asked for is not one of Nearhost's sites. Open the site from its own address instead."), http.StatusBadRequest, "Nearhost")
+	to, ok := h.signInTarget(r.URL.Query().Get("to"))
+	if !ok {
+		htmlview.Write(w, r, badTargetMessage(), http.StatusBadRequest, "Nearhost")
 		return
 	}
 	token := d.NewAuthToken(dev.ID, strings.ToLower(to.Hostname()))
@@ -279,7 +288,7 @@ func (h *Home) serveAuth(w http.ResponseWriter, r *http.Request, d DeviceAuth) {
 	// the sign-in matches the frame rule. The token is in the address, not
 	// the referrer.
 	hdr.Set("Referrer-Policy", "strict-origin")
-	hdr.Set("Location", "https://"+to.Host+siteAuthPath+"?"+url.Values{"t": {token}, "to": {to.RequestURI()}}.Encode())
+	hdr.Set("Location", signInLink(to, token))
 	w.WriteHeader(http.StatusFound)
 }
 

@@ -101,8 +101,8 @@ func apiSignInMessage() *report.Message {
 // sends one on its own, so a page on another site cannot make a write
 // carry it. An OPTIONS is a write too, but a preflight carries no
 // credentials, so it gets the 401 first; either way the answer has no CORS
-// headers. GET /api/v1/session is answered here, not by the
-// handler (see serveSession). The
+// headers. GET /api/v1/session and POST /api/v1/sign-in are answered here,
+// not by the handler (see serveSession and serveSignIn). The
 // body is capped at apiBodyBytes; a handler that reads past the cap gets
 // an *http.MaxBytesError.
 //
@@ -142,6 +142,10 @@ func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.EscapedPath() == apiSessionPath {
 		h.serveSession(w, r, cred)
+		return
+	}
+	if r.URL.EscapedPath() == apiSignInPath {
+		h.serveSignIn(w, r, cred)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, apiBodyBytes)

@@ -62,6 +62,8 @@ var goTypes = map[string]reflect.Type{
 	"Session":             reflect.TypeFor[proxy.Session](),
 	"PairRequest":         reflect.TypeFor[proxy.PairRequest](),
 	"PairResult":          reflect.TypeFor[proxy.PairResult](),
+	"SignInRequest":       reflect.TypeFor[proxy.SignInRequest](),
+	"SignInResult":        reflect.TypeFor[proxy.SignInResult](),
 	"SSHHostList":         reflect.TypeFor[SSHHostList](),
 	"SSHHost":             reflect.TypeFor[SSHHost](),
 	"ServerSetup":         reflect.TypeFor[ServerSetup](),

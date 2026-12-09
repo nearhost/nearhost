@@ -52,6 +52,10 @@ func pairingCookie(name, value string) string {
 type DeviceAuth interface {
 	Device(token string) (devices.Device, bool)
 	Pair(code, name, addr string) (string, error)
+	// AddToken gives the paired device with deviceID another token, for
+	// a browser it signs in, and returns it; devices.ErrNoDevice when no
+	// device has the ID. It never pairs a new device.
+	AddToken(deviceID string) (string, error)
 	NewAuthToken(deviceID, host string) string
 	RedeemAuth(token, host string) (string, bool)
 	SiteCookie(deviceID, host string) string
