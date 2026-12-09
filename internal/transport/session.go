@@ -233,8 +233,8 @@ func (s *Session) Check(ctx context.Context) error {
 }
 
 // checkArgs are the arguments of the connectivity check: a connection of its
-// own that runs `exit`, which a Windows shell runs as well as a POSIX one, with nothing from the user's configuration that would
-// change it.
+// own that runs `exit`, which a Windows shell runs as well as a POSIX one,
+// with nothing from the user's configuration that would change it.
 func checkArgs(host string) []string {
 	return []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
 		"-o", "RemoteCommand=none",
@@ -292,6 +292,9 @@ type Health struct {
 	AgentAddr string
 	// AgentProblem is the kind of problem AgentErr describes.
 	AgentProblem AgentProblem
+	// AgentLoopback is whether AgentErr is about a Windows server's forward
+	// from a loopback port, not the socket.
+	AgentLoopback bool
 	// Problem is why the session is not connected, as a message whose
 	// title is LastError; nil while it is connected or has no error.
 	Problem *report.Message

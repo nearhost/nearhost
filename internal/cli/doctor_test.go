@@ -565,17 +565,43 @@ func TestDoctorPassesAWindowsServer(t *testing.T) {
 	}
 }
 
-// The check leaves neither its address file nor its token on the server.
+// The check leaves neither its address file nor its token on the server. The
+// files are there while the check holds the forward, so their going is
+// removeDoctorAddr's doing: a run that skips it leaves both.
 func TestDoctorRemovesItsAddrFiles(t *testing.T) {
 	home := t.TempDir()
 	c, _ := fakeClient(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5",
 		"FAKE_SSH_SFTP_SERVER="+testutil.SFTPServer(t), "FAKE_SSH_SFTP_HOME="+home, "FAKE_SSH_SFTP_WRITE=1")
+	dir := filepath.Join(home, transport.AgentDir)
+	// A session of an install on the same server keeps its files.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(dir, "k3f9q2.addr")
+	if err := os.WriteFile(keep, []byte("127.0.0.1:1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := c.checkAgents(context.Background(), config.Server{Name: "mini", SSHHost: "mini.lan"}); err != nil {
 		t.Fatal(err)
 	}
-	left, _ := filepath.Glob(filepath.Join(home, transport.AgentDir, "0*"))
+	left, _ := filepath.Glob(filepath.Join(dir, "0*"))
 	if len(left) != 0 {
 		t.Errorf("left behind: %v", left)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("another install's file went: %v", err)
+	}
+}
+
+// A Windows server whose sshd refuses the loopback forward is a warning that
+// names AllowTcpForwarding, as the real check meets it.
+func TestDoctorAdvisesTcpForwardingWhenAWindowsServerRefuses(t *testing.T) {
+	home := t.TempDir()
+	c, _ := fakeClient(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5", "FAKE_SSH_RFORWARD_FAIL=remote port forwarding failed",
+		"FAKE_SSH_SFTP_SERVER="+testutil.SFTPServer(t), "FAKE_SSH_SFTP_HOME="+home, "FAKE_SSH_SFTP_WRITE=1")
+	got := checkAgents(context.Background(), doctorBackend{checkAgents: c.checkAgents}, config.Server{Name: "mini", SSHHost: "mini.lan"})
+	if got.level != levelWarn || !strings.Contains(got.fix, "AllowTcpForwarding") || strings.Contains(got.fix, "StreamLocal") {
+		t.Errorf("check = %+v", got)
 	}
 }
 

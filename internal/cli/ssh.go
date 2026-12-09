@@ -200,7 +200,7 @@ func (c sshClient) checkAgents(ctx context.Context, srv config.Server) (loopback
 		h := sess.Health()
 		switch {
 		case h.AgentErr != "":
-			return false, &transport.AgentError{Problem: h.AgentProblem, Msg: h.AgentErr, Loopback: h.AgentAddr != ""}
+			return false, &transport.AgentError{Problem: h.AgentProblem, Msg: h.AgentErr, Loopback: h.AgentLoopback}
 		case h.AgentAddr != "":
 			// A Windows server's address file and token stay when the
 			// forward ends: remove them while the connection is up.
