@@ -1472,10 +1472,19 @@ export interface components {
             NextAttempt: string;
             /** @description Whether logins have been refused too many times since the session last connected. */
             Refused: boolean;
-            /** @description The socket agents on the server reach Nearhost on, while it is forwarded. */
+            /**
+             * @description The socket agents on the server reach Nearhost on, while it is
+             *     forwarded; on a Windows server, the file that holds AgentAddr.
+             */
             AgentPath: string;
             /** @description Why the agent socket is not forwarded. */
             AgentErr: string;
+            /**
+             * @description The loopback address, 127.0.0.1:N, agents on a Windows server
+             *     reach Nearhost on, while it is forwarded; empty for any other
+             *     server.
+             */
+            AgentAddr: string;
             AgentProblem: components["schemas"]["AgentProblem"];
             Problem?: components["schemas"]["Message"] | null;
             AgentReport?: components["schemas"]["Message"] | null;
@@ -1491,11 +1500,10 @@ export interface components {
          * @description Why agents on a server cannot reach Nearhost: 0 none, or not tried
          *     yet; 1 ~/.nearhost could not be readied over SFTP; 2 sshd refused
          *     the forward; 3 sshd refused the forward and the socket's path is too
-         *     long; 4 the server runs Windows, which Nearhost does not support as
-         *     a server.
+         *     long.
          * @enum {integer}
          */
-        AgentProblem: 0 | 1 | 2 | 3 | 4;
+        AgentProblem: 0 | 1 | 2 | 3;
         /** @description An open passthrough, with the Go field names. */
         EnginePassthrough: {
             ID: string;

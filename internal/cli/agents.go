@@ -247,7 +247,10 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 
 // forward is the engine's Agent option: it listens for the server, on a
 // private socket or, on Windows, a loopback port, and gives the session the
-// forward to ~/.nearhost/<id>.sock there.
+// forward to ~/.nearhost/<id>.sock there. A server that turns out to run
+// Windows, whose sshd forwards no socket, is forwarded a port instead, and
+// reaches the API on a loopback port here, where only requests with the
+// token are served: Loopback listens there.
 func (a *agents) forward(server string) (transport.AgentForward, bool) {
 	local, token, err := a.listenAgent(server)
 	if err != nil {
@@ -257,7 +260,8 @@ func (a *agents) forward(server string) (transport.AgentForward, bool) {
 		a.notice(ev)
 		return transport.AgentForward{}, false
 	}
-	return transport.AgentForward{Name: a.id + ".sock", Local: local, Token: token, Own: a.sock}, true
+	loopback := func() (string, string, error) { return a.api.ListenLoopback(server) }
+	return transport.AgentForward{Name: a.id + ".sock", Local: local, Token: token, Own: a.sock, Loopback: loopback}, true
 }
 
 // notice publishes ev to the log. Before the engine is attached there is no

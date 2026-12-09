@@ -1259,3 +1259,46 @@ func TestInstanceHeldWithNoLock(t *testing.T) {
 		t.Error("an empty run directory counted as held")
 	}
 }
+
+// A server that turns out to run Windows is forwarded a loopback port of
+// this machine, which any account there can connect to through the
+// forward: a request without the token is refused, one with it served.
+func TestWindowsForwardRefusesARequestWithoutTheToken(t *testing.T) {
+	home := agentHome(t)
+	opts := engine.Options{RunDir: filepath.Join(home, "run")}
+	a, _ := serveAgents(fakeAgents(home), &opts, nil, filepath.Join(home, "config.yaml"), 443, agentEnv{})
+	defer a.close()
+	f, ok := opts.Agent("mini")
+	if !ok || f.Loopback == nil {
+		t.Fatalf("forward %+v, %v: no Loopback", f, ok)
+	}
+	local, token, err := f.Loopback()
+	if err != nil || !strings.HasPrefix(local, "127.0.0.1:") || token == "" {
+		t.Fatalf("Loopback = %q, %q, %v", local, token, err)
+	}
+	get := func(tok string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", "http://"+local+"/v1", nil)
+		if tok != "" {
+			req.Header.Set("X-Nearhost-Token", tok)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct{ Code string }
+		json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out.Code
+	}
+	if status, code := get(""); status != http.StatusUnauthorized || code != string(report.AgentNoToken) {
+		t.Fatalf("without the token: %d %q", status, code)
+	}
+	if status, _ := get(token); status != http.StatusOK {
+		t.Fatalf("with the token: %d", status)
+	}
+	// Each connect asks again, and gets the same listener.
+	if again, againToken, err := f.Loopback(); err != nil || again != local || againToken != token {
+		t.Fatalf("again: %q, %q, %v", again, againToken, err)
+	}
+}

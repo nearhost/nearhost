@@ -18,7 +18,6 @@ func TestAgentErrorCodes(t *testing.T) {
 		{AgentNotReady, report.AgentsNotReady, "Check that the server account can write ~/.nearhost, then reconnect the server."},
 		{AgentRefused, report.AgentsRefused, "Set AllowStreamLocalForwarding yes in the server's sshd_config, then reconnect the server."},
 		{AgentTooLong, report.AgentsPathTooLong, "The server account's home directory is too long for the socket, so agents there cannot reach Nearhost."},
-		{AgentWindows, report.AgentsWindowsServer, "Agents there cannot reach Nearhost. Use a macOS or Linux machine as the server."},
 	} {
 		err := &AgentError{Problem: tc.problem, Msg: "it failed"}
 		m, ok := report.As(err)

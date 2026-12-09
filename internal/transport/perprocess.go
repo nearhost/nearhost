@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -410,18 +411,18 @@ func (p *perProcess) connect(ctx context.Context, withAgent bool) (end linkEnd, 
 	}
 
 	args := []string{"-N"}
-	remote := ""
+	var ag agentLink
 	if withAgent {
-		var local string
-		remote, local = p.readyAgent(ctx)
+		ag = p.readyAgent(ctx)
 		if ctx.Err() != nil {
 			p.setStatus(StatusDisconnected, "")
 			return linkEnd{}, false
 		}
-		if remote != "" {
-			args = append(args, "-R", remote+":"+local)
+		if ag.remote != "" {
+			args = append(args, "-R", ag.remote+":"+ag.local)
 		}
 	}
+	remote := ag.remote
 
 	stderr := newSSHStderr(remote, authHost)
 	link, err := p.startProc(p.args(args...), stderr)
@@ -434,7 +435,7 @@ func (p *perProcess) connect(ctx context.Context, withAgent bool) (end linkEnd, 
 	defer func() {
 		p.mu.Lock()
 		p.link, p.linkStderr = nil, nil
-		p.agentPath = "" // the server drops it with the link
+		p.agentPath, p.agentAddr = "", "" // the server drops it with the link
 		p.mu.Unlock()
 	}()
 
@@ -472,12 +473,16 @@ wait:
 		case <-stderr.ready:
 			end.connected = true
 			stderr.ForgetFatal()
-			if remote != "" {
+			agentAt := remote
+			switch {
+			case ag.addrPath != "":
+				agentAt = p.agentAddrReady(ctx, ag, stderr.AllocatedPort())
+			case remote != "":
 				p.mu.Lock()
-				p.agentPath, p.agentErr, p.agentProblem = remote, "", AgentOK
+				p.agentPath, p.agentErr, p.agentProblem, p.agentAddr = remote, "", AgentOK, ""
 				p.mu.Unlock()
 			}
-			if !p.linkUp(ctx, link, remote) {
+			if !p.linkUp(ctx, link, agentAt) {
 				return end, false
 			}
 			break wait
@@ -490,7 +495,7 @@ wait:
 	if refusal := stderr.Refusal(); refusal != "" && !end.connected {
 		err := fmt.Errorf("the server refused to forward %s: %s", remote, refusal)
 		problem := AgentRefused
-		if len(remote) > maxRemoteSocket {
+		if ag.addrPath == "" && len(remote) > maxRemoteSocket {
 			problem = AgentTooLong
 			err = errSocketTooLong(remote)
 		}
@@ -545,40 +550,100 @@ func (p *perProcess) linkUp(ctx context.Context, link *sshProc, remote string) b
 	return true
 }
 
+// agentLink is the agent forward of the link about to launch: -R
+// remote:local. On a Windows server remote is a port the server picks, and
+// addrPath the file in ~/.nearhost its address goes in.
+type agentLink struct {
+	remote, local, addrPath string
+}
+
 // readyAgent readies the agent socket on the server for the link about to
 // launch, and returns its path there and the local socket it reaches, or
-// "" when the link is to forward none: there is no agent forward, the
-// server is this machine, or readying failed, which Health then says.
-func (p *perProcess) readyAgent(ctx context.Context) (remote, local string) {
+// none when the link is to forward none: there is no agent forward, the
+// server is this machine, or readying failed, which Health then says. A
+// server whose software says it runs Windows is readied for a forward from
+// a loopback port instead. Unlike a ControlMaster session's, the check
+// asks no shell: the link has no master to run it over, and a server whose
+// software says nothing is taken to be POSIX.
+func (p *perProcess) readyAgent(ctx context.Context) agentLink {
 	p.mu.Lock()
 	f := p.agent
 	p.mu.Unlock()
 	if f == nil {
-		return "", ""
+		return agentLink{}
+	}
+	if f.Loopback != nil {
+		sw, err := p.Software(ctx)
+		if ctx.Err() != nil {
+			return agentLink{}
+		}
+		if windows, _ := WindowsSoftware(sw); err == nil && windows {
+			return p.readyLoopback(ctx, *f)
+		}
 	}
 	remote, err := p.prepareAgent(ctx, *f)
 	if ctx.Err() != nil {
-		return "", "" // stopping: what this pass found says nothing
+		return agentLink{} // stopping: what this pass found says nothing
 	}
 	if errors.Is(err, ErrThisMachine) {
 		p.mu.Lock()
-		p.agentPath, p.agentErr, p.agentProblem = "", "", AgentOK
+		p.agentPath, p.agentErr, p.agentProblem, p.agentAddr = "", "", AgentOK, ""
 		p.mu.Unlock()
 		p.Logf("%s: agents here reach nearhost on this machine's own socket", p.Name)
-		return "", ""
+		return agentLink{}
 	}
 	if err != nil {
 		p.setAgentErr(err, AgentNotReady)
-		return "", ""
+		return agentLink{}
 	}
-	return remote, f.Local
+	return agentLink{remote: remote, local: f.Local}
+}
+
+// readyLoopback readies ~/.nearhost on a Windows server for a forward
+// from a loopback port there to f's loopback listener here.
+func (p *perProcess) readyLoopback(ctx context.Context, f AgentForward) agentLink {
+	local, token, err := f.Loopback()
+	if err != nil {
+		p.setAgentErr(fmt.Errorf("listen for agents on a loopback port: %w", err), AgentNotReady)
+		return agentLink{}
+	}
+	addrPath, err := prepareAddrWith(ctx, p.OpenSFTP, p.Name, f.Name, token)
+	if ctx.Err() != nil {
+		return agentLink{}
+	}
+	if err != nil {
+		p.setAgentErr(err, AgentNotReady)
+		return agentLink{}
+	}
+	return agentLink{remote: loopbackListen, local: local, addrPath: addrPath}
+}
+
+// agentAddrReady writes the address of the port a Windows server picked
+// for ag's forward, which the link has just set up, in ag.addrPath there,
+// and returns it; or "", with Health saying why, when it could not be.
+func (p *perProcess) agentAddrReady(ctx context.Context, ag agentLink, port int) string {
+	if port <= 0 || port > 65535 {
+		p.setAgentErr(fmt.Errorf("the server forwarded a loopback port but did not say which"), AgentRefused)
+		return ""
+	}
+	addr := "127.0.0.1:" + strconv.Itoa(port)
+	if err := writeAddrWith(ctx, p.OpenSFTP, ag.addrPath, addr); err != nil {
+		if ctx.Err() == nil {
+			p.setAgentErr(err, AgentNotReady)
+		}
+		return ""
+	}
+	p.mu.Lock()
+	p.agentPath, p.agentErr, p.agentProblem, p.agentAddr = ag.addrPath, "", AgentOK, addr
+	p.mu.Unlock()
+	return addr + ", written in " + ag.addrPath
 }
 
 // setAgentErr notes and logs why agents on the server cannot reach
 // nearhost.
 func (p *perProcess) setAgentErr(err error, problem AgentProblem) {
 	p.mu.Lock()
-	p.agentPath, p.agentErr, p.agentProblem = "", err.Error(), problem
+	p.agentPath, p.agentErr, p.agentProblem, p.agentAddr = "", err.Error(), problem, ""
 	p.mu.Unlock()
 	p.Logf("%s: agents unavailable: %v", p.Name, err)
 }
@@ -708,8 +773,12 @@ type sshStderr struct {
 	// readyOn is what the line that closes ready contains, "" when ready
 	// is authenticated.
 	readyOn string
-	// agent is the agent socket's path on the server, "" for none.
+	// agent is the agent socket's path on the server, "" for none, or
+	// loopbackListen for a forward from a port the server picks.
 	agent string
+	// refusalOn is what the line in which ssh says the server refused the
+	// agent's forward contains.
+	refusalOn string
 	// authenticatedOn is what the line that closes authenticated contains,
 	// lowercased, as ssh may write the host's name in another case: ssh
 	// naming the host it was asked for, as `ssh -G` resolves it, when it
@@ -723,6 +792,9 @@ type sshStderr struct {
 	isReady bool
 	refusal string
 	badSpec string
+	// allocated is the port the server picked for a forward from
+	// loopbackListen, once ssh has said; 0 until then.
+	allocated int
 	// fatal is the last line that isFatalSSHError matches and offending the
 	// last that names a host key to fix, kept when the ring drops them.
 	fatal     string
@@ -736,12 +808,25 @@ type sshStderr struct {
 func newSSHStderr(agent, authHost string) *sshStderr {
 	w := &sshStderr{authenticated: make(chan struct{}), agent: agent, authenticatedOn: authenticatedLine(authHost)}
 	w.ready = w.authenticated
-	if agent != "" {
+	switch agent {
+	case "":
+	case loopbackListen:
+		// ssh says which port the server picked just after it says the
+		// forward succeeded: the link is ready once that is known.
+		w.ready = make(chan struct{})
+		w.readyOn = "Allocated port "
+		w.refusalOn = "remote port forwarding failed for listen port 0"
+	default:
 		w.ready = make(chan struct{})
 		w.readyOn = "remote forward success for: listen " + agent
+		w.refusalOn = "remote port forwarding failed for listen path " + agent
 	}
 	return w
 }
+
+// allocatedPattern finds the port the server picked for a remote forward
+// from port 0, in the line ssh writes once it knows.
+var allocatedPattern = regexp.MustCompile(`Allocated port (\d+) for remote forward`)
 
 // authenticatedLine is what ssh's line saying it has logged in to hostname
 // contains, lowercased, or "" for any login.
@@ -805,11 +890,16 @@ func (w *sshStderr) endLine() {
 		w.authed = true
 		close(w.authenticated)
 	}
+	if w.agent == loopbackListen && w.allocated == 0 {
+		if m := allocatedPattern.FindStringSubmatch(line); m != nil {
+			w.allocated, _ = strconv.Atoi(m[1])
+		}
+	}
 	if w.readyOn != "" && !w.isReady && strings.Contains(line, w.readyOn) {
 		w.isReady = true
 		close(w.ready)
 	}
-	if w.agent != "" && w.refusal == "" && strings.Contains(line, "remote port forwarding failed for listen path "+w.agent) {
+	if w.refusalOn != "" && w.refusal == "" && strings.Contains(line, w.refusalOn) {
 		w.refusal = line
 	}
 	if w.agent != "" && w.badSpec == "" && strings.Contains(line, "Bad remote forwarding specification") {
@@ -828,6 +918,15 @@ func (w *sshStderr) Refusal() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.refusal
+}
+
+// AllocatedPort is the port the server picked for the agent's forward from
+// loopbackListen, once ssh has said which; 0 until then, or for any other
+// forward.
+func (w *sshStderr) AllocatedPort() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.allocated
 }
 
 // BadSpec is the line in which ssh said it could not parse the agent

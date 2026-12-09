@@ -124,3 +124,34 @@ func TestPerProcessRefusedLoginIsClassifiedWhileAChildHoldsStderr(t *testing.T) 
 	p.Stop()
 	waitNoStderrReaders(t)
 }
+
+// A forward from 127.0.0.1:0, as a Windows server gets, is given a port the
+// server picks, and ssh says which: the link is ready once it has.
+func TestAllocatedPortParsing(t *testing.T) {
+	w := newSSHStderr(loopbackListen, "")
+	w.Write([]byte("Authenticated to mini ([127.0.0.1]:22) using \"publickey\".\n"))
+	w.Write([]byte("debug1: remote forward success for: listen 127.0.0.1:0, connect 127.0.0.1:18765\n"))
+	select {
+	case <-w.ready:
+		t.Fatal("ready before the port was known")
+	default:
+	}
+	w.Write([]byte("Allocated port 50885 for remote forward to 127.0.0.1:18765\n"))
+	select {
+	case <-w.ready:
+	default:
+		t.Fatal("ready was not closed")
+	}
+	if got := w.AllocatedPort(); got != 50885 {
+		t.Fatalf("AllocatedPort = %d, want 50885", got)
+	}
+
+	refused := newSSHStderr(loopbackListen, "")
+	refused.Write([]byte("Error: remote port forwarding failed for listen port 0\n"))
+	if got := refused.Refusal(); got != "Error: remote port forwarding failed for listen port 0" {
+		t.Fatalf("Refusal = %q", got)
+	}
+	if got := refused.AllocatedPort(); got != 0 {
+		t.Fatalf("AllocatedPort of a refusal = %d", got)
+	}
+}

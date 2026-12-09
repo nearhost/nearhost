@@ -74,6 +74,9 @@ type Session struct {
 	// prepareAgent readies ~/.nearhost on the server and returns the path
 	// of the forward's socket there. Tests replace it.
 	prepareAgent func(ctx context.Context, f AgentForward) (string, error)
+	// agentLocal is the loopback listener a Windows server's port is
+	// forwarded to, while it is; "" otherwise.
+	agentLocal string
 }
 
 // NewSession creates an idle session. Call Start to connect.
@@ -283,6 +286,10 @@ type Health struct {
 	// it is forwarded; AgentErr says why it is not, once that was tried and
 	// failed. Both are empty for a session that forwards none.
 	AgentPath, AgentErr string
+	// AgentAddr is the loopback address, 127.0.0.1:N, agents on a Windows
+	// server reach nearhost on, while it is forwarded; AgentPath is then the
+	// file in ~/.nearhost that holds it. "" for any other server.
+	AgentAddr string
 	// AgentProblem is the kind of problem AgentErr describes.
 	AgentProblem AgentProblem
 	// Problem is why the session is not connected, as a message whose
@@ -488,7 +495,8 @@ func (s *Session) run(ctx context.Context, cancel context.CancelFunc, done chan 
 			// why, which may wait on a child holding its stderr.
 			s.dropped()
 			s.mu.Lock()
-			s.agentPath = "" // the server dropped it with the master
+			// The server dropped it with the master.
+			s.agentPath, s.agentAddr, s.agentLocal = "", "", ""
 			s.mu.Unlock()
 			<-pipe.done
 			msg, fatal := stderr.ExitMessage()

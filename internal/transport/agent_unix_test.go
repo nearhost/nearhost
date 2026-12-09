@@ -15,16 +15,13 @@ package transport
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
 
@@ -211,24 +208,29 @@ func TestPrepareAgentDirKeepsTheHomeSocketWithoutAPrivateRuntimeDirectory(t *tes
 
 const windowsAnswer = "uname : The term 'uname' is not recognized as a name of a cmdlet"
 
-func TestAgentReportsAWindowsServer(t *testing.T) {
-	s, log := newFakeSession(t, "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)
+// sftpHome is the environment of a fake server whose home, served over
+// SFTP and writable, is home, and that announces no software of its own.
+func sftpHome(t *testing.T) (home string, env []string) {
+	t.Helper()
+	home = t.TempDir()
+	return home, []string{"FAKE_SSH_SFTP_SERVER=" + testutil.SFTPServer(t), "FAKE_SSH_SFTP_HOME=" + home, "FAKE_SSH_SFTP_WRITE=1"}
+}
+
+// A server whose software says nothing of its system, and whose shell has
+// no uname, runs Windows: it gets the loopback forward, and its socket is
+// never readied.
+func TestAgentFindsAWindowsServerByUname(t *testing.T) {
+	_, env := sftpHome(t)
+	s, log := newFakeSession(t, append(env, "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)...)
 	n := withAgent(s, nil)
+	withLoopback(s)
 	s.Start()
-	waitFor(t, 3*time.Second, func() bool { return s.Health().AgentProblem == AgentWindows }, "the Windows problem")
-	h := s.Health()
-	if h.AgentReport == nil || h.AgentReport.Code != report.AgentsWindowsServer || !strings.Contains(h.AgentReport.Title, "runs Windows") {
-		t.Fatalf("report %+v", h.AgentReport)
-	}
-	waitFor(t, 3*time.Second, func() bool { return s.Status() == StatusConnected }, "connected")
-	if h := s.Health(); h.AgentPath != "" {
-		t.Fatalf("health %+v", h)
-	}
+	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentAddr == "127.0.0.1:50885" }, "the loopback forward")
 	if n.Load() != 0 {
-		t.Fatalf("prepared %d times on a Windows server", n.Load())
+		t.Fatalf("readied the socket %d times on a Windows server", n.Load())
 	}
-	if strings.Contains(readLog(t, log), "-O forward -R") {
-		t.Fatalf("forwarded to Windows:\n%s", readLog(t, log))
+	if strings.Contains(readLog(t, log), "-R "+agentRemote) {
+		t.Fatalf("forwarded the socket to Windows:\n%s", readLog(t, log))
 	}
 	// The probe never prompts, nor takes the master's place: with the
 	// master gone it fails instead of connecting on its own.
@@ -236,6 +238,18 @@ func TestAgentReportsAWindowsServer(t *testing.T) {
 		if strings.HasSuffix(line, " uname -s") && (!strings.Contains(line, "-o BatchMode=yes") || !strings.Contains(line, "-o ControlMaster=no")) {
 			t.Errorf("the probe ran as %q", line)
 		}
+	}
+}
+
+// Without a Loopback there is nothing to forward a Windows server's port
+// to: the server is not asked what it runs, and the socket is forwarded.
+func TestAgentWithoutALoopbackAsksNothing(t *testing.T) {
+	s, log := newFakeSession(t, "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)
+	withAgent(s, nil)
+	s.Start()
+	waitFor(t, 3*time.Second, func() bool { return s.Health().AgentPath == agentRemote }, "the agent forward")
+	if strings.Contains(readLog(t, log), "uname -s") {
+		t.Fatalf("asked what the server runs:\n%s", readLog(t, log))
 	}
 }
 
@@ -247,10 +261,11 @@ func TestAgentIgnoresAnotherProbeFailure(t *testing.T) {
 		}
 		s, log := newFakeSession(t, env...)
 		withAgent(s, nil)
+		loopbacks := withLoopback(s)
 		s.Start()
 		waitFor(t, 3*time.Second, func() bool { return s.Health().AgentPath == agentRemote }, "the agent forward")
-		if h := s.Health(); h.AgentProblem != AgentOK || h.AgentErr != "" {
-			t.Fatalf("%q: health %+v", msg, h)
+		if h := s.Health(); h.AgentProblem != AgentOK || h.AgentErr != "" || h.AgentAddr != "" || loopbacks.Load() != 0 {
+			t.Fatalf("%q: health %+v, Loopback called %d times", msg, h, loopbacks.Load())
 		}
 		if !strings.Contains(readLog(t, log), "-O forward -R ") {
 			t.Fatalf("%q: not forwarded:\n%s", msg, readLog(t, log))
@@ -260,36 +275,28 @@ func TestAgentIgnoresAnotherProbeFailure(t *testing.T) {
 }
 
 func TestAgentProbeOnEveryConnect(t *testing.T) {
-	s, log := newFakeSession(t, "FAKE_SSH_FLAKY_ONCE=0.3", "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)
-	var mu sync.Mutex
-	lines := 0
-	s.Logf = func(format string, args ...any) {
-		if strings.Contains(fmt.Sprintf(format, args...), "runs Windows") {
-			mu.Lock()
-			lines++
-			mu.Unlock()
-		}
-	}
+	_, env := sftpHome(t)
+	s, log := newFakeSession(t, append(env, "FAKE_SSH_FLAKY_ONCE=0.3", "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)...)
 	withAgent(s, nil)
+	withLoopback(s)
 	s.Start()
-	waitFor(t, 5*time.Second, func() bool { return strings.Count(readLog(t, log), "uname -s") >= 2 }, "a second probe")
-	waitFor(t, 3*time.Second, func() bool { return s.Health().AgentProblem == AgentWindows && s.Status() == StatusConnected }, "the problem again")
-	waitFor(t, 3*time.Second, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		probes := strings.Count(readLog(t, log), "uname -s")
-		return probes >= 2 && lines == probes
-	}, "one log line for each probe")
+	waitFor(t, 5*time.Second, func() bool {
+		l := readLog(t, log)
+		return strings.Count(l, "uname -s") >= 2 && strings.Count(l, "-O forward -R 127.0.0.1:0:") >= 2
+	}, "a second probe and forward")
+	waitFor(t, 3*time.Second, func() bool { return s.Health().AgentAddr != "" && s.Status() == StatusConnected }, "the forward again")
 }
 
 // A server that announces Windows' OpenSSH is Windows at once, however long
 // its shell takes to start: the probe asks no shell.
 func TestAgentKnowsWindowsFromItsSoftware(t *testing.T) {
-	s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5", "FAKE_SSH_SLOW_SHELL=30s")
+	_, env := windowsServer(t)
+	s, log := newFakeSession(t, append(env, "FAKE_SSH_SLOW_SHELL=30s")...)
 	withAgent(s, nil)
+	withLoopback(s)
 	start := time.Now()
 	s.Start()
-	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentProblem == AgentWindows }, "the Windows problem")
+	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentAddr != "" }, "the loopback forward")
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("took %v", d)
 	}
@@ -315,11 +322,13 @@ func TestAgentSoftwareDecidesOrDefersToUname(t *testing.T) {
 		{"OpenSSH_9.6", false, false},
 		{"FlowSsh", true, true},
 	} {
-		s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE="+tc.software, "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)
+		_, env := sftpHome(t)
+		s, log := newFakeSession(t, append(env, "FAKE_SSH_SOFTWARE="+tc.software, "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)...)
 		withAgent(s, nil)
+		withLoopback(s)
 		s.Start()
 		if tc.windows {
-			waitFor(t, 5*time.Second, func() bool { return s.Health().AgentProblem == AgentWindows }, tc.software+": the Windows problem")
+			waitFor(t, 5*time.Second, func() bool { return s.Health().AgentAddr != "" }, tc.software+": the loopback forward")
 		} else {
 			waitFor(t, 5*time.Second, func() bool { return s.Health().AgentPath == agentRemote }, tc.software+": the agent forward")
 		}
@@ -348,13 +357,116 @@ func TestWindowsSoftware(t *testing.T) {
 // jump host's: the software says nothing, and uname decides as before.
 func TestAgentSoftwareOfAProxiedServerDefersToUname(t *testing.T) {
 	for _, proxy := range []string{"proxyjump bastion", "proxycommand nc %h %p"} {
-		s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_9.6", "FAKE_SSH_G_CONFIG="+proxy, "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)
+		_, env := sftpHome(t)
+		s, log := newFakeSession(t, append(env, "FAKE_SSH_SOFTWARE=OpenSSH_9.6", "FAKE_SSH_G_CONFIG="+proxy, "FAKE_SSH_UNAME_REFUSE="+windowsAnswer)...)
 		withAgent(s, nil)
+		withLoopback(s)
 		s.Start()
-		waitFor(t, 5*time.Second, func() bool { return s.Health().AgentProblem == AgentWindows }, proxy+": the Windows problem")
+		waitFor(t, 5*time.Second, func() bool { return s.Health().AgentAddr != "" }, proxy+": the loopback forward")
 		if strings.Contains(readLog(t, log), "-v -o BatchMode=yes") {
 			t.Errorf("%s: read a jump host's software:\n%s", proxy, readLog(t, log))
 		}
 		s.Stop()
+	}
+}
+
+// loopbackLocal is where the Loopback of withLoopback listens.
+const loopbackLocal = "127.0.0.1:18765"
+
+// withLoopback gives s an agent forward that, on a Windows server, reaches
+// loopbackLocal with the token "tok3n". It counts the calls to Loopback.
+func withLoopback(s interface{ SetAgentForward(AgentForward) }) *atomic.Int32 {
+	var n atomic.Int32
+	s.SetAgentForward(AgentForward{Name: "k3f9q2.sock", Local: "/run/nh/agent-mini.sock", Loopback: func() (string, string, error) {
+		n.Add(1)
+		return loopbackLocal, "tok3n", nil
+	}})
+	return &n
+}
+
+// windowsServer is the environment of a fake server that announces
+// Windows' OpenSSH, with its home, served over SFTP, at home.
+func windowsServer(t *testing.T) (home string, env []string) {
+	t.Helper()
+	home, env = sftpHome(t)
+	return home, append(env, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
+}
+
+// wantFile checks that the file at p holds want.
+func wantFile(t *testing.T, p, want string) {
+	t.Helper()
+	if b, err := os.ReadFile(p); err != nil || string(b) != want {
+		t.Fatalf("%s holds %q (%v), want %q", p, b, err, want)
+	}
+}
+
+// Windows' sshd forwards no Unix socket: a Windows server gets a forward
+// from a loopback port it picks, whose address is left in ~/.nearhost.
+func TestWindowsServerGetsALoopbackForward(t *testing.T) {
+	home, env := windowsServer(t)
+	s, log := newFakeSession(t, env...)
+	withLoopback(s)
+	s.Start()
+	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentAddr != "" }, "the loopback forward")
+	h := s.Health()
+	if h.AgentAddr != "127.0.0.1:50885" || h.AgentErr != "" || h.AgentProblem != AgentOK || !strings.HasSuffix(h.AgentPath, "/.nearhost/k3f9q2.addr") {
+		t.Fatalf("health %+v", h)
+	}
+	if !strings.Contains(readLog(t, log), "-O forward -R 127.0.0.1:0:"+loopbackLocal+" -- mini") {
+		t.Fatalf("no loopback forward in:\n%s", readLog(t, log))
+	}
+	wantFile(t, filepath.Join(home, AgentDir, "k3f9q2.addr"), "127.0.0.1:50885\n")
+	wantFile(t, filepath.Join(home, AgentDir, "k3f9q2.token"), "X-Nearhost-Token: tok3n\n")
+}
+
+// A server that is not Windows keeps the socket, and no loopback port is
+// listened on for it.
+func TestPOSIXServerKeepsTheSocket(t *testing.T) {
+	s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_9.6")
+	withAgent(s, nil)
+	n := withLoopback(s)
+	s.Start()
+	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentPath == agentRemote }, "the agent forward")
+	if !strings.Contains(readLog(t, log), "-O forward -R "+agentRemote+":/run/nh/agent-mini.sock -- mini") {
+		t.Fatalf("no socket forward in:\n%s", readLog(t, log))
+	}
+	if h := s.Health(); h.AgentAddr != "" || n.Load() != 0 {
+		t.Fatalf("health %+v, Loopback called %d times", h, n.Load())
+	}
+}
+
+// A crash leaves the .addr of a port that is now another program's or
+// nothing's: the next connect replaces it.
+func TestStaleAddrIsReplacedOnConnect(t *testing.T) {
+	home, env := windowsServer(t)
+	stale := filepath.Join(home, AgentDir, "k3f9q2.addr")
+	os.MkdirAll(filepath.Dir(stale), 0o700)
+	os.WriteFile(stale, []byte("127.0.0.1:1\n"), 0o600)
+	s, _ := newFakeSession(t, append(env, "FAKE_SSH_RFORWARD_PORT=50999")...)
+	withLoopback(s)
+	s.Start()
+	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentAddr == "127.0.0.1:50999" }, "the new port")
+	wantFile(t, stale, "127.0.0.1:50999\n")
+}
+
+// Stopping the session cancels the forward and removes the .addr while the
+// master is still up to do it.
+func TestCancelRemovesTheAddr(t *testing.T) {
+	home, env := windowsServer(t)
+	s, log := newFakeSession(t, env...)
+	withLoopback(s)
+	s.Start()
+	addr := filepath.Join(home, AgentDir, "k3f9q2.addr")
+	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentAddr != "" }, "the loopback forward")
+	wantFile(t, addr, "127.0.0.1:50885\n")
+	s.Stop()
+	if _, err := os.Stat(addr); !os.IsNotExist(err) {
+		t.Fatalf("the .addr is still there: %v", err)
+	}
+	if !strings.Contains(readLog(t, log), "-O cancel -R 127.0.0.1:50885:"+loopbackLocal+" -- mini") {
+		t.Fatalf("Stop did not cancel the forward:\n%s", readLog(t, log))
+	}
+	if h := s.Health(); h.AgentAddr != "" || h.AgentPath != "" {
+		t.Fatalf("after Stop: %+v", h)
 	}
 }
