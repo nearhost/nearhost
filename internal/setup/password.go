@@ -239,7 +239,12 @@ func InstallKey(ctx context.Context, cfg SSHHostConfig, fingerprint string, pass
 		return failed(err, "")
 	}
 	defer session.Close()
-	var stdout, stderr limitedBuffer
+	var (
+		// The marker is the last line, so stdout keeps its end, past
+		// whatever a chatty profile prints first.
+		stdout tailBuffer
+		stderr limitedBuffer
+	)
 	if !windows {
 		session.Stdin = strings.NewReader(line + "\n")
 	}
@@ -260,7 +265,11 @@ func InstallKey(ctx context.Context, cfg SSHHostConfig, fingerprint string, pass
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return ctx.Err()
 		}
-		return failed(err, stderr.String())
+		text := stderr.String()
+		if windows {
+			text = fromCLIXML(text)
+		}
+		return failed(err, text)
 	}
 	return nil
 }
@@ -353,4 +362,26 @@ func (l *limitedBuffer) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
+}
+
+// tailBuffer keeps the last 4 KiB written to it.
+type tailBuffer struct {
+	mu sync.Mutex
+	b  []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.b = append(t.b, p...)
+	if over := len(t.b) - 4096; over > 0 {
+		t.b = append(t.b[:0], t.b[over:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.b)
 }

@@ -361,14 +361,23 @@ func TestInstallCommandForWindowsIsEncodedPowerShell(t *testing.T) {
 		`$env:ProgramData\ssh\sshd_config`,
 		"administrators_authorized_keys",
 		`$env:USERPROFILE\.ssh`,
-		"*S-1-5-18:F",
-		"*S-1-5-32-544:F",
-		"/inheritance:r",
+		"'S-1-5-18'",
+		"'S-1-5-32-544'",
+		"SetAccessRuleProtection($true, $false)",
+		"SetOwner($o)",
+		"[IO.File]::SetAccessControl($f, $s)",
 		"UTF8Encoding",
 		"nearhost-key-installed",
+		"catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("the script lacks %q:\n%s", want, script)
+		}
+	}
+	// icacls keeps the creator's own entry; EndsWith depends on the culture.
+	for _, unwanted := range []string{"icacls", "EndsWith"} {
+		if strings.Contains(script, unwanted) {
+			t.Errorf("the script uses %s", unwanted)
 		}
 	}
 	if strings.Contains(script, "\uFEFF") {
@@ -472,5 +481,53 @@ func TestInstallKeyOnPOSIXIsUnchanged(t *testing.T) {
 	}
 	if cmds := srv.Commands(); len(cmds) != 1 || cmds[0] != InstallCommand {
 		t.Errorf("commands %q", cmds)
+	}
+}
+
+// clixmlStderr is what powershell -EncodedCommand writes to stderr that is
+// not a console: a progress record, then an error in pieces.
+const clixmlStderr = "#< CLIXML\r\n" +
+	`<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T><T>System.Object</T></TN><MS><I64 N="SourceId">1</I64><PR N="Record"><AV>Preparing modules for first use.</AV><AI>0</AI><Nil /><PI>-1</PI><PC>-1</PC><T>Completed</T><SR>-1</SR><SD> </SD></PR></MS></Obj>` +
+	`<S S="Error">Access to the path 'C:\ProgramData\ssh\administrators_authorized_keys' is denied._x000D__x000A_</S>` +
+	`<S S="Error">At line:1 char:1 &lt;x&gt; a_x005F_x b_x000D__x000A_</S></Objs>`
+
+func TestFromCLIXML(t *testing.T) {
+	want := "before\nAccess to the path 'C:\\ProgramData\\ssh\\administrators_authorized_keys' is denied.\r\n" +
+		"At line:1 char:1 <x> a_x b\r\nafter\n"
+	if got := fromCLIXML("before\n" + clixmlStderr + "after\n"); got != want {
+		t.Errorf("fromCLIXML = %q, want %q", got, want)
+	}
+	if got := fromCLIXML("plain text\n"); got != "plain text\n" {
+		t.Errorf("plain text became %q", got)
+	}
+}
+
+func TestInstallKeyOnWindowsQuotesCLIXMLAsText(t *testing.T) {
+	reply := testutil.CommandReply{Status: 1, Stderr: clixmlStderr}
+	_, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ServerVersion: windowsVersion, Reply: &reply})
+	m, ok := report.As(install(cfg, fp, goodPassword, publicLine(t)))
+	if !ok {
+		t.Fatal("no message")
+	}
+	want := []string{`Access to the path 'C:\ProgramData\ssh\administrators_authorized_keys' is denied.`, "At line:1 char:1 <x> a_x b"}
+	if !slices.Equal(m.Verbatim, want) {
+		t.Errorf("quoted %q, want %q", m.Verbatim, want)
+	}
+}
+
+func TestInstallKeyOnWindowsFindsTheMarkerAfterLongOutput(t *testing.T) {
+	reply := testutil.CommandReply{Status: 0, Stdout: strings.Repeat("a chatty profile says hello\r\n", 500) + "nearhost-key-installed\r\n"}
+	_, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ServerVersion: windowsVersion, Reply: &reply})
+	if err := install(cfg, fp, goodPassword, publicLine(t)); err != nil {
+		t.Errorf("InstallKey = %v", err)
+	}
+}
+
+func TestTailBufferKeepsTheEnd(t *testing.T) {
+	var b tailBuffer
+	b.Write([]byte(strings.Repeat("x", 5000)))
+	b.Write([]byte("end"))
+	if got := b.String(); len(got) != 4096 || !strings.HasSuffix(got, "xend") {
+		t.Errorf("%d bytes ending %q", len(got), got[max(0, len(got)-8):])
 	}
 }

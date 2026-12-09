@@ -44,6 +44,21 @@ func elevated(t *testing.T) bool {
 	return strings.TrimSpace(string(out)) == "True"
 }
 
+// fileACL is path's owner, whether its ACL is cut off from inheritance,
+// and its access rules, by SID, sorted.
+func fileACL(t *testing.T, path string) string {
+	t.Helper()
+	script := "$a = Get-Acl -LiteralPath '" + strings.ReplaceAll(path, "'", "''") + "'\n" +
+		"$sid = [Security.Principal.SecurityIdentifier]\n" +
+		"'owner ' + $a.GetOwner($sid).Value + ' protected ' + $a.AreAccessRulesProtected\n" +
+		"$a.GetAccessRules($true, $true, $sid) | ForEach-Object { $_.IdentityReference.Value + ' ' + $_.AccessControlType + ' ' + $_.FileSystemRights + ' ' + $_.IsInherited } | Sort-Object"
+	out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(strings.TrimSpace(string(out)), "\r\n", "\n")
+}
+
 func TestInstallScriptPicksTheKeyFile(t *testing.T) {
 	if _, err := exec.LookPath("powershell"); err != nil {
 		t.Skip("no Windows PowerShell")
@@ -90,6 +105,14 @@ func TestInstallScriptPicksTheKeyFile(t *testing.T) {
 			}
 			if _, err := os.Stat(other); !os.IsNotExist(err) {
 				t.Errorf("%s was written too: %v", other, err)
+			}
+			if c.adminFile {
+				// sshd takes the shared file only if SYSTEM and
+				// Administrators alone may use it.
+				want := "owner S-1-5-32-544 protected True\nS-1-5-18 Allow FullControl False\nS-1-5-32-544 Allow FullControl False"
+				if got := fileACL(t, adminPath); got != want {
+					t.Errorf("%s ACL:\n%s\nwant:\n%s", adminPath, got, want)
+				}
 			}
 		})
 	}
