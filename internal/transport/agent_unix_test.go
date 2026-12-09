@@ -482,6 +482,9 @@ func TestCancelRemovesTheAddr(t *testing.T) {
 	if _, err := os.Stat(addr); !os.IsNotExist(err) {
 		t.Fatalf("the .addr is still there: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(home, AgentDir, "k3f9q2.token")); !os.IsNotExist(err) {
+		t.Fatalf("the .token is still there: %v", err)
+	}
 	if !strings.Contains(readLog(t, log), "-O cancel -R 127.0.0.1:0:"+loopbackLocal+" -- mini") {
 		t.Fatalf("Stop did not cancel the forward by port 0:\n%s", readLog(t, log))
 	}

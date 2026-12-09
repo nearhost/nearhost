@@ -281,8 +281,9 @@ func (s *Session) cancelAgent(ctx context.Context) {
 		s.controlAgent(ctx, "cancel", remote, f.Local)
 		return
 	}
-	// A Windows server: its .addr is removed while the master is up to do
-	// it, so no agent tries a port that is soon nobody's, or another's.
+	// A Windows server: its .addr and .token are removed while the master
+	// is up to do it, so no agent tries a port that is soon nobody's, or
+	// another's.
 	if err := removeAddrWith(ctx, s.OpenSFTP, remote); err != nil {
 		s.Logf("%s: %v", s.Name, err)
 	}
@@ -396,8 +397,10 @@ func writeAddrWith(ctx context.Context, open func(context.Context) (*SFTP, error
 	return WriteAgentAddr(f.Client, addrPath, addr)
 }
 
-// removeAddrWith removes the address file at addrPath over an SFTP
-// session from open.
+// removeAddrWith removes the address file at addrPath, and the token file
+// beside it, over an SFTP session from open: the port they name is soon
+// nobody's, or another account's, and no agent should send the token
+// there.
 func removeAddrWith(ctx context.Context, open func(context.Context) (*SFTP, error), addrPath string) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -408,6 +411,10 @@ func removeAddrWith(ctx context.Context, open func(context.Context) (*SFTP, erro
 	defer f.Close()
 	if err := removeIfThere(f.Client, addrPath); err != nil {
 		return fmt.Errorf("remove the address %s: %w", addrPath, err)
+	}
+	tokenPath := strings.TrimSuffix(addrPath, ".addr") + ".token"
+	if err := removeIfThere(f.Client, tokenPath); err != nil {
+		return fmt.Errorf("remove the token %s: %w", tokenPath, err)
 	}
 	return nil
 }

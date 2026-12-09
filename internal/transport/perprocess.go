@@ -435,8 +435,12 @@ func (p *perProcess) connect(ctx context.Context, withAgent bool) (end linkEnd, 
 	defer func() {
 		p.mu.Lock()
 		p.link, p.linkStderr = nil, nil
+		written := p.agentAddr != ""
 		p.agentPath, p.agentAddr = "", "" // the server drops it with the link
 		p.mu.Unlock()
+		if written {
+			p.removeAgentAddr(ag.addrPath)
+		}
 	}()
 
 	// The link has connectTimeout to get ready. With the agent socket to
@@ -637,6 +641,24 @@ func (p *perProcess) agentAddrReady(ctx context.Context, ag agentLink, port int)
 	p.agentPath, p.agentErr, p.agentProblem, p.agentAddr = ag.addrPath, "", AgentOK, addr
 	p.mu.Unlock()
 	return addr + ", written in " + ag.addrPath
+}
+
+// removeAgentAddrWait bounds removeAgentAddr, so a server that cannot be
+// reached holds up a stop or the next connect only that long.
+const removeAgentAddrWait = 5 * time.Second
+
+// removeAgentAddr removes the .addr, and the .token beside it, that the
+// link that has just ended left on a Windows server, so no agent sends the
+// token to a port that is now nobody's, or another account's. It is best
+// effort, over a connection of its own: the link has gone, and with a
+// server that cannot be reached the next connect replaces both files
+// anyway, and the token they held is refused from then on.
+func (p *perProcess) removeAgentAddr(addrPath string) {
+	ctx, cancel := context.WithTimeout(context.Background(), removeAgentAddrWait)
+	defer cancel()
+	if err := removeAddrWith(ctx, p.OpenSFTP, addrPath); err != nil {
+		p.Logf("%s: %v", p.Name, err)
+	}
 }
 
 // setAgentErr notes and logs why agents on the server cannot reach
