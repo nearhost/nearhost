@@ -238,3 +238,46 @@ func TestPrepareAgentDirRemovesATokenWhenNoneIsGiven(t *testing.T) {
 		t.Fatalf("another install's token went: %v", err)
 	}
 }
+
+// A Windows laptop names its own socket C:\Users\…, and its SFTP server
+// the same file /C:/Users/…, in any case: they are the one socket. A POSIX
+// path keeps its case.
+func TestSameAgentSocket(t *testing.T) {
+	for _, c := range []struct {
+		remote, own string
+		want        bool
+	}{
+		{"/C:/Users/ecs/.nearhost/k3f9q2.sock", `C:\Users\ecs\.nearhost\k3f9q2.sock`, true},
+		{"/C:/Users/ecs/.nearhost/k3f9q2.sock", `c:\users\ECS\.nearhost\k3f9q2.sock`, true},
+		{"/C:/Users/ecs/.nearhost/k3f9q2.sock", `D:\Users\ecs\.nearhost\k3f9q2.sock`, false},
+		{"/C:/Users/ecs/.nearhost/k3f9q2.sock", `C:\Users\ecs2\.nearhost\k3f9q2.sock`, false},
+		{"/home/dev/.nearhost/k3f9q2.sock", "/home/dev/.nearhost/k3f9q2.sock", true},
+		{"/home/dev/.nearhost/k3f9q2.sock", "/home/Dev/.nearhost/k3f9q2.sock", false},
+		{"/home/dev/.nearhost/k3f9q2.sock", "", false},
+	} {
+		if got := sameAgentSocket(c.remote, c.own); got != c.want {
+			t.Errorf("sameAgentSocket(%q, %q) = %v, want %v", c.remote, c.own, got, c.want)
+		}
+	}
+}
+
+// PrepareAgentAddr, like PrepareAgentDir, finds a server that is this
+// machine by the probe beside its own socket, and then writes nothing.
+func TestPrepareAgentAddrLeavesThisMachineAlone(t *testing.T) {
+	client, home := inProcessSFTP(t)
+	home = filepath.ToSlash(home)
+	own := path.Join(home, AgentDir, "k3f9q2.sock")
+	os.MkdirAll(filepath.Dir(own), 0o700)
+	os.WriteFile(filepath.Join(home, AgentDir, ".probe-1"), nil, 0o600)
+	if _, err := PrepareAgentAddr(client, home, "k3f9q2.sock", own, ".probe-1", "tok3n"); !errors.Is(err, ErrThisMachine) {
+		t.Fatalf("got %v, want ErrThisMachine", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, AgentDir, "k3f9q2.token")); !os.IsNotExist(err) {
+		t.Fatalf("a token was written on this machine: %v", err)
+	}
+	// Another machine with its home at the same path does not see the
+	// probe, and is readied.
+	if p, err := PrepareAgentAddr(client, home, "k3f9q2.sock", own, ".probe-2", "tok3n"); err != nil || p != path.Join(home, AgentDir, "k3f9q2.addr") {
+		t.Fatalf("another machine: %q %v", p, err)
+	}
+}

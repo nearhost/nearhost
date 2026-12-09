@@ -136,3 +136,24 @@ func TestPerProcessDroppedLinkRemovesTheAddr(t *testing.T) {
 		t.Fatalf("the .addr is still there after the link dropped: %v", err)
 	}
 }
+
+// A per-process link to a Windows server that is this machine carries no
+// agent forward, and leaves no .addr beside this machine's own socket.
+func TestPerProcessWindowsServerThatIsThisMachineIsNotForwardedTo(t *testing.T) {
+	home, env := windowsServer(t)
+	p := newTestPerProcess(t, env...)
+	logs := logged(p)
+	withOwnLoopback(p, home)
+	p.Start()
+	waitPerProcessConnected(t, p)
+	if !strings.Contains(logs(), "agents here reach nearhost on this machine's own socket") {
+		t.Fatalf("no this-machine notice in:\n%s", logs())
+	}
+	if strings.Contains(readLog(t, p.log), " -R 127.0.0.1:0:") {
+		t.Fatalf("forwarded a loopback port to this machine:\n%s", readLog(t, p.log))
+	}
+	if h := p.Health(); h.AgentAddr != "" || h.AgentErr != "" || h.AgentPath != "" {
+		t.Fatalf("health %+v", h)
+	}
+	wantNoLoopbackFiles(t, home)
+}

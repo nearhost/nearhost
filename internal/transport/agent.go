@@ -14,6 +14,7 @@ import (
 
 	"github.com/pkg/sftp"
 
+	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -213,7 +214,15 @@ func (s *Session) applyLoopback(ctx context.Context, f AgentForward) {
 		fail(fmt.Errorf("listen for agents on a loopback port: %w", err), AgentNotReady)
 		return
 	}
-	addrPath, err := prepareAddrWith(ctx, s.OpenSFTP, s.Name, f.Name, token)
+	addrPath, err := prepareAddrWith(ctx, s.OpenSFTP, s.Name, f, token)
+	if errors.Is(err, ErrThisMachine) {
+		s.mu.Lock()
+		s.agentPath, s.agentErr, s.agentProblem, s.agentAddr, s.agentLocal = "", "", AgentOK, "", ""
+		s.agentLoopback = false
+		s.mu.Unlock()
+		s.Logf("%s: agents here reach nearhost on this machine's own socket", s.Name)
+		return
+	}
 	if err != nil {
 		fail(err, AgentNotReady)
 		return
@@ -350,28 +359,42 @@ func prepareAgentWith(ctx context.Context, open func(context.Context) (*SFTP, er
 	if err != nil {
 		return "", fmt.Errorf("find the home directory on %s: %w", name, err)
 	}
-	probe := ""
-	if fwd.Own != "" {
-		// A file made here for the call: the server is this machine only if
-		// it sees it too. Without it nothing tells this machine from another,
-		// and going on could remove this machine's own socket, so it fails.
-		p, err := os.CreateTemp(filepath.Dir(fwd.Own), ".probe-*")
-		if err != nil {
-			return "", fmt.Errorf("make a file to tell %s from this machine: %w", name, err)
-		}
-		defer os.Remove(p.Name())
-		if err := p.Close(); err != nil {
-			return "", fmt.Errorf("make a file to tell %s from this machine: %w", name, err)
-		}
-		probe = filepath.Base(p.Name())
+	probe, done, err := makeProbe(name, fwd.Own)
+	if err != nil {
+		return "", err
 	}
+	defer done()
 	return PrepareAgentDir(f.Client, home, RuntimeRoot, fwd.Name, fwd.Own, probe, fwd.Token)
 }
 
+// makeProbe makes a file beside own, this machine's own socket, for one
+// call, and returns its name and what removes it: the server called name
+// is this machine only if it sees it too. Without it nothing tells this
+// machine from another, and going on could remove this machine's own
+// socket, or leave an address beside it, so it fails. With no own socket
+// it makes none.
+func makeProbe(name, own string) (probe string, done func(), err error) {
+	if own == "" {
+		return "", func() {}, nil
+	}
+	p, err := os.CreateTemp(filepath.Dir(own), ".probe-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("make a file to tell %s from this machine: %w", name, err)
+	}
+	done = func() { os.Remove(p.Name()) }
+	if err := p.Close(); err != nil {
+		done()
+		return "", nil, fmt.Errorf("make a file to tell %s from this machine: %w", name, err)
+	}
+	return filepath.Base(p.Name()), done, nil
+}
+
 // prepareAddrWith readies ~/.nearhost on the Windows server called name
-// over an SFTP session from open, as PrepareAgentAddr does, for the socket
-// called sock, and returns the address file's path.
-func prepareAddrWith(ctx context.Context, open func(context.Context) (*SFTP, error), name, sock, token string) (string, error) {
+// over an SFTP session from open, as PrepareAgentAddr does, for fwd's
+// socket and token, and returns the address file's path. A server that is
+// this machine, as a Windows laptop that adds itself is, is told by a
+// probe as prepareAgentWith tells it: ErrThisMachine.
+func prepareAddrWith(ctx context.Context, open func(context.Context) (*SFTP, error), name string, fwd AgentForward, token string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	f, err := open(ctx)
@@ -383,7 +406,12 @@ func prepareAddrWith(ctx context.Context, open func(context.Context) (*SFTP, err
 	if err != nil {
 		return "", fmt.Errorf("find the home directory on %s: %w", name, err)
 	}
-	return PrepareAgentAddr(f.Client, home, sock, token)
+	probe, done, err := makeProbe(name, fwd.Own)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	return PrepareAgentAddr(f.Client, home, fwd.Name, fwd.Own, probe, token)
 }
 
 // writeAddrWith writes addr to the address file at addrPath over an SFTP
@@ -444,19 +472,8 @@ func PrepareAgentDir(c *sftp.Client, home, runRoot, name, own, probe, token stri
 		return "", err
 	}
 	sock := path.Join(dir, name)
-	if own != "" && sock == own {
-		// Only a probe the server does not have shows it is another
-		// machine. Anything else could be this one, whose socket must stay.
-		if probe == "" {
-			return "", fmt.Errorf("cannot tell whether the server is this machine: no probe")
-		}
-		_, err := c.Stat(path.Join(dir, probe))
-		switch {
-		case err == nil:
-			return "", ErrThisMachine
-		case !isNotExist(err):
-			return "", fmt.Errorf("cannot tell whether the server is this machine: %w", err)
-		}
+	if err := checkOwn(c, dir, sock, own, probe); err != nil {
+		return "", err
 	}
 	if err := removeIfThere(c, sock); err != nil {
 		return "", fmt.Errorf("remove the old socket %s: %w", sock, err)
@@ -488,6 +505,42 @@ func PrepareAgentDir(c *sftp.Client, home, runRoot, name, own, probe, token stri
 	return runSock, nil
 }
 
+// checkOwn returns ErrThisMachine when sock, the socket's path on the
+// server, is own, this machine's own socket, and the server sees probe in
+// dir: the server is this machine. Only a probe the server does not have
+// shows it is another machine; anything else could be this one, whose
+// socket must stay, and is an error.
+func checkOwn(c *sftp.Client, dir, sock, own, probe string) error {
+	if !sameAgentSocket(sock, own) {
+		return nil
+	}
+	if probe == "" {
+		return fmt.Errorf("cannot tell whether the server is this machine: no probe")
+	}
+	_, err := c.Stat(path.Join(dir, probe))
+	switch {
+	case err == nil:
+		return ErrThisMachine
+	case !isNotExist(err):
+		return fmt.Errorf("cannot tell whether the server is this machine: %w", err)
+	}
+	return nil
+}
+
+// sameAgentSocket reports whether remote, a socket's path as the server's
+// SFTP names it, is own, this machine's own socket. On a Windows laptop
+// own is C:\Users\…, which a Windows server's SFTP names /C:/Users/…, and
+// Windows paths compare without case. A POSIX path compares as it is.
+func sameAgentSocket(remote, own string) bool {
+	if own == "" {
+		return false
+	}
+	if remotepath.Drive(own) == "" {
+		return remote == own
+	}
+	return remotepath.Drive(remote) != "" && strings.EqualFold(remotepath.ToSFTP(remote), remotepath.ToSFTP(own))
+}
+
 // makeAgentDir makes ~/.nearhost in home with mode 0700 if it is not
 // there, and returns its path, once it has checked that name, the socket's,
 // is a plain file name.
@@ -516,14 +569,18 @@ func agentFile(name, ext string) string {
 
 // PrepareAgentAddr readies ~/.nearhost in home on a Windows server, whose
 // agents reach Nearhost on a forwarded loopback port: it makes the
-// directory as PrepareAgentDir does, writes the token file as it does, and
+// directory as PrepareAgentDir does, tells this machine by own and probe
+// as it does, writes the token file as it does, and
 // removes the address file an earlier run left, whose port may now be
 // another program's. It returns the address file's path, the socket name
 // with .addr in place of .sock, for WriteAgentAddr once the server has
 // picked the port.
-func PrepareAgentAddr(c *sftp.Client, home, name, token string) (string, error) {
+func PrepareAgentAddr(c *sftp.Client, home, name, own, probe, token string) (string, error) {
 	dir, err := makeAgentDir(c, home, name)
 	if err != nil {
+		return "", err
+	}
+	if err := checkOwn(c, dir, path.Join(dir, name), own, probe); err != nil {
 		return "", err
 	}
 	if err := writeAgentToken(c, path.Join(dir, agentFile(name, ".token")), token); err != nil {

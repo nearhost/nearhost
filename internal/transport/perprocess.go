@@ -611,8 +611,16 @@ func (p *perProcess) readyLoopback(ctx context.Context, f AgentForward) agentLin
 		p.setLoopbackErr(fmt.Errorf("listen for agents on a loopback port: %w", err), AgentNotReady)
 		return agentLink{}
 	}
-	addrPath, err := prepareAddrWith(ctx, p.OpenSFTP, p.Name, f.Name, token)
+	addrPath, err := prepareAddrWith(ctx, p.OpenSFTP, p.Name, f, token)
 	if ctx.Err() != nil {
+		return agentLink{}
+	}
+	if errors.Is(err, ErrThisMachine) {
+		p.mu.Lock()
+		p.agentPath, p.agentErr, p.agentProblem, p.agentAddr = "", "", AgentOK, ""
+		p.agentLoopback = false
+		p.mu.Unlock()
+		p.Logf("%s: agents here reach nearhost on this machine's own socket", p.Name)
 		return agentLink{}
 	}
 	if err != nil {
