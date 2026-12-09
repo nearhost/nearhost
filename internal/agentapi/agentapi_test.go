@@ -1393,7 +1393,8 @@ func TestProjectsTakeTheLaptopsDrivePathsOnWindows(t *testing.T) {
 		"local": {{Name: "app", Path: `C:\proj`, URL: "https://app.test"}},
 		"leto":  {{Name: "srv", Path: "/srv/app", URL: "https://srv.test"}},
 	}})
-	s.SetReviewer(&fakeReviewer{})
+	r := &fakeReviewer{}
+	s.SetReviewer(r)
 	dir := shortDir(t)
 	local, leto := filepath.Join(dir, "local.sock"), filepath.Join(dir, "leto.sock")
 	for origin, sock := range map[string]string{"local": local, "leto": leto} {
@@ -1417,6 +1418,13 @@ func TestProjectsTakeTheLaptopsDrivePathsOnWindows(t *testing.T) {
 	// no project.
 	if st, out := call(t, leto, "GET", "/v1/projects?path="+url.QueryEscape(`C:\srv\app`), ""); st != 404 {
 		t.Errorf("a server's drive path: %d %v", st, out)
+	}
+	// And proposed there, it is proposed in that form, not the laptop's.
+	if st, out := call(t, leto, "POST", "/v1/proposals", `{"path": "C:\\srv\\app"}`); st != 202 {
+		t.Fatalf("a server's drive path proposed: %d %v", st, out)
+	}
+	if seen := r.all(); len(seen) != 1 || seen[0].Origin != "leto" || seen[0].Path != "/C:/srv/app" {
+		t.Errorf("proposed %+v, want leto's /C:/srv/app", seen)
 	}
 }
 

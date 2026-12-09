@@ -163,6 +163,10 @@ func errorCases() []errCase {
 		{name: "no project holds", run: get("mini", "/v1/projects"+query("path", "/home/dev/elsewhere")), status: 404,
 			text: "no project holds /home/dev/elsewhere"},
 		{name: "path not absolute", run: get("mini", "/v1/projects"+query("path", "rel")), status: 400, text: `path must be absolute, not "rel"`},
+		// C:rel is relative to the drive's current directory: from a
+		// server, which takes C:\ paths, it is refused as relative.
+		{name: "drive-relative path from a server", run: get("mini", "/v1/projects"+query("path", "C:rel")), status: 400, text: `path must be absolute, not "C:rel"`},
+		{name: "drive-relative proposal from a server", run: post("mini", "/v1/proposals", `{"path": "C:rel\\src"}`), status: 400, text: `path must be absolute, not "C:rel\\src"`},
 		{name: "real not absolute", run: get("mini", "/v1/projects"+query("path", "/home/dev/code/myapp", "real", "rel")), status: 400,
 			text: `real must be absolute, not "rel"`},
 		{name: "network path", run: get("local", "/v1/projects"+query("path", `\\server\share`)), status: 400,
