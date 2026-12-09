@@ -3942,10 +3942,32 @@ func TestScriptOnAWindowsServerWithNoCoreSaysNotConnected(t *testing.T) {
 		t.Run(shell.name, func(t *testing.T) {
 			home := shortDir(t)
 			deadAddr(t, home, "aaaaaa")
-			r := shell.run(t, home, nil, "status")
-			if r.code != 2 || !strings.HasPrefix(r.stderr, "No Nearhost reaches this server. On your laptop, start nearhost there and connect this server: select "+host+" and press c, or, while Nearhost has nothing to serve, press c on its first screen and choose "+host+". If this server is not in Nearhost yet, run this on the laptop instead: nearhost add --server "+host+" ") {
-				t.Fatalf("%+v", r)
-			}
+			wantNotConnected(t, shell.run(t, home, nil, "status"), host)
 		})
 	}
+}
+
+// wantNotConnected fails unless r is the server's not-connected advice for
+// host. The host name is compared without case, as .NET and Go may differ
+// there on a CI runner.
+func wantNotConnected(t *testing.T, r scriptResult, host string) {
+	t.Helper()
+	want := "No Nearhost reaches this server. On your laptop, start nearhost there and connect this server: select " + host + " and press c, or, while Nearhost has nothing to serve, press c on its first screen and choose " + host + ". If this server is not in Nearhost yet, run this on the laptop instead: nearhost add --server " + host + " "
+	if r.code != 2 || !strings.HasPrefix(strings.ToLower(r.stderr), strings.ToLower(want)) {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// Git Bash on a Windows server runs nearhost.sh, maybe without ssh, as for
+// an agent run through Herdr: a stale address file still says the server
+// is not connected.
+func TestShScriptWithOnlyADeadAddrSaysNotConnected(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
+	}
+	host, _ := os.Hostname()
+	host, _, _ = strings.Cut(host, ".")
+	home := shortDir(t)
+	deadAddr(t, home, "aaaaaa")
+	wantNotConnected(t, runScript(t, home, nil, "status"), host)
 }

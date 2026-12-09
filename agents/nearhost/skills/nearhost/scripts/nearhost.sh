@@ -156,7 +156,13 @@ no_nearhost() {
 	# A session's close run by --on: with no Nearhost here, its passthroughs
 	# ended with that Nearhost's connection, so there is nothing to close.
 	[ -n "${NONE_OK:-}" ] && exit 0
-	if [ -n "${SSH_CONNECTION:-}" ]; then
+	# An address file is left only on a Windows server, whose agents may
+	# run without ssh, as through Herdr: it is a server all the same.
+	server=""
+	for nn_a in "$HOME"/.nearhost/*.addr; do
+		[ -f "$nn_a" ] && server=1 && break
+	done
+	if [ -n "${SSH_CONNECTION:-}" ] || [ -n "$server" ]; then
 		host=$(hostname 2>/dev/null | cut -d. -f1)
 		if [ -n "${PASSPORT:-}" ]; then
 			die 2 "Nearhost isn't connected to this server. On your laptop, select ${host:-<server>} in Nearhost and press c, then ask again. Or forward it yourself: ssh -N -L $PASSPORT:localhost:$PASSPORT ${host:-<server>}"
