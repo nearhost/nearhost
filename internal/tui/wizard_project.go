@@ -204,7 +204,7 @@ func newProposalForm(b Backend, cfg *config.Config, srv config.Server, p Proposa
 	f := newProjectForm(b, cfg, "", srv.Name, w)
 	f.proposal = &p
 	f.srv, f.step = srv, projectStepPath
-	f.path.set(p.Path)
+	f.path.set(f.shownPath(p.Path))
 	if p.Name != "" {
 		f.name.set(p.Name)
 		f.alias.set(config.AliasFor(p.Name))

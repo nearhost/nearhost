@@ -13,6 +13,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/documents"
+	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -47,9 +48,13 @@ func (m *Model) shownRoot(r DocRequest) string { return m.shortRoot(r.Origin, r.
 
 // shortRoot is a folder on origin as Nearhost shows it: below this
 // machine's home as ~ for a folder on this machine, and as it was sent for
-// one on a server, whose home is not this one.
+// one on a server, whose home is not this one, but with a Windows server's
+// /C:/x as C:\x.
 func (m *Model) shortRoot(origin, root string) string {
-	if origin != config.LocalServer || m.homeDir == nil {
+	if origin != config.LocalServer {
+		return clean(remotepath.Display(root))
+	}
+	if m.homeDir == nil {
 		return clean(root)
 	}
 	home, err := m.homeDir()

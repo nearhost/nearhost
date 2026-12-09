@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nearhost/nearhost/internal/remotepath"
 )
 
 // IsDocument reports whether name's base name has one of the document
@@ -26,17 +28,19 @@ func IsDocument(name string) bool {
 
 // Below returns p relative to root, with "/" separators. ok is false when p
 // is outside root, is root itself, or has a segment starting with ".". Paths
-// are cleaned but never resolved, so callers pass resolved paths.
+// are cleaned but never resolved, so callers pass resolved paths. Windows
+// drive paths (C:/x on the laptop, /C:/x on a server) compare without case
+// and only on the same drive.
 func Below(root, p string) (rel string, ok bool) {
-	root, p = path.Clean(root), path.Clean(p)
-	if p == root {
+	root, p = cleanPath(root), cleanPath(p)
+	if samePath(p, root) {
 		return "", false
 	}
 	prefix := root
-	if prefix != "/" {
+	if !strings.HasSuffix(prefix, "/") {
 		prefix += "/"
 	}
-	if !strings.HasPrefix(p, prefix) {
+	if !hasPathPrefix(p, prefix) {
 		return "", false
 	}
 	rel = p[len(prefix):]
@@ -53,7 +57,36 @@ func aboveOrAt(dir, p string) bool {
 	if dir == "/" {
 		return true
 	}
-	return p == dir || strings.HasPrefix(p, dir+"/")
+	return samePath(p, dir) || hasPathPrefix(p, strings.TrimSuffix(dir, "/")+"/")
+}
+
+// cleanPath is path.Clean, except that a Windows drive path keeps its drive:
+// ".." stops at the drive's root, as /C:/.. is /C:, never /. The path keeps
+// its form, C:/x on the laptop or /C:/x on a server.
+func cleanPath(p string) string {
+	if remotepath.Drive(p) == "" {
+		return path.Clean(p)
+	}
+	c := remotepath.ToSFTP(p)
+	if !strings.HasPrefix(p, "/") {
+		c = c[1:]
+	}
+	return c
+}
+
+// samePath reports whether the cleaned paths a and b are the same: without
+// regard to case for a Windows drive path, as Windows names compare.
+func samePath(a, b string) bool {
+	if remotepath.Drive(b) != "" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// hasPathPrefix reports whether p starts with prefix, a cleaned folder with
+// a trailing slash: without regard to case when it is a Windows drive path.
+func hasPathPrefix(p, prefix string) bool {
+	return len(p) >= len(prefix) && samePath(p[:len(prefix)], prefix)
 }
 
 // InHiddenFolder reports whether a segment of p starts with ".", as in
@@ -77,12 +110,12 @@ func InHiddenFolder(p string) bool {
 // folder (InHiddenFolder), where a tree serves only documents and web assets.
 // All paths are absolute and resolved.
 func ChooseRoot(sent, doc, home string, hasGit func(dir string) bool) (root string, hidden, ok bool) {
-	doc, home = path.Clean(doc), path.Clean(home)
+	doc, home = cleanPath(doc), cleanPath(home)
 	dir := path.Dir(doc)
 	barred := func(p string) bool { return aboveOrAt(p, home) }
 	if sent != "" {
-		sent = path.Clean(sent)
-		if (sent == dir || hasGit(sent)) && !barred(sent) {
+		sent = cleanPath(sent)
+		if (samePath(sent, dir) || hasGit(sent)) && !barred(sent) {
 			if _, below := Below(sent, doc); below {
 				return sent, InHiddenFolder(sent), true
 			}

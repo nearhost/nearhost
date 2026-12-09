@@ -18,6 +18,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/doctor"
+	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -103,7 +104,7 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 	}
 	found, ok := holdingEither(all, p, real)
 	if !ok {
-		fail(w, http.StatusNotFound, report.Errorf(report.AgentNoProject, "no project holds %s", cleanPath(p)).With("path", cleanPath(p)))
+		fail(w, http.StatusNotFound, report.Errorf(report.AgentNoProject, "no project holds %s", remotepath.Display(cleanPath(p))).With("path", cleanPath(p)))
 		return
 	}
 	reply(w, http.StatusOK, found)
@@ -112,8 +113,22 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 // pathQuery reads the path and real parameters, which must be absolute when
 // given. ok is false when they are not, and the request has been answered.
 func pathQuery(w http.ResponseWriter, r *http.Request) (p, real string, ok bool) {
-	p, real = r.URL.Query().Get("path"), r.URL.Query().Get("real")
-	return p, real, absolutePaths(w, origin(r), p, real)
+	o := origin(r)
+	p, real = serverPath(o, r.URL.Query().Get("path")), serverPath(o, r.URL.Query().Get("real"))
+	return p, real, absolutePaths(w, o, p, real)
+}
+
+// serverPath is v as a request from origin names it on origin's machine. A
+// server reached over SFTP may be a Windows one, where an agent writes
+// C:\Users\x; that is /C:/Users/x there, the form the server's projects are
+// stored in, so it is turned into that before any check. A request from
+// the laptop keeps its own form, as the laptop reads it with its own
+// system.
+func serverPath(origin, v string) string {
+	if origin == config.LocalServer {
+		return v
+	}
+	return remotepath.ToSFTP(v)
 }
 
 // absolutePaths answers the request with an error unless p is absolute, and
@@ -170,8 +185,8 @@ func windowsPathProblem(name, v string) string {
 }
 
 // absolutePath reports whether v is an absolute path on origin's machine: a
-// slash path, or on a Windows laptop a drive path such as C:\proj. Servers
-// are Linux or macOS.
+// slash path, or on a Windows laptop a drive path such as C:\proj. A
+// Windows server's drive path is a slash path by now (serverPath).
 func absolutePath(origin, v string) bool {
 	return path.IsAbs(v) || (origin == config.LocalServer && drivePath(v))
 }
@@ -182,21 +197,24 @@ func drivePath(v string) bool {
 	return !path.IsAbs(v) && filepath.IsAbs(v) && len(filepath.VolumeName(v)) == 2
 }
 
-// cleanPath is path.Clean, or filepath.Clean for a Windows drive path.
+// cleanPath is filepath.Clean for a Windows laptop's drive path, and
+// otherwise remotepath.Clean, which keeps a Windows server's /C:/x on its
+// drive.
 func cleanPath(v string) string {
 	if drivePath(v) {
 		return filepath.Clean(v)
 	}
-	return path.Clean(v)
+	return remotepath.Clean(v)
 }
 
 // within reports whether p is dir or inside it. Windows drive paths compare
-// without regard to case, as Windows names do.
+// without regard to case, as Windows names do, a Windows laptop's in its
+// own form and a Windows server's in the /C:/x form.
 func within(p, dir string) bool {
 	if drivePath(dir) {
 		return strings.EqualFold(p, dir) || hasPrefixFold(p, strings.TrimSuffix(dir, `\`)+`\`)
 	}
-	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
+	return remotepath.Within(p, dir)
 }
 
 // doctor checks the project holding the path, or the directory at it as it
@@ -245,7 +263,7 @@ func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	findings, err := s.opts.Doctor.Doctor(ctx, o, name, dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		fail(w, http.StatusNotFound, report.Errorf(report.AgentNotADirectory, "%s is not a directory on %s", dir, s.machine(o)).With("path", dir).Wrap(err))
+		fail(w, http.StatusNotFound, report.Errorf(report.AgentNotADirectory, "%s is not a directory on %s", remotepath.Display(dir), s.machine(o)).With("path", dir).Wrap(err))
 		return
 	}
 	if err != nil {
@@ -313,6 +331,7 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &req) {
 		return
 	}
+	req.Path, req.Real = serverPath(origin(r), req.Path), serverPath(origin(r), req.Real)
 	if !absolutePaths(w, origin(r), req.Path, req.Real) {
 		return
 	}
@@ -388,13 +407,14 @@ func (s *Server) reload(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &req) {
 		return
 	}
+	req.Path, req.Real = serverPath(origin(r), req.Path), serverPath(origin(r), req.Real)
 	if !absolutePaths(w, origin(r), req.Path, req.Real) {
 		return
 	}
 	o := origin(r)
 	found, ok := holdingEither(s.opts.Source.Projects(o), req.Path, req.Real)
 	if !ok {
-		fail(w, http.StatusNotFound, report.Errorf(report.AgentNoProject, "no project holds %s; add it first", cleanPath(req.Path)).With("path", cleanPath(req.Path)))
+		fail(w, http.StatusNotFound, report.Errorf(report.AgentNoProject, "no project holds %s; add it first", remotepath.Display(cleanPath(req.Path))).With("path", cleanPath(req.Path)))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), reloadTimeout)

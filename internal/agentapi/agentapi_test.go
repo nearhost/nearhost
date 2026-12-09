@@ -1413,11 +1413,60 @@ func TestProjectsTakeTheLaptopsDrivePathsOnWindows(t *testing.T) {
 	if st, out := call(t, local, "POST", "/v1/proposals", `{"path": "C:\\proj\\src", "real": "C:\\proj\\src"}`); st != 200 || out["state"] != string(StateExists) {
 		t.Errorf("propose: %d %v", st, out)
 	}
-	if st, out := call(t, leto, "GET", "/v1/projects?path="+url.QueryEscape(`C:\srv\app`), ""); st != 400 {
+	// leto's drive path is a Windows server's, /C:/srv/app, where leto has
+	// no project.
+	if st, out := call(t, leto, "GET", "/v1/projects?path="+url.QueryEscape(`C:\srv\app`), ""); st != 404 {
 		t.Errorf("a server's drive path: %d %v", st, out)
 	}
-	if st, out := call(t, leto, "POST", "/v1/proposals", `{"path": "C:\\srv\\app"}`); st != 400 {
-		t.Errorf("a server's drive path proposed: %d %v", st, out)
+}
+
+// windowsServer serves hera, a Windows server whose project is stored in
+// the form its SFTP gives, and returns hera's socket and the reviewer.
+func windowsServer(t *testing.T) (string, *fakeReviewer) {
+	t.Helper()
+	s := New(Options{Laptop: "dev@laptop", Source: fakeSource{
+		"hera": {{Name: "proj", Path: "/C:/Users/ecs/proj", URL: "https://proj.test"}},
+	}})
+	r := &fakeReviewer{}
+	s.SetReviewer(r)
+	sock := filepath.Join(shortDir(t), "hera.sock")
+	if err := s.Listen("hera", sock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return sock, r
+}
+
+// An agent on a Windows server sends its folder as Windows writes it, in
+// any case and with either separator.
+func TestServerAgentInAWindowsProjectFindsIt(t *testing.T) {
+	hera, _ := windowsServer(t)
+	for _, p := range []string{`c:\users\ecs\proj\src`, `C:\Users\ecs\proj`, `C:/Users/ecs/proj/src/`, `/c:/Users/ecs/proj`} {
+		if st, out := call(t, hera, "GET", "/v1/projects?path="+url.QueryEscape(p), ""); st != 200 || out["name"] != "proj" {
+			t.Errorf("status of %s: %d %v", p, st, out)
+		}
+	}
+	if st, out := call(t, hera, "POST", "/v1/proposals", `{"path": "c:\\users\\ecs\\proj\\src"}`); st != 200 || out["state"] != string(StateExists) {
+		t.Errorf("propose: %d %v", st, out)
+	}
+	if st, out := call(t, hera, "POST", "/v1/proposals", `{"path": "/srv/x", "real": "C:\\Users\\ecs\\proj"}`); st != 200 || out["state"] != string(StateExists) {
+		t.Errorf("propose with a drive real: %d %v", st, out)
+	}
+}
+
+// A folder whose name starts with the project's is not in it, and a new
+// one is proposed in the form a Windows server's project is stored in.
+func TestServerAgentInASiblingFolderFindsNothing(t *testing.T) {
+	hera, r := windowsServer(t)
+	st, out := call(t, hera, "GET", "/v1/projects?path="+url.QueryEscape(`C:\Users\ecs\project2`), "")
+	if st != 404 || out["code"] != "agent.no-project" {
+		t.Errorf("status of a sibling: %d %v", st, out)
+	}
+	if st, out := call(t, hera, "POST", "/v1/proposals", `{"path": "c:\\Users\\ecs\\project2\\"}`); st != 202 {
+		t.Fatalf("propose a sibling: %d %v", st, out)
+	}
+	if seen := r.all(); len(seen) != 1 || seen[0].Path != "/C:/Users/ecs/project2" {
+		t.Errorf("proposed %+v, want /C:/Users/ecs/project2", seen)
 	}
 }
 

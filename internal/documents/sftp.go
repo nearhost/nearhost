@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+
+	"github.com/nearhost/nearhost/internal/remotepath"
 )
 
 // sftpFS is the file system of a server, reached through an SFTP client.
@@ -285,6 +288,16 @@ const (
 	sshFxConnectionLost = 7
 )
 
+// driveLink is dest, the target of the link at next on a Windows server,
+// with slash separators, or an error for a drive-relative target such as
+// C:x.
+func driveLink(next, dest string) (string, error) {
+	if len(dest) >= 2 && dest[1] == ':' && (len(dest) == 2 || remotepath.Drive(dest) == "") {
+		return "", &fs.PathError{Op: "realpath", Path: next, Err: errors.New("the link's target " + dest + " is a drive-relative path, which isn't supported")}
+	}
+	return strings.ReplaceAll(dest, `\`, "/"), nil
+}
+
 // maxLinks is how many symlinks one path may pass through, as many as
 // filepath.EvalSymlinks follows for LocalFS.
 const maxLinks = 255
@@ -295,8 +308,20 @@ const maxLinks = 255
 // the path after it gives ENOTDIR here, without asking the server, because
 // servers report that as different statuses. A ".." steps back from the
 // path resolved so far.
+//
+// A Windows server's path starts with its drive (/C:/x). The walk keeps to
+// the drive: ".." stops at its root, a link to a slash path lands on the
+// same drive, and a link to a drive path, written C:\x, C:/x or /C:/x, moves
+// the walk to that drive. A link to a drive-relative path (C:x, from the
+// drive's current folder) is an error, as where it leads depends on the
+// process.
 func evalLinks(p string, lstat func(string) (fs.FileInfo, error), readlink func(string) (string, error)) (string, error) {
-	resolved := "/"
+	// vol is "/C:" on a Windows server's drive, or "" for a walk from "/".
+	vol := ""
+	if d := remotepath.Drive(p); d != "" && strings.HasPrefix(p, "/") {
+		vol, p = "/"+d, p[len("/C:"):]
+	}
+	resolved := cmp.Or(vol, "/")
 	rest := strings.Split(p, "/")
 	for links := 0; len(rest) > 0; {
 		elem := rest[0]
@@ -305,7 +330,9 @@ func evalLinks(p string, lstat func(string) (fs.FileInfo, error), readlink func(
 		case "", ".":
 			continue
 		case "..":
-			resolved = path.Dir(resolved)
+			if resolved != vol {
+				resolved = path.Dir(resolved)
+			}
 			continue
 		}
 		next := path.Join(resolved, elem)
@@ -327,8 +354,17 @@ func evalLinks(p string, lstat func(string) (fs.FileInfo, error), readlink func(
 		if err != nil {
 			return "", err
 		}
+		if vol != "" {
+			if dest, err = driveLink(next, dest); err != nil {
+				return "", err
+			}
+			if d := remotepath.Drive(dest); d != "" {
+				vol, dest = "/"+d, dest[strings.Index(dest, ":")+1:]
+				resolved = vol
+			}
+		}
 		if path.IsAbs(dest) {
-			resolved = "/"
+			resolved = cmp.Or(vol, "/")
 		}
 		rest = append(strings.Split(dest, "/"), rest...)
 	}

@@ -28,11 +28,13 @@ type fakeShower struct {
 	noOpen     bool                 // Show opened nothing in a browser on the core's machine
 	served     map[[2]string]string // requester, by origin and root
 	shows      []DocRequest         // Origin, Root, Doc and Requester of each Show
+	resolves   [][2]string          // path and root of each Resolve
 }
 
 func (f *fakeShower) Resolve(_ context.Context, origin, p, root string) (Resolved, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.resolves = append(f.resolves, [2]string{p, root})
 	if f.resolveErr != nil {
 		return Resolved{}, f.resolveErr
 	}
@@ -988,21 +990,29 @@ func TestUnixSlashQuestionPathsPass(t *testing.T) {
 	}
 }
 
-func TestDocumentRefusesADrivePathFromAServer(t *testing.T) {
+// An agent on a Windows server names its document as Windows writes it,
+// and the server's SFTP is asked for it in the /C:/ form.
+func TestServerDocumentAtAWindowsPathIsServed(t *testing.T) {
 	e := newDocServer(t, true)
-	for _, v := range []string{`C:\srv\plan.md`, `\\?\C:\srv\plan.md`} {
-		body := fmt.Sprintf(`{"path": %q, "root": "/srv/app", "requester": "claude-code"}`, v)
-		if st, out := e.ask(t, body); st != 400 {
-			t.Errorf("%s: %d %v, want 400", v, st, out)
+	for _, c := range [][2]string{
+		{`C:\Users\ecs\proj\PLAN.md`, `C:\Users\ecs\proj`},
+		{`\\?\C:\Users\ecs\proj\PLAN.md`, `c:/Users/ecs/proj/`},
+	} {
+		body := fmt.Sprintf(`{"path": %q, "root": %q, "requester": "claude-code"}`, c[0], c[1])
+		if st, out := e.ask(t, body); st != 202 {
+			t.Errorf("%s: %d %v, want 202", c[0], st, out)
 		}
 	}
-	if msg := remoteDrivePath("apollo", "path", `C:\x`); !strings.Contains(msg, "slash path") {
-		t.Errorf("remoteDrivePath(apollo, C:\\x) = %q", msg)
-	}
-	for _, c := range [][2]string{{"local", `C:\x`}, {"apollo", "/srv/x"}} {
-		if msg := remoteDrivePath(c[0], "path", c[1]); msg != "" {
-			t.Errorf("remoteDrivePath(%s, %s) = %q", c[0], c[1], msg)
+	e.sh.mu.Lock()
+	resolves := append([][2]string(nil), e.sh.resolves...)
+	e.sh.mu.Unlock()
+	for _, got := range resolves {
+		if got != [2]string{"/C:/Users/ecs/proj/PLAN.md", "/C:/Users/ecs/proj"} {
+			t.Errorf("Resolve(%q, %q), want /C:/Users/ecs/proj/PLAN.md under /C:/Users/ecs/proj", got[0], got[1])
 		}
+	}
+	if len(resolves) != 2 {
+		t.Errorf("resolved %d times, want 2", len(resolves))
 	}
 }
 

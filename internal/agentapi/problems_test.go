@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -368,13 +367,6 @@ func errorCases() []errCase {
 		}, status: 502, text: "the tunnel dropped"},
 		{name: "no such document request", run: get("apollo", "/v1/documents/abc"), status: 404,
 			text: "no such document request; it may have ended over 10 minutes ago"},
-	}
-	// Only a Windows laptop takes a drive path, which a server's request
-	// may not send.
-	if runtime.GOOS == "windows" {
-		cases = append(cases, errCase{name: "document drive path from a server",
-			run:    post("apollo", "/v1/documents", `{"path": "C:\\app\\a.md", "root": "C:\\app", "requester": "claude-code"}`),
-			status: 400, text: `path must be a slash path such as /srv/app on apollo, not "C:\\app\\a.md"`})
 	}
 	return cases
 }
