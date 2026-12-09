@@ -15,6 +15,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
@@ -270,5 +271,23 @@ func TestResolveExpandsTildeOnAWindowsHome(t *testing.T) {
 		if got, err := f.resolve(p); err != nil || got != "/C:/Users/ecs/proj" {
 			t.Errorf("resolve(%q) = %q, %v; want /C:/Users/ecs/proj", p, got, err)
 		}
+	}
+}
+
+// ~\proj on a server whose home is a POSIX path is refused as relative, as
+// it was before Windows servers: there a backslash is part of a name.
+func TestResolveRefusesTildeBackslashOnAPOSIXHome(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "proj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files, err := openFiles(context.Background(), sftpOnly(t, home), config.Server{Name: "mini", SSHHost: "mini.lan"}, "add the project again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.close()
+	_, err = files.resolve(`~\proj`)
+	if m, ok := report.As(err); !ok || m.Code != report.AddRelativePath {
+		t.Errorf(`resolve(~\proj) = %v, want %s`, err, report.AddRelativePath)
 	}
 }

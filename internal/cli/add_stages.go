@@ -110,6 +110,12 @@ func (f *sftpFiles) resolve(p string) (string, error) {
 		return err == nil && info.IsDir()
 	}
 	resolved, err := projectPathOn(p, f.localHome, f.client.Client.Getwd, isDir)
+	if errors.Is(err, errTildeBackslash) {
+		return "", report.Errorf(report.AddRelativePath, "A project on a server needs its absolute path there, or one under ~/.").
+			Because("Server %s is not a Windows server, so ~\\ does not start from its home folder.", f.server).
+			Step("Add it with its path on the server:", "nearhost add /path/on/server --server "+shellQuote(f.server)).
+			With("path", p)
+	}
 	if err == nil && !path.IsAbs(resolved) {
 		// Relative to the home directory, where the SFTP server starts.
 		// `nearhost add` refuses relative paths before they get here.

@@ -249,3 +249,25 @@ func TestAddPrintsAWindowsPathAsWindowsShowsIt(t *testing.T) {
 	}
 	wantContains(t, out, `Routes found for proj (hera:C:\Users\ecs\proj):`)
 }
+
+// ~\proj on a Windows server is the folder proj in the home there, and the
+// project is named after it.
+func TestAddServerTakesATildeBackslashPath(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	off := false
+	saveConfig(t, cfgPath, &config.Config{RegistryPrompt: &off, Servers: []config.Server{{Name: "hera", SSHHost: "hera"}}})
+	b := addBackend{openRemote: func(_ context.Context, _ config.Server, projectPath string) (discovery.FileReader, string, func() error, error) {
+		resolved, err := projectPathOn(projectPath, "/home/dev", func() (string, error) { return "/C:/Users/ecs", nil }, func(string) bool { return true })
+		if err != nil {
+			return nil, "", nil, err
+		}
+		return discovery.DirReader{Root: fixture(t, "compose-literal")}, resolved, func() error { return nil }, nil
+	}}
+	out, err := execute(t, newAddCmd(b), "--config", cfgPath, "add", `~\proj`, "--server", "hera", "--web", "9000")
+	if err != nil {
+		t.Fatalf("add: %v\n%s", err, out)
+	}
+	if p, ok := loadSaved(t, cfgPath).Project("proj"); !ok || p.Path != "/C:/Users/ecs/proj" {
+		t.Errorf("saved project = %+v %v, want proj at /C:/Users/ecs/proj", p, ok)
+	}
+}

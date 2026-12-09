@@ -1055,7 +1055,13 @@ func newProject(cfg *config.Config, cfgPath string, srv config.Server, flags add
 		}
 		projectPath = remotepath.Clean(projectPath)
 		if name == "" {
-			name = defaultName(srv, projectPath)
+			// ~\proj is named after proj; resolving it refuses it on a
+			// server that is not a Windows one.
+			named := projectPath
+			if strings.HasPrefix(named, `~\`) {
+				named = strings.ReplaceAll(named, `\`, "/")
+			}
+			name = defaultName(srv, named)
 		}
 	}
 	var taken *setup.ProjectNameTakenError
@@ -1071,7 +1077,7 @@ func newProject(cfg *config.Config, cfgPath string, srv config.Server, flags add
 			Step("Pass another name:", again("--name", "<name>")).
 			With("name", name).Wrap(err)
 	case err != nil:
-		return config.Project{}, report.Errorf(report.AddBadName, "Nearhost cannot name a project after %s.", projectPath).
+		return config.Project{}, report.Errorf(report.AddBadName, "Nearhost cannot name a project after %s.", config.Project{Server: srv.Name, Path: projectPath}.ShownPath()).
 			Because("%s.", upperFirst(err.Error())).
 			Step("Pass a name for it:", again("--name", "<name>")).
 			With("path", projectPath).Wrap(err)
