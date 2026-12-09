@@ -15,9 +15,11 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -436,24 +438,41 @@ func TestPOSIXServerKeepsTheSocket(t *testing.T) {
 }
 
 // A crash leaves the .addr of a port that is now another program's or
-// nothing's: the next connect replaces it.
+// nothing's: the next connect removes it before it forwards, so no agent
+// tries that port meanwhile, then writes the new one.
 func TestStaleAddrIsReplacedOnConnect(t *testing.T) {
 	home, env := windowsServer(t)
 	stale := filepath.Join(home, AgentDir, "k3f9q2.addr")
 	os.MkdirAll(filepath.Dir(stale), 0o700)
 	os.WriteFile(stale, []byte("127.0.0.1:1\n"), 0o600)
-	s, _ := newFakeSession(t, append(env, "FAKE_SSH_RFORWARD_PORT=50999")...)
+	hold := filepath.Join(t.TempDir(), "hold")
+	os.WriteFile(hold, nil, 0o600)
+	t.Cleanup(func() { os.Remove(hold) })
+	s, log := newFakeSession(t, append(env, "FAKE_SSH_RFORWARD_PORT=50999", "FAKE_SSH_RFORWARD_HOLD="+hold)...)
 	withLoopback(s)
 	s.Start()
+	waitFor(t, 5*time.Second, func() bool { return strings.Contains(readLog(t, log), "-O forward -R 127.0.0.1:0:") }, "the forward")
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("the stale .addr is still there while the port is forwarded: %v", err)
+	}
+	os.Remove(hold)
 	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentAddr == "127.0.0.1:50999" }, "the new port")
 	wantFile(t, stale, "127.0.0.1:50999\n")
 }
 
-// Stopping the session cancels the forward and removes the .addr while the
-// master is still up to do it.
+// Stopping the session removes the .addr while the master is still up to
+// do it, and cancels the forward as the mux knows it: by port 0, which it
+// was asked for, not the port the server gave.
 func TestCancelRemovesTheAddr(t *testing.T) {
 	home, env := windowsServer(t)
 	s, log := newFakeSession(t, env...)
+	var mu sync.Mutex
+	var logs strings.Builder
+	s.Logf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		fmt.Fprintf(&logs, format+"\n", args...)
+	}
 	withLoopback(s)
 	s.Start()
 	addr := filepath.Join(home, AgentDir, "k3f9q2.addr")
@@ -463,8 +482,13 @@ func TestCancelRemovesTheAddr(t *testing.T) {
 	if _, err := os.Stat(addr); !os.IsNotExist(err) {
 		t.Fatalf("the .addr is still there: %v", err)
 	}
-	if !strings.Contains(readLog(t, log), "-O cancel -R 127.0.0.1:50885:"+loopbackLocal+" -- mini") {
-		t.Fatalf("Stop did not cancel the forward:\n%s", readLog(t, log))
+	if !strings.Contains(readLog(t, log), "-O cancel -R 127.0.0.1:0:"+loopbackLocal+" -- mini") {
+		t.Fatalf("Stop did not cancel the forward by port 0:\n%s", readLog(t, log))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Contains(logs.String(), "cancel the forward") {
+		t.Fatalf("the cancel failed:\n%s", logs.String())
 	}
 	if h := s.Health(); h.AgentAddr != "" || h.AgentPath != "" {
 		t.Fatalf("after Stop: %+v", h)

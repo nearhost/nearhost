@@ -187,6 +187,14 @@ func run(args []string) int {
 			fmt.Fprintln(os.Stderr, "mux_client_forward: forwarding request failed")
 			return 255
 		}
+		// A remote forward from a port the server picked is cancelled, as
+		// the real mux does it, by naming port 0 again: one that names the
+		// port it was given matches no forward, and the mux client says so
+		// yet exits 0.
+		if strings.HasPrefix(rarg, "127.0.0.1:") && !strings.HasPrefix(rarg, dynamicRForward) {
+			fmt.Fprintln(os.Stderr, "mux_client_forward: forwarding request failed: port not forwarded")
+			fmt.Fprintln(os.Stderr, "muxclient: master cancel forward request failed")
+		}
 		return 0
 	case "exit":
 		os.Remove(sock)
@@ -566,8 +574,12 @@ func forward(sock, larg, rarg string) int {
 		return 255
 	}
 	// A remote forward from a port the server picks: the mux client prints
-	// the port on stdout.
+	// the port on stdout. It waits first while the file named by
+	// $FAKE_SSH_RFORWARD_HOLD exists.
 	if strings.HasPrefix(rarg, dynamicRForward) {
+		for exists(os.Getenv("FAKE_SSH_RFORWARD_HOLD")) {
+			time.Sleep(50 * time.Millisecond)
+		}
 		fmt.Println(allocatedPort())
 		return 0
 	}

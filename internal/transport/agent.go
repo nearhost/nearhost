@@ -228,7 +228,7 @@ func (s *Session) applyLoopback(ctx context.Context, f AgentForward) {
 	}
 	addr := "127.0.0.1:" + strconv.Itoa(port)
 	if err := writeAddrWith(ctx, s.OpenSFTP, addrPath, addr); err != nil {
-		s.controlAgent(ctx, "cancel", addr, local)
+		s.controlAgent(ctx, "cancel", loopbackListen, local)
 		fail(err, AgentNotReady)
 		return
 	}
@@ -284,7 +284,11 @@ func (s *Session) cancelAgent(ctx context.Context) {
 	if err := removeAddrWith(ctx, s.OpenSFTP, remote); err != nil {
 		s.Logf("%s: %v", s.Name, err)
 	}
-	s.controlAgent(ctx, "cancel", addr, local)
+	// The mux finds a forward from a port the server picked by the spec it
+	// was asked for, port 0, not by the port it was given.
+	if _, err := s.controlAgent(ctx, "cancel", loopbackListen, local); err != nil {
+		s.Logf("%s: %v", s.Name, err)
+	}
 }
 
 // controlAgent runs one `ssh -O forward|cancel -R remote:local` and
@@ -295,10 +299,19 @@ func (s *Session) controlAgent(ctx context.Context, op, remote, local string) (s
 	cmd := s.control(ctx, "-O", op, "-R", spec, "--", s.host)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+	err := cmd.Run()
+	msg := strings.TrimSpace(stderr.String())
+	// A cancel the mux cannot match exits 0, and says only that the
+	// request failed.
+	if err == nil && strings.Contains(msg, "request failed") {
+		err = errors.New("request failed")
+	}
+	if err != nil {
 		if msg == "" {
 			msg = err.Error()
+		}
+		if op == "cancel" {
+			return "", fmt.Errorf("cancel the forward of %s: %s", remote, msg)
 		}
 		return "", fmt.Errorf("the server refused to forward %s: %s", remote, msg)
 	}
