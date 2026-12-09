@@ -69,3 +69,15 @@ func TestPerProcessPOSIXServerKeepsTheSocket(t *testing.T) {
 		t.Fatalf("health %+v, Loopback called %d times", h, n.Load())
 	}
 }
+
+// A per-process link whose loopback forward a Windows server refuses says
+// to allow TCP forwarding, and goes on without it.
+func TestPerProcessARefusedLoopbackForwardAdvisesAllowTcpForwarding(t *testing.T) {
+	_, env := windowsServer(t)
+	p := newTestPerProcess(t, append(env, "FAKE_SSH_RFORWARD_FAIL=1")...)
+	withLoopback(p)
+	p.Start()
+	waitPerProcessConnected(t, p)
+	waitFor(t, 5*time.Second, func() bool { return p.Health().AgentErr != "" }, "the refusal")
+	wantTCPAdvice(t, p.Health())
+}

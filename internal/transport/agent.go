@@ -94,6 +94,10 @@ const maxRemoteSocket = 103
 type AgentError struct {
 	Problem AgentProblem
 	Msg     string
+	// Loopback is whether the forward that failed was a Windows server's,
+	// from a loopback port, which sshd's AllowTcpForwarding governs, not
+	// the socket's.
+	Loopback bool
 }
 
 func (e *AgentError) Error() string { return e.Msg }
@@ -109,6 +113,10 @@ func (e *AgentError) Report() *report.Message {
 	case AgentTooLong:
 		return report.Errorf(report.AgentsPathTooLong, "%s", e.Msg).
 			Then("The server account's home directory is too long for the socket, so agents there cannot reach Nearhost.")
+	}
+	if e.Loopback {
+		return report.Errorf(report.AgentsRefused, "%s", e.Msg).
+			Then(`Set AllowTcpForwarding yes in the server's sshd_config (C:\ProgramData\ssh\sshd_config on Windows), then reconnect the server.`)
 	}
 	return report.Errorf(report.AgentsRefused, "%s", e.Msg).
 		Then("Set AllowStreamLocalForwarding yes in the server's sshd_config, then reconnect the server.")
@@ -174,7 +182,7 @@ func (s *Session) applyAgent(ctx context.Context) {
 	} else {
 		s.agentPath, s.agentErr, s.agentProblem = remote, "", AgentOK
 	}
-	s.agentAddr, s.agentLocal = "", ""
+	s.agentAddr, s.agentLocal, s.agentLoopback = "", "", false
 	s.mu.Unlock()
 	if err != nil {
 		s.Logf("%s: agents unavailable: %v", s.Name, err)
@@ -194,6 +202,7 @@ func (s *Session) applyLoopback(ctx context.Context, f AgentForward) {
 		}
 		s.mu.Lock()
 		s.agentPath, s.agentErr, s.agentProblem, s.agentAddr, s.agentLocal = "", err.Error(), problem, "", ""
+		s.agentLoopback = true
 		s.mu.Unlock()
 		s.Logf("%s: agents unavailable: %v", s.Name, err)
 	}

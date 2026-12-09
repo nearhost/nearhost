@@ -126,3 +126,20 @@ func TestSocketPathMessage(t *testing.T) {
 		t.Errorf("fix = %+v, want %q", m.Fix, step)
 	}
 }
+
+// A refused forward from a Windows server's loopback port is AllowTcpForwarding's
+// doing; a refused socket forward stays AllowStreamLocalForwarding's.
+func TestAgentRefusedSaysWhichSettingByForwardKind(t *testing.T) {
+	for _, tc := range []struct {
+		loopback bool
+		step     string
+	}{
+		{false, "Set AllowStreamLocalForwarding yes in the server's sshd_config, then reconnect the server."},
+		{true, `Set AllowTcpForwarding yes in the server's sshd_config (C:\ProgramData\ssh\sshd_config on Windows), then reconnect the server.`},
+	} {
+		m := (&AgentError{Problem: AgentRefused, Msg: "refused", Loopback: tc.loopback}).Report()
+		if m.Code != report.AgentsRefused || len(m.Fix) != 1 || m.Fix[0].Text != tc.step {
+			t.Errorf("loopback %v: %q %+v, want %q", tc.loopback, m.Code, m.Fix, tc.step)
+		}
+	}
+}

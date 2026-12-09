@@ -470,3 +470,24 @@ func TestCancelRemovesTheAddr(t *testing.T) {
 		t.Fatalf("after Stop: %+v", h)
 	}
 }
+
+// A Windows server that refuses the loopback forward is told to allow TCP
+// forwarding, not stream-local forwarding.
+func TestARefusedLoopbackForwardAdvisesAllowTcpForwarding(t *testing.T) {
+	_, env := windowsServer(t)
+	s, _ := newFakeSession(t, append(env, "FAKE_SSH_RFORWARD_FAIL=remote port forwarding failed for listen port 0")...)
+	withLoopback(s)
+	s.Start()
+	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentErr != "" }, "the refusal")
+	wantTCPAdvice(t, s.Health())
+}
+
+// wantTCPAdvice checks that h reports a refused loopback forward, with the
+// AllowTcpForwarding step.
+func wantTCPAdvice(t *testing.T, h Health) {
+	t.Helper()
+	want := `Set AllowTcpForwarding yes in the server's sshd_config (C:\ProgramData\ssh\sshd_config on Windows), then reconnect the server.`
+	if h.AgentProblem != AgentRefused || h.AgentReport == nil || len(h.AgentReport.Fix) != 1 || h.AgentReport.Fix[0].Text != want {
+		t.Fatalf("health %+v, report %+v", h, h.AgentReport)
+	}
+}

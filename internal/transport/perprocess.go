@@ -464,7 +464,7 @@ wait:
 		case <-timeout.C:
 			link.stop()
 			if answering {
-				p.setAgentErr(fmt.Errorf("the server never answered the forward of %s", remote), AgentRefused)
+				p.setForwardErr(ag, fmt.Errorf("the server never answered the forward of %s", remote), AgentRefused)
 				return linkEnd{agentRefused: true}, true
 			}
 			// The link is alive but never got ready. Kill it and retry.
@@ -499,7 +499,7 @@ wait:
 			problem = AgentTooLong
 			err = errSocketTooLong(remote)
 		}
-		p.setAgentErr(err, problem)
+		p.setForwardErr(ag, err, problem)
 		return linkEnd{agentRefused: true}, true
 	}
 	// ssh rejects a -R it cannot parse before it connects: a local socket
@@ -604,7 +604,7 @@ func (p *perProcess) readyAgent(ctx context.Context) agentLink {
 func (p *perProcess) readyLoopback(ctx context.Context, f AgentForward) agentLink {
 	local, token, err := f.Loopback()
 	if err != nil {
-		p.setAgentErr(fmt.Errorf("listen for agents on a loopback port: %w", err), AgentNotReady)
+		p.setLoopbackErr(fmt.Errorf("listen for agents on a loopback port: %w", err), AgentNotReady)
 		return agentLink{}
 	}
 	addrPath, err := prepareAddrWith(ctx, p.OpenSFTP, p.Name, f.Name, token)
@@ -612,7 +612,7 @@ func (p *perProcess) readyLoopback(ctx context.Context, f AgentForward) agentLin
 		return agentLink{}
 	}
 	if err != nil {
-		p.setAgentErr(err, AgentNotReady)
+		p.setLoopbackErr(err, AgentNotReady)
 		return agentLink{}
 	}
 	return agentLink{remote: loopbackListen, local: local, addrPath: addrPath}
@@ -623,13 +623,13 @@ func (p *perProcess) readyLoopback(ctx context.Context, f AgentForward) agentLin
 // and returns it; or "", with Health saying why, when it could not be.
 func (p *perProcess) agentAddrReady(ctx context.Context, ag agentLink, port int) string {
 	if port <= 0 || port > 65535 {
-		p.setAgentErr(fmt.Errorf("the server forwarded a loopback port but did not say which"), AgentRefused)
+		p.setLoopbackErr(fmt.Errorf("the server forwarded a loopback port but did not say which"), AgentRefused)
 		return ""
 	}
 	addr := "127.0.0.1:" + strconv.Itoa(port)
 	if err := writeAddrWith(ctx, p.OpenSFTP, ag.addrPath, addr); err != nil {
 		if ctx.Err() == nil {
-			p.setAgentErr(err, AgentNotReady)
+			p.setLoopbackErr(err, AgentNotReady)
 		}
 		return ""
 	}
@@ -642,8 +642,25 @@ func (p *perProcess) agentAddrReady(ctx context.Context, ag agentLink, port int)
 // setAgentErr notes and logs why agents on the server cannot reach
 // nearhost.
 func (p *perProcess) setAgentErr(err error, problem AgentProblem) {
+	p.noteAgentErr(err, problem, false)
+}
+
+// setLoopbackErr is setAgentErr for the forward from a loopback port of a
+// Windows server.
+func (p *perProcess) setLoopbackErr(err error, problem AgentProblem) {
+	p.noteAgentErr(err, problem, true)
+}
+
+// setForwardErr is setAgentErr for ag, the forward the link carried.
+func (p *perProcess) setForwardErr(ag agentLink, err error, problem AgentProblem) {
+	p.noteAgentErr(err, problem, ag.addrPath != "")
+}
+
+// noteAgentErr notes and logs err, about the loopback forward or not.
+func (p *perProcess) noteAgentErr(err error, problem AgentProblem, loopback bool) {
 	p.mu.Lock()
 	p.agentPath, p.agentErr, p.agentProblem, p.agentAddr = "", err.Error(), problem, ""
+	p.agentLoopback = loopback
 	p.mu.Unlock()
 	p.Logf("%s: agents unavailable: %v", p.Name, err)
 }

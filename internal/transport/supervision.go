@@ -132,6 +132,9 @@ type supervision struct {
 	agentErr     string
 	agentProblem AgentProblem
 	agentAddr    string
+	// agentLoopback is whether agentErr is about a Windows server's
+	// forward from a loopback port.
+	agentLoopback bool
 }
 
 // init sets the defaults for a disconnected transport to host.
@@ -182,7 +185,7 @@ func (v *supervision) Health() Health {
 		}
 	}
 	if v.agentErr != "" {
-		h.AgentReport = (&AgentError{Problem: v.agentProblem, Msg: v.agentErr}).Report()
+		h.AgentReport = (&AgentError{Problem: v.agentProblem, Msg: v.agentErr, Loopback: v.agentLoopback}).Report()
 	}
 	return h
 }
