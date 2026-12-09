@@ -1,8 +1,10 @@
-# nearhost.ps1 is how the nearhost skill talks to Nearhost on a Windows
-# laptop: the agent API on ~\.nearhost\<id>.sock, which Nearhost serves on the
-# laptop it runs on. It is the twin of nearhost.sh, which serves Linux, macOS
-# and the servers Nearhost reaches, and it needs only Windows PowerShell 5.1
-# or PowerShell 7, and curl.exe, which Windows ships.
+# nearhost.ps1 is how the nearhost skill talks to Nearhost on Windows: the
+# agent API on ~\.nearhost\<id>.sock, which Nearhost serves on the laptop it
+# runs on, or on a Windows server Nearhost reaches, whose sshd forwards no
+# socket, on the loopback port named in ~\.nearhost\<id>.addr. It is the twin
+# of nearhost.sh, which serves Linux, macOS and the servers Nearhost
+# reaches, and it needs only Windows PowerShell 5.1 or PowerShell 7, and
+# curl.exe, which Windows ships.
 #
 #   nearhost.ps1 socket                                  find Nearhost
 #   nearhost.ps1 use <socket>                            use that Nearhost for this session
@@ -70,6 +72,9 @@ $script:Status = ''
 $script:Body = ''
 $script:Requester = 'agent'
 $script:Session = ''
+# Target is the project directory a command is about, for the advice when
+# no Nearhost answers.
+$script:Target = ''
 # Follow is set for a follow-up by id, which looks for the id on each
 # Nearhost that answers, in Order, the pick order.
 $script:Follow = $false
@@ -145,8 +150,34 @@ function Get-Text([string]$Name, [string]$Text) {
 # curl Arguments, and Data on curl's stdin when given. It sets Status and
 # Body, or gives $false when nothing answers on Sock. Data holds any token,
 # which an argument would show to anyone who lists this machine's processes.
+# Sock may be an address file, as on a Windows server, which names a port on
+# 127.0.0.1: the calls go there in place of http://nearhost/, with the
+# token header curl reads from the file beside it, and never through a
+# proxy, which would be given the token.
 function Invoke-Api([string]$Sock, [int]$Limit, [string[]]$Arguments, $Data = $null) {
-	$curlArgs = @('-s', '--unix-socket', $Sock, '--max-time', [string]$Limit, '-w', '\n%{http_code}') + $Arguments
+	if ($Sock.EndsWith('.addr')) {
+		$addr = ''
+		try {
+			$addr = ([string](@(Get-Content -LiteralPath $Sock -TotalCount 1 -ErrorAction Stop)[0])).Trim()
+		} catch {
+			return $false
+		}
+		# Only a loopback port: the token goes nowhere else.
+		if ($addr -notmatch '^127\.0\.0\.1:[0-9]+$') {
+			return $false
+		}
+		$target = @('--noproxy', '*')
+		$headers = $Sock.Substring(0, $Sock.Length - 5) + '.token'
+		if (Test-Path -LiteralPath $headers -PathType Leaf) {
+			$target += @('-H', "@$headers")
+		}
+		$Arguments = @($Arguments | ForEach-Object {
+				if ($_.StartsWith('http://nearhost/')) { "http://$addr/" + $_.Substring(16) } else { $_ }
+			})
+	} else {
+		$target = @('--unix-socket', $Sock)
+	}
+	$curlArgs = @('-s') + $target + @('--max-time', [string]$Limit, '-w', '\n%{http_code}') + $Arguments
 	if ($null -ne $Data) {
 		$out = $Data | & $script:Curl @curlArgs
 	} else {
@@ -167,10 +198,34 @@ function Invoke-Api([string]$Sock, [int]$Limit, [string[]]$Arguments, $Data = $n
 	return $true
 }
 
-# Exit-NoNearhost says what to do when no Nearhost answers here. Windows is
-# only ever the laptop, never a server Nearhost reaches.
+# Get-CoreEntry gives the files in ~\.nearhost a Nearhost may answer on, by
+# name: sockets, and address files, as a Windows server has.
+function Get-CoreEntry {
+	return @(Get-ChildItem -LiteralPath $NearhostDir -Force -ErrorAction SilentlyContinue |
+		Where-Object { -not $_.PSIsContainer -and ($_.Extension -eq '.sock' -or $_.Extension -eq '.addr') } | Sort-Object Name)
+}
+
+# Exit-NoNearhost says what to do when no Nearhost answers here. On a
+# Windows server, reached over SSH or holding a Nearhost's address file, or
+# a socket where Nearhost is not installed, it says what nearhost.sh says on
+# a server: connect it on the laptop. Otherwise this is the laptop.
 function Exit-NoNearhost {
-	if (Get-Command nearhost -CommandType Application -ErrorAction SilentlyContinue) {
+	$files = @(Get-CoreEntry)
+	$addrs = @($files | Where-Object { $_.Extension -eq '.addr' })
+	$installed = $null -ne (Get-Command nearhost -CommandType Application -ErrorAction SilentlyContinue)
+	if ($env:SSH_CONNECTION -or $addrs.Count -gt 0 -or (-not $installed -and $files.Count -gt 0)) {
+		$name = ([System.Net.Dns]::GetHostName()).Split('.')[0]
+		if (-not $name) {
+			$name = '<server>'
+		}
+		$dir = $script:Target
+		if (-not $dir) {
+			$dir = (Get-Location).ProviderPath
+		}
+		$steps = "select $name and press c, or, while Nearhost has nothing to serve, press c on its first screen and choose $name."
+		Exit-Script 2 "No Nearhost reaches this server. On your laptop, start nearhost there and connect this server: $steps If this server is not in Nearhost yet, run this on the laptop instead: nearhost add --server $name $dir"
+	}
+	if ($installed) {
 		Exit-Script 2 'Nearhost is not running on this machine. Run: nearhost add <path>, then start nearhost to serve it.'
 	}
 	Exit-Script 2 'Nearhost is not installed on this machine. To serve projects here, install it: https://nearhost.dev/docs/'
@@ -314,8 +369,7 @@ function Find-Socket {
 			$chosenSock = $script:Sock
 			$chosenHello = $script:Hello
 			$script:Order = @([pscustomobject]@{ Sock = $chosenSock; Hello = $chosenHello })
-			$others = @(Get-ChildItem -LiteralPath $NearhostDir -Filter '*.sock' -Force -ErrorAction SilentlyContinue |
-				Where-Object { -not $_.PSIsContainer -and $_.FullName -ne $chosenSock } | Sort-Object Name)
+			$others = @(Get-CoreEntry | Where-Object { $_.FullName -ne $chosenSock })
 			foreach ($o in $others) {
 				if ((Invoke-Api -Sock $o.FullName -Limit 2 -Arguments @('http://nearhost/v1')) -and $script:Status -eq '200') {
 					$script:Order += [pscustomobject]@{ Sock = $o.FullName; Hello = $script:Body }
@@ -330,10 +384,10 @@ function Find-Socket {
 		# SSH, or this machine's own, its machine, whether an app is open on
 		# it and whether it is networked.
 		$cores = @()
-		$sockets = @(Get-ChildItem -LiteralPath $NearhostDir -Filter '*.sock' -Force -ErrorAction SilentlyContinue |
-			Where-Object { -not $_.PSIsContainer } | Sort-Object Name)
+		$sockets = @(Get-CoreEntry)
 		foreach ($s in $sockets) {
-			# Sockets that do not answer are left by runs that have ended.
+			# Sockets that do not answer are left by runs that have ended,
+			# as are address files whose port nothing answers on.
 			if (-not (Invoke-Api -Sock $s.FullName -Limit 2 -Arguments @('http://nearhost/v1'))) {
 				continue
 			}
@@ -985,8 +1039,7 @@ function Close-Session([string]$Id) {
 	}
 	# Every other Nearhost that answers here is told too, as a passthrough
 	# the marker missed may be on any. Their answers change nothing kept.
-	$others = @(Get-ChildItem -LiteralPath $NearhostDir -Filter '*.sock' -Force -ErrorAction SilentlyContinue |
-		Where-Object { -not $_.PSIsContainer -and $lines -cnotcontains $_.FullName } | Sort-Object Name)
+	$others = @(Get-CoreEntry | Where-Object { $lines -cnotcontains $_.FullName })
 	foreach ($o in $others) {
 		$null = Close-Socket $o.FullName $Id
 	}
@@ -1244,6 +1297,7 @@ switch -CaseSensitive ($cmd) {
 			$path = [string]$argv[$i]
 		}
 		$dir = Get-AbsoluteDirectory $path
+		$script:Target = $dir
 		Find-Socket
 		$fields = [ordered]@{ path = $dir; real = (Get-ResolvedDirectory $dir); web = $port }
 		if ($name) {
@@ -1280,6 +1334,7 @@ switch -CaseSensitive ($cmd) {
 			$path = $first
 		}
 		$dir = Get-AbsoluteDirectory $path
+		$script:Target = $dir
 		Find-Socket
 		Assert-Capability doctor
 		Invoke-PathCall -Url 'http://nearhost/v1/doctor' -Limit 60 -Dir $dir
@@ -1295,6 +1350,7 @@ switch -CaseSensitive ($cmd) {
 			$path = $first
 		}
 		$dir = Get-AbsoluteDirectory $path
+		$script:Target = $dir
 		Find-Socket
 		Assert-Capability reload
 		$fields = [ordered]@{ path = $dir; real = (Get-ResolvedDirectory $dir) }

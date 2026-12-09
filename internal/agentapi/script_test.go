@@ -3761,3 +3761,191 @@ func TestSkillReadsBodiesWithWarningsAndProblems(t *testing.T) {
 		})
 	})
 }
+
+// addrPath is where a Windows server keeps the loopback address agents
+// reach the core with id on.
+func addrPath(home, id string) string { return filepath.Join(home, ".nearhost", id+".addr") }
+
+// writeAddr writes home/.nearhost/<id>.addr holding addr, and <id>.token
+// holding the header line with token, as the core writes them on a Windows
+// server, where sshd forwards a loopback port in place of a socket.
+func writeAddr(t *testing.T, home, id, addr, token string) {
+	t.Helper()
+	dir := filepath.Join(home, ".nearhost")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(addrPath(home, id), []byte(addr+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".token"), []byte("X-Nearhost-Token: "+token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// addrServer serves origin on a loopback port that answers only with its
+// token, as the agent API does for a Windows server, and writes the
+// address and token files for it in home.
+func addrServer(t *testing.T, home, id, origin string) *Server {
+	t.Helper()
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
+	}
+	s := New(Options{Laptop: "dev@" + id, Source: fakeSource{origin: mini}})
+	s.SetReviewer(&fakeReviewer{})
+	t.Cleanup(s.Close)
+	addr, token, err := s.ListenLoopback(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAddr(t, home, id, addr, token)
+	return s
+}
+
+// recordingAddr is recordingSocket on a loopback port with an address
+// file: it records each request with the token it carried.
+func recordingAddr(t *testing.T, home, id string, status int) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var got []string
+	stub := func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.Method+" "+r.URL.RequestURI()+" token="+r.Header.Get("X-Nearhost-Token"))
+		mu.Unlock()
+		w.WriteHeader(status)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(stub)}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+	writeAddr(t, home, id, l.Addr().String(), "tok-"+id)
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
+}
+
+// deadAddr writes an address file for id whose port nothing listens on, as
+// a core that crashed leaves it.
+func deadAddr(t *testing.T, home, id string) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	writeAddr(t, home, id, addr, "stale")
+}
+
+// On a Windows server the core is a loopback port named in an address
+// file, and answers only with the token in the file beside it: the
+// listener refuses a request without it, so an answer shows it was sent.
+func TestScriptFindsACoreByItsAddrFile(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		addrServer(t, home, "k3f9q2", shell.origin())
+		r := shell.run(t, home, nil, "socket")
+		if r.code != 0 || !strings.Contains(r.stdout, addrPath(home, "k3f9q2")+"\n") || !strings.Contains(r.stdout, `"origin":"`+shell.origin()+`"`) {
+			t.Fatalf("socket: %+v", r)
+		}
+		r = shell.run(t, home, nil, "status", "--all")
+		if r.code != 0 || !strings.Contains(r.stdout, `"name":"inner"`) {
+			t.Fatalf("status --all: %+v", r)
+		}
+		r = shell.run(t, home, []string{"NEARHOST_SOCKET=" + addrPath(home, "k3f9q2")}, "status", "--all")
+		if r.code != 0 || !strings.Contains(r.stdout, `"name":"inner"`) {
+			t.Fatalf("status --all with NEARHOST_SOCKET: %+v", r)
+		}
+		// Without the token, the core refuses.
+		if err := os.Remove(filepath.Join(home, ".nearhost", "k3f9q2.token")); err != nil {
+			t.Fatal(err)
+		}
+		if r := shell.run(t, home, nil, "status", "--all"); r.code != 2 {
+			t.Fatalf("without the token: %+v", r)
+		}
+	})
+}
+
+// An address file a crashed core left is skipped as a dead socket is.
+func TestScriptSkipsADeadAddr(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		deadAddr(t, home, "aaaaaa")
+		scriptServer(t, home, "k3f9q2", shell.origin(), true)
+		deadAddr(t, home, "zzzzzz")
+		r := shell.run(t, home, nil, "socket")
+		if r.code != 0 || !strings.Contains(r.stdout, sockPath(home, "k3f9q2")+"\n") {
+			t.Fatalf("%+v", r)
+		}
+	})
+}
+
+// A session's end closes its passthroughs on a core reached by its address
+// file, whether the marker names it or not, sending its token.
+func TestScriptClosesASessionOnAnAddrCore(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		if _, err := exec.LookPath("curl"); err != nil {
+			t.Skip("curl is not installed")
+		}
+		home := shortDir(t)
+		a := recordingAddr(t, home, "aaaaaa", http.StatusNoContent)
+		b := recordingAddr(t, home, "bbbbbb", http.StatusNoContent)
+		deadAddr(t, home, "cccccc")
+		dir := filepath.Join(home, ".local", "state", "nearhost", "sessions")
+		os.MkdirAll(dir, 0o700)
+		os.WriteFile(filepath.Join(dir, "s1"), []byte(addrPath(home, "aaaaaa")+"\n"), 0o600)
+		r := shell.run(t, home, nil, "passthrough-close", "--session", "s1")
+		if want := []string{"DELETE /v1/passthroughs?session=s1 token=tok-aaaaaa"}; r.code != 0 || !slices.Equal(a(), want) {
+			t.Fatalf("named in the marker: %+v: %v", r, a())
+		}
+		if want := []string{"DELETE /v1/passthroughs?session=s1 token=tok-bbbbbb"}; !slices.Equal(b(), want) {
+			t.Fatalf("not named: %+v: %v", r, b())
+		}
+		if _, err := os.Stat(filepath.Join(dir, "s1")); !os.IsNotExist(err) {
+			t.Fatalf("marker left: %v", err)
+		}
+	})
+}
+
+// Run by --on on a Windows server, through Git Bash, the close of a
+// session goes to its address-file cores too.
+func TestScriptOnClosesASessionOnAnAddrCore(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("--on runs nearhost.sh on a POSIX host")
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
+	}
+	home := shortDir(t)
+	a := recordingAddr(t, home, "aaaaaa", http.StatusNoContent)
+	deadAddr(t, home, "cccccc")
+	r := shScript.run(t, home, []string{"SSH_CONNECTION=10.0.0.2 50000 10.0.0.9 22"}, "--remote", "claude-code", "s1", "passthrough-close", "--session", "s1")
+	if want := []string{"DELETE /v1/passthroughs?session=s1 token=tok-aaaaaa"}; r.code != 0 || !slices.Equal(a(), want) {
+		t.Fatalf("%+v: %v", r, a())
+	}
+}
+
+// On a Windows server, where a core leaves an address file, none answering
+// means the laptop is not connected, as nearhost.sh says on a server.
+func TestScriptOnAWindowsServerWithNoCoreSaysNotConnected(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
+	}
+	host, _ := os.Hostname()
+	host, _, _ = strings.Cut(host, ".")
+	for _, shell := range powerShells(t) {
+		t.Run(shell.name, func(t *testing.T) {
+			home := shortDir(t)
+			deadAddr(t, home, "aaaaaa")
+			r := shell.run(t, home, nil, "status")
+			if r.code != 2 || !strings.HasPrefix(r.stderr, "No Nearhost reaches this server. On your laptop, start nearhost there and connect this server: select "+host+" and press c, or, while Nearhost has nothing to serve, press c on its first screen and choose "+host+". If this server is not in Nearhost yet, run this on the laptop instead: nearhost add --server "+host+" ") {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+}
