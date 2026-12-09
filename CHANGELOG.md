@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.19.0](https://github.com/nearhost/nearhost/compare/v0.18.0...v0.19.0) (2026-12-09)
+
+
+### Features
+
+* **devices:** let a device hold extra tokens for its browsers ([#782](https://github.com/nearhost/nearhost/issues/782)) ([d6f357c](https://github.com/nearhost/nearhost/commit/d6f357c30f9183c6928a8d56422b964d65468b86))
+* **proxy:** accept paired devices' bearer tokens on the API ([#783](https://github.com/nearhost/nearhost/issues/783)) ([8334353](https://github.com/nearhost/nearhost/commit/8334353103460fa1950d25eea61f1ed26e38d352))
+* **proxy:** sign an app's browser in with one-time links ([#786](https://github.com/nearhost/nearhost/issues/786)) ([cdee6c5](https://github.com/nearhost/nearhost/commit/cdee6c57cb5037a7fac2069fdb17683503cfd034))
+
+
+### Bug Fixes
+
+* **proxy:** keep secrets out of logs and give clients plain log lines ([#794](https://github.com/nearhost/nearhost/issues/794)) ([631c454](https://github.com/nearhost/nearhost/commit/631c4541c2699551c9642ff8300ae7c016f72644))
+* **proxy:** show a paired device the down page when its app is stopped ([#788](https://github.com/nearhost/nearhost/issues/788)) ([9eaf8ac](https://github.com/nearhost/nearhost/commit/9eaf8ac548bcdca91dc7c52f52eb676d24cb9d48))
+* **proxy:** tidy the app pairing and sign-in routes after review ([#787](https://github.com/nearhost/nearhost/issues/787)) ([0bb8f9a](https://github.com/nearhost/nearhost/commit/0bb8f9aa3bef2c29f982660fe22182e0e23b989f))
+
 ## [0.18.0](https://github.com/nearhost/nearhost/compare/v0.17.0...v0.18.0) (2026-12-08)
 
 
