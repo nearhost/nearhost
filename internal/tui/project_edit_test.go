@@ -476,3 +476,21 @@ func TestEditProjectShowsAWindowsPath(t *testing.T) {
 		t.Errorf("saved %+v %v, want path /C:/Users/ecs/proj", p, ok)
 	}
 }
+
+// An agent's proposal on a Windows server opens the form at its path as
+// Windows shows it, and a document's folder there is shown so too.
+func TestProposalAndDocumentShowAWindowsPath(t *testing.T) {
+	cfg := &config.Config{Servers: []config.Server{{Name: "hera", SSHHost: "hera"}}}
+	f := newFake(t, cfg)
+	form, _ := newProposalForm(f, cfg, cfg.Servers[0], Proposal{ID: "p1", Origin: "hera", Path: "/C:/Users/ecs/proj"}, newWorker())
+	if form.path.value != `C:\Users\ecs\proj` {
+		t.Errorf("path field %q, want C:\\Users\\ecs\\proj", form.path.value)
+	}
+	m := sized(f)
+	if got := m.shortRoot("hera", "/C:/Users/ecs/proj"); got != `C:\Users\ecs\proj` {
+		t.Errorf("shortRoot = %q, want C:\\Users\\ecs\\proj", got)
+	}
+	if got := m.shortRoot("mini", "/srv/app"); got != "/srv/app" {
+		t.Errorf("shortRoot on mini = %q", got)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -71,18 +72,6 @@ func badDocPath(name, v string) string {
 	return ""
 }
 
-// remoteDrivePath is why v can't be the field called name of a document
-// request from origin, or "" when it can. badDocPath takes C:\proj as
-// absolute on a Windows laptop, but a server resolves paths over SFTP, which
-// would read C:\proj as relative to the home folder, so a server's request
-// must use a slash path.
-func remoteDrivePath(origin, name, v string) string {
-	if origin == config.LocalServer || path.IsAbs(v) {
-		return ""
-	}
-	return fmt.Sprintf("%s must be a slash path such as /srv/app on %s, not %q", name, origin, v)
-}
-
 // hasPrefixFold reports whether v starts with prefix, ignoring case.
 func hasPrefixFold(v, prefix string) bool {
 	return len(v) >= len(prefix) && strings.EqualFold(v[:len(prefix)], prefix)
@@ -113,7 +102,9 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &req) {
 		return
 	}
+	o := origin(r)
 	req.Path, req.Root = plainDrivePath(req.Path), plainDrivePath(req.Root)
+	req.Path, req.Root = serverPath(o, req.Path), serverPath(o, req.Root)
 	if msg := cmp.Or(badDocPath("path", req.Path), badDocPath("root", req.Root)); msg != "" {
 		fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadPath, "%s", msg))
 		return
@@ -129,11 +120,6 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, badLabel())
 		return
 	}
-	o := origin(r)
-	if msg := cmp.Or(remoteDrivePath(o, "path", req.Path), remoteDrivePath(o, "root", req.Root)); msg != "" {
-		fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadPath, "%s", msg))
-		return
-	}
 	doc := path.Clean(req.Path)
 
 	ctx, cancel := detached(r.Context(), OpenTimeout)
@@ -144,7 +130,7 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		s.notConnected(w, o)
 		return
 	case errors.Is(err, fs.ErrNotExist):
-		fail(w, http.StatusNotFound, report.Errorf(report.AgentDocumentNotThere, "%s isn't there on %s", doc, s.machine(o)).With("path", doc).Wrap(err))
+		fail(w, http.StatusNotFound, report.Errorf(report.AgentDocumentNotThere, "%s isn't there on %s", remotepath.Display(doc), s.machine(o)).With("path", doc).Wrap(err))
 		return
 	case errors.Is(err, ErrBadDocument):
 		fail(w, http.StatusBadRequest, failed(report.AgentNotADocument, err))

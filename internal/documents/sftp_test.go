@@ -367,3 +367,42 @@ func TestWithContextCancelsInFlight(t *testing.T) {
 		t.Fatal("the result that came after cancellation was not discarded")
 	}
 }
+
+// On a Windows server a walk keeps to its drive: ".." stops at the drive's
+// root, a link to a slash path lands on the same drive, and one to a drive
+// path, in any form, moves the walk there.
+func TestDocumentEvalLinksKeepsTheDrive(t *testing.T) {
+	l := linkFS{
+		dirs:  map[string]bool{"/C:/Users": true, "/C:/Users/ecs": true, "/C:/x": true, "/D:/y": true},
+		files: map[string]bool{"/C:/x/p.md": true, "/D:/y/p.md": true},
+		links: map[string]string{
+			"/C:/Users/ecs/slash": "/x",
+			"/C:/Users/ecs/sftp":  "/C:/x",
+			"/C:/Users/ecs/back":  `C:\x`,
+			"/C:/Users/ecs/other": `D:\y`,
+			"/C:/Users/ecs/rel":   `..\..\x`,
+			"/C:/Users/ecs/up":    "../../../../x",
+		},
+	}
+	for in, want := range map[string]string{
+		"/C:/Users/../../../x/p.md":   "/C:/x/p.md",
+		"/c:/Users/ecs/slash/p.md":    "/C:/x/p.md",
+		"/C:/Users/ecs/sftp/p.md":     "/C:/x/p.md",
+		"/C:/Users/ecs/back/p.md":     "/C:/x/p.md",
+		"/C:/Users/ecs/rel/p.md":      "/C:/x/p.md",
+		"/C:/Users/ecs/up/p.md":       "/C:/x/p.md",
+		"/C:/Users/ecs/other/p.md":    "/D:/y/p.md",
+		"/C:/Users/ecs/other/../y/..": "/D:",
+		"/C:/..":                      "/C:",
+	} {
+		if got, err := evalLinks(in, l.lstat, l.readlink); err != nil || got != want {
+			t.Errorf("evalLinks(%s) = %q, %v; want %s", in, got, err, want)
+		}
+	}
+	for _, dest := range []string{"D:y", "D:"} {
+		l.links["/C:/Users/ecs/cwd"] = dest
+		if got, err := evalLinks("/C:/Users/ecs/cwd/p.md", l.lstat, l.readlink); err == nil {
+			t.Errorf("followed a drive-relative link to %s, to %s", dest, got)
+		}
+	}
+}

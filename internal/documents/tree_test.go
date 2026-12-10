@@ -192,3 +192,35 @@ func TestChooseRootWithAVolume(t *testing.T) {
 		t.Errorf("ChooseRoot in home = %q, %v; want empty, false", got, ok)
 	}
 }
+
+// A Windows server's paths are in its SFTP's /C:/ form, where names
+// compare without case, and a drive's root holds nothing on another drive.
+func TestDocumentBelowFoldsCaseOnADrive(t *testing.T) {
+	if rel, ok := Below("/C:/Users/ecs/proj", "/c:/users/ECS/proj/docs/PLAN.md"); !ok || rel != "docs/PLAN.md" {
+		t.Errorf("Below in another case = %q, %v; want docs/PLAN.md, true", rel, ok)
+	}
+	if rel, ok := Below("/C:/", "/C:/x/p.md"); !ok || rel != "x/p.md" {
+		t.Errorf("Below a drive's root = %q, %v; want x/p.md, true", rel, ok)
+	}
+	for _, c := range [][2]string{
+		{"/C:/Users/ecs/proj", "/C:/Users/ecs/project2/p.md"},
+		{"/C:/Users/ecs/proj", "/c:/users/ecs/proj"},
+		{"/C:/", "/D:/secret/p.md"},
+		{"/C:/Users/ecs/proj", "/C:/Users/ecs/proj/../../../x.md"},
+		{"/C:/Users/ecs/proj", "/C:/Users/ecs/proj/.git/p.md"},
+	} {
+		if rel, ok := Below(c[0], c[1]); ok {
+			t.Errorf("Below(%s, %s) = %q, true; want false", c[0], c[1], rel)
+		}
+	}
+	noGit := func(string) bool { return false }
+	if got, _, ok := ChooseRoot("/c:/users/ecs/notes", "/C:/Users/ecs/notes/p.md", "/C:/Users/ecs", noGit); !ok || got != "/C:/users/ecs/notes" {
+		t.Errorf("ChooseRoot with the folder in another case = %q, %v", got, ok)
+	}
+	if got, _, ok := ChooseRoot("", "/C:/Users/ecs/p.md", "/c:/users/ecs", noGit); ok {
+		t.Errorf("ChooseRoot in home in another case = %q, true; want false", got)
+	}
+	if got, _, ok := ChooseRoot("", "/C:/p.md", "/C:/Users/ecs", noGit); ok {
+		t.Errorf("ChooseRoot at the drive's root = %q, true; want false", got)
+	}
+}
