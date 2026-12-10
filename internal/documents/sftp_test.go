@@ -406,3 +406,36 @@ func TestDocumentEvalLinksKeepsTheDrive(t *testing.T) {
 		}
 	}
 }
+
+// statInfo is file information with only what compareAttributes reads.
+type statInfo struct {
+	mode fs.FileMode
+	size int64
+}
+
+func (i statInfo) Name() string       { return "plan.md" }
+func (i statInfo) Size() int64        { return i.size }
+func (i statInfo) Mode() fs.FileMode  { return i.mode }
+func (i statInfo) ModTime() time.Time { return time.Unix(1796890010, 0) }
+func (i statInfo) IsDir() bool        { return i.mode.IsDir() }
+func (i statInfo) Sys() any           { return nil }
+
+// Windows' SFTP server gives an open file's permissions as -rw-rw-rw- and the
+// same file's, by path, as -rw-------, as measured on Windows 11's
+// OpenSSH_9.5p2: on a drive path only the file's type can be compared.
+func TestCompareAttributesOnADriveIgnoresPermissions(t *testing.T) {
+	opened := statInfo{mode: 0o666, size: 76}
+	byPath := statInfo{mode: 0o600, size: 76}
+	if err := compareAttributes(opened, byPath, true); err != nil {
+		t.Errorf("drive path: %v, want nil", err)
+	}
+	if err := compareAttributes(opened, byPath, false); !errors.Is(err, errMoved) {
+		t.Errorf("POSIX path: %v, want errMoved", err)
+	}
+	if err := compareAttributes(opened, statInfo{mode: fs.ModeDir | 0o700, size: 76}, true); !errors.Is(err, errMoved) {
+		t.Errorf("drive path, file against folder: %v, want errMoved", err)
+	}
+	if err := compareAttributes(opened, statInfo{mode: 0o600, size: 77}, true); !errors.Is(err, errChanged) {
+		t.Errorf("drive path, other size: %v, want errChanged", err)
+	}
+}
