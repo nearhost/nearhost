@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.20.0](https://github.com/nearhost/nearhost/compare/v0.19.0...v0.20.0) (2026-12-10)
+
+
+### Features
+
+* **add:** a project on a Windows server, at its C:\ path ([#797](https://github.com/nearhost/nearhost/issues/797)) ([d72c442](https://github.com/nearhost/nearhost/commit/d72c4421243e1b5d5bd2b936e6240d58f596865f))
+* **agents:** agents and documents on a Windows server, at their C:\ paths ([#799](https://github.com/nearhost/nearhost/issues/799)) ([31c897e](https://github.com/nearhost/nearhost/commit/31c897e72ce9ae7a97c60ad612dac8a60e04da0f))
+* **agents:** agents on a Windows server reach Nearhost through a loopback port ([#800](https://github.com/nearhost/nearhost/issues/800)) ([4f8d4fa](https://github.com/nearhost/nearhost/commit/4f8d4facacb7126326bf6b6ef1ac96390e745e7b))
+* **doctor:** check a Windows server as any other ([#801](https://github.com/nearhost/nearhost/issues/801)) ([6adcaf6](https://github.com/nearhost/nearhost/commit/6adcaf61ee7dfb9d05277d1cc2e44425370a71a8))
+* **remotepath:** Windows drive paths in the form a server's SFTP uses ([#796](https://github.com/nearhost/nearhost/issues/796)) ([2ae028a](https://github.com/nearhost/nearhost/commit/2ae028ad936398b4013c0901f91257f156871805))
+* **setup:** install the key on a Windows server with a password ([#802](https://github.com/nearhost/nearhost/issues/802)) ([8fb97c2](https://github.com/nearhost/nearhost/commit/8fb97c25b43e628cbbce492801e858874911b88b))
+* **skill:** --on a Windows host ([#805](https://github.com/nearhost/nearhost/issues/805)) ([78398f6](https://github.com/nearhost/nearhost/commit/78398f604a9dfc969b5635d0e0026ae9b3f7395d))
+* **skill:** reach Nearhost from a Windows server through its address file ([#804](https://github.com/nearhost/nearhost/issues/804)) ([49e989c](https://github.com/nearhost/nearhost/commit/49e989c0547e84f694b0e222bf2a32385a0361cc))
+
+
+### Bug Fixes
+
+* final-review fixes for Windows servers ([#806](https://github.com/nearhost/nearhost/issues/806)) ([156174b](https://github.com/nearhost/nearhost/commit/156174b7031802946dad2aab1586d16838203713))
+* **transport:** reach IPv4-only apps and documents on a Windows server ([#807](https://github.com/nearhost/nearhost/issues/807)) ([3b41a34](https://github.com/nearhost/nearhost/commit/3b41a3436860fae8c13753e4b65f2e9897356122))
+
 ## [0.19.0](https://github.com/nearhost/nearhost/compare/v0.18.0...v0.19.0) (2026-12-09)
 
 
