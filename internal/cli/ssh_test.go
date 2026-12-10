@@ -114,7 +114,7 @@ func noAddLeftovers(t *testing.T, log string) {
 }
 
 // checkArgv is how the connectivity check runs ssh for the host mini.lan.
-const checkArgv = "-o BatchMode=yes -o ConnectTimeout=10 -o RemoteCommand=none -o ClearAllForwardings=yes -o ControlMaster=no -o ControlPath=none -- mini.lan true"
+const checkArgv = "-o BatchMode=yes -o ConnectTimeout=10 -o RemoteCommand=none -o ClearAllForwardings=yes -o ControlMaster=no -o ControlPath=none -- mini.lan exit"
 
 func TestCheckServerRunsTheBatchModeCheck(t *testing.T) {
 	c, log := fakeClient(t)

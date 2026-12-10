@@ -121,7 +121,7 @@ func TestDoctorRowCodes(t *testing.T) {
 	} {
 		f := healthy()
 		b := f.backend()
-		b.checkAgents = func(context.Context, config.Server) error { return tc.err }
+		b.checkAgents = func(context.Context, config.Server) (bool, error) { return false, tc.err }
 		rows, _ := doctorRows(t, b)
 		if got := rows["agents on mini"]["code"]; got != string(tc.want) {
 			t.Errorf("%v: agents code %v, want %s", tc.err, got, tc.want)

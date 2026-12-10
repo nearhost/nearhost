@@ -141,12 +141,10 @@ type doctorBackend struct {
 	openFiles func(ctx context.Context, srv config.Server) (serverFiles, error)
 	// checkServer reports whether ssh reaches a server without prompting.
 	checkServer func(ctx context.Context, srv config.Server) error
-	// serverSoftware is the SSH software a server announces, which says
-	// whether it runs Windows when the check cannot. nil skips it.
-	serverSoftware func(ctx context.Context, srv config.Server) (string, error)
 	// checkAgents reports whether a server forwards the socket agents reach
-	// Nearhost on. nil skips the check.
-	checkAgents func(ctx context.Context, srv config.Server) error
+	// Nearhost on, or on a Windows server a loopback port: loopback says
+	// which it was. nil skips the check.
+	checkAgents func(ctx context.Context, srv config.Server) (loopback bool, err error)
 	goos        string
 	// stderrTTY reports whether stderr is a terminal, where a slow check
 	// says it is running. nil means it is not.
@@ -213,7 +211,6 @@ func systemDoctor(lookup hosts.Lookup) doctorBackend {
 			return openFiles(ctx, sshClient{}, srv, "run `nearhost doctor` again")
 		},
 		checkServer:     sshClient{}.check,
-		serverSoftware:  sshClient{}.software,
 		checkAgents:     sshClient{}.checkAgents,
 		goos:            runtime.GOOS,
 		stderrTTY:       func() bool { return term.IsTerminal(int(os.Stderr.Fd())) },
@@ -470,13 +467,17 @@ func runChecks(cmd *cobra.Command, b doctorBackend, flags serveFlags, st *doctor
 // are a convenience, so a server that refuses is a warning.
 func checkAgents(ctx context.Context, b doctorBackend, srv config.Server) check {
 	name := "agents on " + srv.Name
-	if err := b.checkAgents(ctx, srv); err != nil {
+	loopback, err := b.checkAgents(ctx, srv)
+	if err != nil {
 		fix := "set AllowStreamLocalForwarding yes in the sshd_config of " + srv.SSHHost + ", or leave it: only coding agents there need it"
 		// The code of the error a connection to the server reports.
 		code := report.AgentsRefused
 		var agentErr *transport.AgentError
 		if errors.As(err, &agentErr) {
 			code = agentErr.Report().Code
+			if agentErr.Loopback {
+				fix = "set AllowTcpForwarding yes in the sshd_config of " + srv.SSHHost + ", or leave it: only coding agents there need it"
+			}
 			switch agentErr.Problem {
 			case transport.AgentNotReady:
 				fix = "check that the account " + srv.SSHHost + " logs in as can write ~/.nearhost, then run `nearhost doctor` again"
@@ -485,6 +486,9 @@ func checkAgents(ctx context.Context, b doctorBackend, srv config.Server) check 
 			}
 		}
 		return problem(name, levelWarn, code, err.Error(), fix)
+	}
+	if loopback {
+		return check{name: name, detail: "can reach Nearhost through ~/" + transport.AgentDir + " (loopback port)"}
 	}
 	return check{name: name, detail: "can reach Nearhost through ~/" + transport.AgentDir}
 }
@@ -927,9 +931,6 @@ func diff(want, have []string) (missing, extra []string) {
 	return missing, extra
 }
 
-// windowsServerStep is what to do about a server that runs Windows.
-var windowsServerStep = report.Step{Text: "Use a macOS or Linux machine as the server."}
-
 func checkServer(ctx context.Context, b doctorBackend, srv config.Server) check {
 	name := "server " + srv.Name
 	err := b.checkServer(ctx, srv)
@@ -938,22 +939,8 @@ func checkServer(ctx context.Context, b doctorBackend, srv config.Server) check 
 	}
 	detail := err.Error()
 	var refused *transport.CheckError
-	windows := false
 	if errors.As(err, &refused) {
 		detail = refused.Stderr // what OpenSSH printed, as it printed it
-		// Windows' shells refuse the check's command, `true`: ssh reached
-		// the server, which Nearhost does not support.
-		windows = strings.Contains(refused.Stderr, "is not recognized")
-	}
-	// The software the server announces says so too, and needs no shell:
-	// a Windows shell may start too slowly for the check to see it refuse.
-	if !windows && b.serverSoftware != nil {
-		if sw, swErr := b.serverSoftware(ctx, srv); swErr == nil {
-			windows, _ = transport.WindowsSoftware(sw)
-		}
-	}
-	if windows {
-		return problem(name, levelFail, report.AgentsWindowsServer, srv.SSHHost+" runs Windows, which Nearhost does not support as a server", windowsServerStep.Text)
 	}
 	// The code and steps of up's error for a server ssh does not reach.
 	c := problem(name, levelFail, report.SSHUnreachable, detail, sshHint(srv.SSHHost, "run `nearhost doctor` again"))

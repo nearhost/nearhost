@@ -238,6 +238,20 @@ func TestTheServerPanelSaysWhetherAgentsReachNearhost(t *testing.T) {
 	wantScreen(t, m, "mini  agents unavailable", "AllowStreamLocalForwarding yes")
 }
 
+// A Windows server has no socket: agents there reach Nearhost on a loopback
+// port, and the panel names that, not the address file.
+func TestTheServerPanelNamesAWindowsServersLoopbackPort(t *testing.T) {
+	f := newFake(t, sampleConfig())
+	f.servers["mini"] = transport.StatusConnected
+	f.health["mini"] = engine.ServerHealth{Health: transport.Health{AgentPath: "C:/Users/dev/.nearhost/k3f9q2.addr", AgentAddr: "127.0.0.1:50885"}}
+	m := sized(f)
+	m.sel = rowKey(rowServer, "mini")
+	wantScreen(t, m, "agents    ● reach Nearhost through ~/.nearhost (loopback", "127.0.0.1:50885)")
+	if strings.Contains(m.View().Content, ".addr") {
+		t.Errorf("the panel shows the address file:\n%s", m.View().Content)
+	}
+}
+
 func TestRetryingOnHomeLeavesAServerWhoseAgentsAloneConnected(t *testing.T) {
 	f := newFake(t, sampleConfig())
 	f.servers["mini"] = transport.StatusConnected

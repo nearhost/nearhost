@@ -185,6 +185,7 @@ func (v *supervision) Health() Health {
 		}
 	}
 	if v.agentErr != "" {
+		h.AgentLoopback = v.agentLoopback
 		h.AgentReport = (&AgentError{Problem: v.agentProblem, Msg: v.agentErr, Loopback: v.agentLoopback}).Report()
 	}
 	return h

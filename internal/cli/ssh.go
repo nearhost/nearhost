@@ -53,12 +53,6 @@ func (c sshClient) check(ctx context.Context, srv config.Server) error {
 	return c.session(srv, "").Check(ctx)
 }
 
-// software is the SSH software srv announces, read before any
-// authentication.
-func (c sshClient) software(ctx context.Context, srv config.Server) (string, error) {
-	return c.session(srv, "").Software(ctx)
-}
-
 // version runs `ssh -V` and returns the first line it prints, which ssh
 // writes on stderr.
 func (c sshClient) version(ctx context.Context) (string, error) {
@@ -179,22 +173,26 @@ func (c sshClient) privateSession(srv config.Server) (transport.Transport, strin
 }
 
 // checkAgents forwards a socket of its own to ~/.nearhost on srv, as a
-// session of `nearhost` does for coding agents, and takes it down again. It
+// session of `nearhost` does for coding agents, and takes it down again. A
+// Windows server gets a loopback port instead, which loopback reports. It
 // returns why the server refused, when it did. The socket has a name no
 // install uses, so a running `nearhost` keeps its own.
-func (c sshClient) checkAgents(ctx context.Context, srv config.Server) error {
+func (c sshClient) checkAgents(ctx context.Context, srv config.Server) (loopback bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	sess, runDir, end, err := c.privateSession(srv)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer end()
 	name := doctorSocketName()
-	sess.SetAgentForward(transport.AgentForward{Name: name, Local: doctorAgentLocal(runDir)})
+	// Nothing listens on the loopback port either: the check asks only
+	// whether the server takes the forward.
+	sess.SetAgentForward(transport.AgentForward{Name: name, Local: doctorAgentLocal(runDir),
+		Loopback: func() (string, string, error) { return "127.0.0.1:1", "", nil }})
 	sess.Start()
 	if err := connectOnce(ctx, sess); err != nil {
-		return err
+		return false, err
 	}
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
@@ -202,7 +200,15 @@ func (c sshClient) checkAgents(ctx context.Context, srv config.Server) error {
 		h := sess.Health()
 		switch {
 		case h.AgentErr != "":
-			return &transport.AgentError{Problem: h.AgentProblem, Msg: h.AgentErr}
+			return false, &transport.AgentError{Problem: h.AgentProblem, Msg: h.AgentErr, Loopback: h.AgentLoopback}
+		case h.AgentAddr != "":
+			// A Windows server's address file and token stay when the
+			// forward ends: remove them while the connection is up.
+			if files, err := sess.OpenSFTP(ctx); err == nil {
+				removeDoctorAddr(files.Client, h.AgentPath)
+				files.Close()
+			}
+			return true, nil
 		case h.AgentPath != "":
 			// sshd leaves the socket behind when the forward ends: remove it
 			// while the connection is up.
@@ -210,14 +216,21 @@ func (c sshClient) checkAgents(ctx context.Context, srv config.Server) error {
 				removeDoctorSocket(files.Client, h.AgentPath, name)
 				files.Close()
 			}
-			return nil
+			return false, nil
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-tick.C:
 		}
 	}
+}
+
+// removeDoctorAddr removes the doctor's address file at addr on a Windows
+// server, and the token file beside it. It removes nothing else.
+func removeDoctorAddr(c *sftp.Client, addr string) {
+	c.Remove(addr)
+	c.Remove(strings.TrimSuffix(addr, ".addr") + ".token")
 }
 
 // removeDoctorSocket removes the doctor's socket at path on the server, and

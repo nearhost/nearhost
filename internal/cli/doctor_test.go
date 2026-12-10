@@ -9,7 +9,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -18,7 +17,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/hosts"
 	"github.com/nearhost/nearhost/internal/proxy"
-	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
@@ -491,16 +490,16 @@ func TestDoctorChecksThatAgentsReachNearhostFromEachServer(t *testing.T) {
 	b := f.backend()
 	var asked []string
 	refusal := errors.New("the server refused to forward /home/dev/.nearhost/doctor-1.sock: remote port forwarding failed")
-	b.checkAgents = func(_ context.Context, srv config.Server) error {
+	b.checkAgents = func(_ context.Context, srv config.Server) (bool, error) {
 		asked = append(asked, srv.Name)
-		return nil
+		return false, nil
 	}
 	out, err := execute(t, newDoctorCmd(b), "doctor")
 	if err != nil || !strings.Contains(out, "ok    agents on mini   can reach Nearhost through ~/.nearhost\n") {
 		t.Fatalf("err %v:\n%s", err, out)
 	}
 
-	b.checkAgents = func(context.Context, config.Server) error { return refusal }
+	b.checkAgents = func(context.Context, config.Server) (bool, error) { return false, refusal }
 	out, err = execute(t, newDoctorCmd(b), "doctor")
 	if err != nil {
 		t.Fatalf("a refusal failed doctor: %v", err)
@@ -514,7 +513,10 @@ func TestDoctorChecksThatAgentsReachNearhostFromEachServer(t *testing.T) {
 	f.serverErr = map[string]error{"mini": errors.New("no route to host")}
 	asked = nil
 	b = f.backend()
-	b.checkAgents = func(_ context.Context, srv config.Server) error { asked = append(asked, srv.Name); return nil }
+	b.checkAgents = func(_ context.Context, srv config.Server) (bool, error) {
+		asked = append(asked, srv.Name)
+		return false, nil
+	}
 	execute(t, newDoctorCmd(b), "doctor")
 	if len(asked) != 0 {
 		t.Fatalf("asked %v", asked)
@@ -524,8 +526,8 @@ func TestDoctorChecksThatAgentsReachNearhostFromEachServer(t *testing.T) {
 func TestDoctorSuitsTheAgentsFixToTheProblem(t *testing.T) {
 	doctorConfig(t)
 	b := healthy().backend()
-	b.checkAgents = func(context.Context, config.Server) error {
-		return &transport.AgentError{Problem: transport.AgentNotReady, Msg: "make /home/dev/.nearhost: permission denied"}
+	b.checkAgents = func(context.Context, config.Server) (bool, error) {
+		return false, &transport.AgentError{Problem: transport.AgentNotReady, Msg: "make /home/dev/.nearhost: permission denied"}
 	}
 	out, _ := execute(t, newDoctorCmd(b), "doctor")
 	if !strings.Contains(out, "warn  agents on mini   make /home/dev/.nearhost: permission denied") ||
@@ -534,38 +536,72 @@ func TestDoctorSuitsTheAgentsFixToTheProblem(t *testing.T) {
 	}
 }
 
-// A server whose shell is Windows' cmd refuses the check's command `true`.
-// Doctor says the server runs Windows, not that ssh cannot reach it.
-func TestDoctorNamesAWindowsServer(t *testing.T) {
-	c, _ := fakeClient(t, "FAKE_SSH_CHECK_REFUSE='true' is not recognized as an internal or external command,")
-	got := checkServer(context.Background(), doctorBackend{checkServer: c.check}, config.Server{Name: "mini", SSHHost: "mini.lan"})
-	want := []report.Step{{Text: "Use a macOS or Linux machine as the server."}}
-	if got.level != levelFail || got.code != report.AgentsWindowsServer ||
-		got.detail != "mini.lan runs Windows, which Nearhost does not support as a server" || !slices.Equal(got.fixSteps(), want) {
-		t.Errorf("check = %+v, want a failure that names Windows", got)
+// A Windows server that refuses the loopback forward is told to allow TCP
+// forwarding, not stream-local.
+func TestDoctorAdvisesTcpForwardingForAWindowsServer(t *testing.T) {
+	got := checkAgents(context.Background(), doctorBackend{checkAgents: func(context.Context, config.Server) (bool, error) {
+		return false, &transport.AgentError{Problem: transport.AgentRefused, Msg: "refused", Loopback: true}
+	}}, config.Server{Name: "mini", SSHHost: "mini.lan"})
+	if got.level != levelWarn || !strings.Contains(got.fix, "AllowTcpForwarding") || strings.Contains(got.fix, "StreamLocal") {
+		t.Errorf("check = %+v", got)
 	}
 }
 
-// A Windows server whose shell starts too slowly for the check still shows
-// as Windows: its SSH software says so before any shell runs. Another
-// OpenSSH that times out is a server ssh cannot reach.
-func TestDoctorNamesAWindowsServerFromItsSoftware(t *testing.T) {
-	for _, tc := range []struct {
-		software string
-		windows  bool
-	}{{"OpenSSH_for_Windows_9.5", true}, {"OpenSSH_9.6", false}} {
-		c, _ := fakeClient(t, "FAKE_SSH_SOFTWARE="+tc.software, "FAKE_SSH_SLOW_SHELL=30s")
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		check := func(_ context.Context, srv config.Server) error { return c.check(ctx, srv) }
-		start := time.Now()
-		got := checkServer(context.Background(), doctorBackend{checkServer: check, serverSoftware: c.software}, config.Server{Name: "mini", SSHHost: "mini.lan"})
-		cancel()
-		if d := time.Since(start); d > 6*time.Second {
-			t.Errorf("%s: took %v", tc.software, d)
-		}
-		if isWindows := got.code == report.AgentsWindowsServer; isWindows != tc.windows || got.level != levelFail {
-			t.Errorf("%s: check = %+v, want Windows %v", tc.software, got, tc.windows)
-		}
+// A Windows server is checked as any other: the check's command is `exit`,
+// which its shell runs, the server row passes, and the agents row says they
+// reach Nearhost through a loopback port.
+func TestDoctorPassesAWindowsServer(t *testing.T) {
+	home := t.TempDir()
+	c, _ := fakeClient(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5",
+		"FAKE_SSH_SFTP_SERVER="+testutil.SFTPServer(t), "FAKE_SSH_SFTP_HOME="+home, "FAKE_SSH_SFTP_WRITE=1")
+	srv := config.Server{Name: "mini", SSHHost: "mini.lan"}
+	b := doctorBackend{checkServer: c.check, checkAgents: c.checkAgents}
+	if got := checkServer(context.Background(), b, srv); got.level != levelOK {
+		t.Errorf("server row = %+v", got)
+	}
+	got := checkAgents(context.Background(), b, srv)
+	if got.level != levelOK || got.detail != "can reach Nearhost through ~/.nearhost (loopback port)" {
+		t.Errorf("agents row = %+v", got)
+	}
+}
+
+// The check leaves neither its address file nor its token on the server. The
+// files are there while the check holds the forward, so their going is
+// removeDoctorAddr's doing: a run that skips it leaves both.
+func TestDoctorRemovesItsAddrFiles(t *testing.T) {
+	home := t.TempDir()
+	c, _ := fakeClient(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5",
+		"FAKE_SSH_SFTP_SERVER="+testutil.SFTPServer(t), "FAKE_SSH_SFTP_HOME="+home, "FAKE_SSH_SFTP_WRITE=1")
+	dir := filepath.Join(home, transport.AgentDir)
+	// A session of an install on the same server keeps its files.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(dir, "k3f9q2.addr")
+	if err := os.WriteFile(keep, []byte("127.0.0.1:1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.checkAgents(context.Background(), config.Server{Name: "mini", SSHHost: "mini.lan"}); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := filepath.Glob(filepath.Join(dir, "0*"))
+	if len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("another install's file went: %v", err)
+	}
+}
+
+// A Windows server whose sshd refuses the loopback forward is a warning that
+// names AllowTcpForwarding, as the real check meets it.
+func TestDoctorAdvisesTcpForwardingWhenAWindowsServerRefuses(t *testing.T) {
+	home := t.TempDir()
+	c, _ := fakeClient(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5", "FAKE_SSH_RFORWARD_FAIL=remote port forwarding failed",
+		"FAKE_SSH_SFTP_SERVER="+testutil.SFTPServer(t), "FAKE_SSH_SFTP_HOME="+home, "FAKE_SSH_SFTP_WRITE=1")
+	got := checkAgents(context.Background(), doctorBackend{checkAgents: c.checkAgents}, config.Server{Name: "mini", SSHHost: "mini.lan"})
+	if got.level != levelWarn || !strings.Contains(got.fix, "AllowTcpForwarding") || strings.Contains(got.fix, "StreamLocal") {
+		t.Errorf("check = %+v", got)
 	}
 }
 
@@ -703,7 +739,7 @@ func TestDoctorFixesStartCapitalised(t *testing.T) {
 	}
 	f.serverErr = map[string]error{"mini": &transport.CheckError{Host: "mini.lan", Stderr: "Host key verification failed."}}
 	b := f.backend()
-	b.checkAgents = func(context.Context, config.Server) error { return errors.New("refused") }
+	b.checkAgents = func(context.Context, config.Server) (bool, error) { return false, errors.New("refused") }
 	out, _ := execute(t, newDoctorCmd(b), "doctor")
 	n := 0
 	for _, line := range strings.Split(out, "\n") {

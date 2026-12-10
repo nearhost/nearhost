@@ -129,12 +129,12 @@ func run(args []string) int {
 	}
 	// $FAKE_SSH_SLOW_SHELL is how long the connectivity check's command
 	// takes, as a shell slow to start does.
-	if d, err := time.ParseDuration(os.Getenv("FAKE_SSH_SLOW_SHELL")); err == nil && last == "true" {
+	if d, err := time.ParseDuration(os.Getenv("FAKE_SSH_SLOW_SHELL")); err == nil && last == "exit" {
 		time.Sleep(d)
 	}
 	// $FAKE_SSH_CHECK_REFUSE is the message of a server that refuses to run
 	// the connectivity check's command.
-	if msg := os.Getenv("FAKE_SSH_CHECK_REFUSE"); msg != "" && last == "true" {
+	if msg := os.Getenv("FAKE_SSH_CHECK_REFUSE"); msg != "" && last == "exit" {
 		fmt.Fprintln(os.Stderr, msg)
 		return 1
 	}
@@ -252,7 +252,7 @@ func run(args []string) int {
 	}
 
 	// BatchMode connectivity check: ssh ... host true
-	if last == "true" {
+	if last == "exit" {
 		return 0
 	}
 
