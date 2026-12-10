@@ -630,7 +630,7 @@ run_on() {
 		fi
 		if [ "$rc" -ne 0 ]; then
 			case $err in
-			*"is not recognized"*) exit "$win_host" ;;
+			(*"is not recognized"*) exit "$win_host" ;;
 			esac
 		fi
 		[ -n "$err" ] && printf '%s\n' "$err" >&2

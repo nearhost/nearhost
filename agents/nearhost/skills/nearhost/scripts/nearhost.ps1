@@ -108,10 +108,10 @@ function Write-Err([string]$Text) {
 	[Console]::Error.Write($Text + "`n")
 }
 
-# Stop-Script exits with Code. Run by --on, it prints nearhost-exit:<Code>
+# Complete-Script exits with Code. Run by --on, it prints nearhost-exit:<Code>
 # as the last line first: a Windows host's sshd gives the caller the
 # command's status only as 0 or 1.
-function Stop-Script([int]$Code) {
+function Complete-Script([int]$Code) {
 	if ($script:Remote) {
 		Write-Out "nearhost-exit:$Code"
 	}
@@ -132,9 +132,9 @@ function Exit-Script([int]$Code, [string]$Message) {
 	}
 	# Soft is set by passthrough-close, which always exits 0.
 	if ($script:Soft) {
-		Stop-Script 0
+		Complete-Script 0
 	}
-	Stop-Script $Code
+	Complete-Script $Code
 }
 
 # ConvertFrom-Body reads Text as JSON, or gives $null when it is not.
@@ -330,9 +330,9 @@ function Select-Core($Cores) {
 	}
 	[Console]::Error.Write($text)
 	if ($script:Soft) {
-		Stop-Script 0
+		Complete-Script 0
 	}
-	Stop-Script 4
+	Complete-Script 4
 }
 
 # Get-ChosenFile prints where use keeps the Nearhost chosen for the agent's
@@ -633,12 +633,12 @@ function Exit-Answer([switch]$Add) {
 		Write-ApproveLink -Add:$Add
 	}
 	if ($script:Status -match '^2\d\d\z') {
-		Stop-Script 0
+		Complete-Script 0
 	}
 	if ($script:Status -eq '409') {
-		Stop-Script 3
+		Complete-Script 3
 	}
-	Stop-Script 1
+	Complete-Script 1
 }
 
 # Exit-HeldBack exits 6 when Nearhost refused the request because the user
@@ -680,7 +680,7 @@ function Exit-SaidNo([string]$What, [string]$N, [string]$After = '') {
 	} else {
 		Write-Err "$What Do not ask again on your own; if the user asks you to, you may ask again now.$After"
 	}
-	Stop-Script 6
+	Complete-Script 6
 }
 
 # Get-Requester prints who is asking: claude-code inside Claude Code,
@@ -947,11 +947,11 @@ function Get-RemoteInput([string[]]$Arguments) {
 	return , $all
 }
 
-# Start-Native starts File with Arguments, a command line, and writes Data
+# Invoke-Native starts File with Arguments, a command line, and writes Data
 # to its stdin. It gives the process and the tasks reading its stdout and
 # stderr. Data is written as bytes, so no encoding adds a byte order mark or
 # a CR.
-function Start-Native([string]$File, [string]$Arguments, [byte[]]$Data) {
+function Invoke-Native([string]$File, [string]$Arguments, [byte[]]$Data) {
 	$psi = New-Object System.Diagnostics.ProcessStartInfo
 	$psi.FileName = $File
 	$psi.Arguments = $Arguments
@@ -985,7 +985,7 @@ function Start-Native([string]$File, [string]$Arguments, [byte[]]$Data) {
 	return @{ Process = $p; Out = $out; Err = $err }
 }
 
-# Wait-Native waits for Run, from Start-Native, to end, and gives its status,
+# Wait-Native waits for Run, from Invoke-Native, to end, and gives its status,
 # stdout and stderr.
 function Wait-Native($Run) {
 	$Run.Process.WaitForExit()
@@ -993,13 +993,13 @@ function Wait-Native($Run) {
 }
 
 # Invoke-SSH starts Ssh to run sh -s on OnHost, giving up connecting after
-# Timeout seconds, and writes Data to its stdin, as Start-Native does. The
+# Timeout seconds, and writes Data to its stdin, as Invoke-Native does. The
 # command is the constant sh -s, as sshd runs it through the login shell
 # there, which may not be POSIX; OnHost passed Test-OnHost, so it needs no
 # quoting. With Command, it runs that instead, words that need no quoting
 # either.
 function Invoke-SSH([string]$Ssh, [string]$OnHost, [int]$Timeout, [byte[]]$Data, [string]$Command = '"sh -s"') {
-	return Start-Native $Ssh "-o BatchMode=yes -o ConnectTimeout=$Timeout -- $OnHost $Command" $Data
+	return Invoke-Native $Ssh "-o BatchMode=yes -o ConnectTimeout=$Timeout -- $OnHost $Command" $Data
 }
 
 # ConvertTo-WinWord gives Words joined by NUL in base64url without padding:
@@ -1049,12 +1049,12 @@ function Copy-ToWindows([string]$Ssh, [string]$OnHost) {
 	}
 	$id = Get-WinId
 	$copy = "-q -o BatchMode=yes -o ConnectTimeout=5 `"$PSCommandPath`" ${OnHost}:.nearhost/nearhost-$Api-$id.ps1"
-	$run = Wait-Native (Start-Native $scp.Path $copy ([byte[]]@()))
+	$run = Wait-Native (Invoke-Native $scp.Path $copy ([byte[]]@()))
 	if ($run.Code -eq 0) {
 		return $id
 	}
 	$null = Wait-Native (Invoke-SSH -Ssh $Ssh -OnHost $OnHost -Timeout 5 -Data ([byte[]]@()) -Command '"powershell -NoProfile -Command \"New-Item -ItemType Directory -Force $HOME\.nearhost | Out-Null\""')
-	$run = Wait-Native (Start-Native $scp.Path $copy ([byte[]]@()))
+	$run = Wait-Native (Invoke-Native $scp.Path $copy ([byte[]]@()))
 	if ($run.Code -ne 0) {
 		$first = ([string]$run.Err -split "`n")[0].TrimEnd("`r")
 		if (-not $first) {
@@ -1149,7 +1149,7 @@ function Invoke-On([string]$OnHost, [string[]]$Arguments) {
 			Save-Session $target
 		}
 	}
-	Stop-Script $rc
+	Complete-Script $rc
 }
 
 # Close-All closes session Id's passthroughs on every Nearhost that answers
@@ -1392,7 +1392,7 @@ function Send-WithToken([string]$Url, $Fields, [string]$TokenFile) {
 # agent with its path to give the user.
 function Exit-Refused {
 	Write-Err "Nothing was opened. Tell the user the document is at $($script:Document)."
-	Stop-Script 1
+	Complete-Script 1
 }
 
 # Test-Id says whether Id looks like an id the API gave.
@@ -1507,13 +1507,13 @@ switch -CaseSensitive ($cmd) {
 		}
 		Write-PrivateFile $cf $first
 		Write-Out "Using Nearhost on $machine for the rest of this session."
-		Stop-Script 0
+		Complete-Script 0
 	}
 	'socket' {
 		Find-Socket
 		Write-Out $script:Sock
 		Write-Out $script:Hello
-		Stop-Script 0
+		Complete-Script 0
 	}
 	'status' {
 		$all = $false
@@ -1537,9 +1537,9 @@ switch -CaseSensitive ($cmd) {
 		Write-Out $script:Body
 		# 404: no project holds the path, so it is not in Nearhost yet.
 		if ($script:Status -ne '200') {
-			Stop-Script 1
+			Complete-Script 1
 		}
-		Stop-Script 0
+		Complete-Script 0
 	}
 	'propose' {
 		$web = '0'
@@ -1594,14 +1594,14 @@ switch -CaseSensitive ($cmd) {
 		}
 		Write-Out $script:Body
 		if ($script:Status -ne '200') {
-			Stop-Script 1
+			Complete-Script 1
 		}
 		switch (Get-Field state $script:Body) {
-			'declined' { Stop-Script 6 }
-			'expired' { Stop-Script 7 }
-			'superseded' { Stop-Script 8 }
+			'declined' { Complete-Script 6 }
+			'expired' { Complete-Script 7 }
+			'superseded' { Complete-Script 8 }
 		}
-		Stop-Script 0
+		Complete-Script 0
 	}
 	'doctor' {
 		$path = '.'
@@ -1615,9 +1615,9 @@ switch -CaseSensitive ($cmd) {
 		Invoke-PathCall -Url 'http://nearhost/v1/doctor' -Limit 60 -Dir $dir
 		Write-Out $script:Body
 		if ($script:Status -ne '200') {
-			Stop-Script 1
+			Complete-Script 1
 		}
-		Stop-Script 0
+		Complete-Script 0
 	}
 	'reload' {
 		$path = '.'
@@ -1635,7 +1635,7 @@ switch -CaseSensitive ($cmd) {
 		# 200 is either applied or declined: the user already refused this change.
 		if ($script:Status -eq '200' -and (Get-Field state $script:Body) -eq 'declined') {
 			Write-Out $script:Body
-			Stop-Script 6
+			Complete-Script 6
 		}
 		Exit-Answer
 	}
@@ -1693,13 +1693,13 @@ switch -CaseSensitive ($cmd) {
 				if ((Get-Field state $script:Body) -eq 'open') {
 					Save-Session
 				}
-				Stop-Script 0
+				Complete-Script 0
 			}
 			'202' {
 				Write-Out $script:Body
 				Write-ApproveLink
 				Save-Session
-				Stop-Script 0
+				Complete-Script 0
 			}
 			'409' {
 				# Nothing on the laptop can ask the user, or the server dropped
@@ -1714,7 +1714,7 @@ switch -CaseSensitive ($cmd) {
 			}
 		}
 		Write-Out $script:Body
-		Stop-Script 1
+		Complete-Script 1
 	}
 	'passthrough-wait' {
 		$id, $on = Read-IdAndOn 'passthrough-wait takes one id'
@@ -1731,7 +1731,7 @@ switch -CaseSensitive ($cmd) {
 		}
 		if ($script:Status -ne '200') {
 			Write-Out $script:Body
-			Stop-Script 1
+			Complete-Script 1
 		}
 		$state = Get-Field state $script:Body
 		if ($state -eq 'open') {
@@ -1749,12 +1749,12 @@ switch -CaseSensitive ($cmd) {
 			if ($reason) {
 				Exit-Script 1 "Nearhost could not open the port: $reason"
 			}
-			Stop-Script 6
+			Complete-Script 6
 		}
 		if ($state -eq 'expired') {
-			Stop-Script 7
+			Complete-Script 7
 		}
-		Stop-Script 0
+		Complete-Script 0
 	}
 	'passthrough-close' {
 		# This runs when a session ends, wherever that was: it must stay quiet,
@@ -1766,7 +1766,7 @@ switch -CaseSensitive ($cmd) {
 				$sid = [string]$argv[1]
 			}
 			if (-not (Test-PlainWord $sid)) {
-				Stop-Script 0
+				Complete-Script 0
 			}
 			if ($script:Remote) {
 				# Run by --on from the agent's machine, which keeps the marker:
@@ -1774,14 +1774,14 @@ switch -CaseSensitive ($cmd) {
 				# It goes to every Nearhost here, as the passthroughs may be on
 				# any; none answering means there is nothing left to close.
 				if (Close-All $sid) {
-					Stop-Script 0
+					Complete-Script 0
 				}
-				Stop-Script 1
+				Complete-Script 1
 			}
 			# The session is over, and so is its choice of a Nearhost.
 			Remove-Item -LiteralPath (Join-Path (Join-Path (Get-StateDirectory) 'chosen') $sid) -Force -ErrorAction SilentlyContinue
 			Close-Session $sid
-			Stop-Script 0
+			Complete-Script 0
 		}
 		$id, $on = Read-IdAndOn 'passthrough-close takes one id'
 		if (-not (Test-Id $id)) {
@@ -1793,12 +1793,12 @@ switch -CaseSensitive ($cmd) {
 		$script:Follow = $true
 		Find-Socket
 		if (-not (Invoke-Follow -Limit 20 -Arguments @('-X', 'DELETE', "http://nearhost/v1/passthroughs/$id"))) {
-			Stop-Script 0
+			Complete-Script 0
 		}
 		if ($script:Status -ne '204') {
 			Write-Out $script:Body
 		}
-		Stop-Script 0
+		Complete-Script 0
 	}
 	'open' {
 		$label = ''
@@ -1858,12 +1858,12 @@ switch -CaseSensitive ($cmd) {
 			{ $_ -eq '200' -or $_ -eq '201' } {
 				Save-Token (Get-DocTokenFile)
 				Write-Body
-				Stop-Script 0
+				Complete-Script 0
 			}
 			'202' {
 				Write-Out $script:Body
 				Write-ApproveLink
-				Stop-Script 0
+				Complete-Script 0
 			}
 			'409' {
 				# Nothing on the laptop can ask the user, or the server dropped
@@ -1894,7 +1894,7 @@ switch -CaseSensitive ($cmd) {
 		}
 		if ($script:Status -ne '200') {
 			Write-Out $script:Body
-			Stop-Script 1
+			Complete-Script 1
 		}
 		$state = Get-Field state $script:Body
 		if ($state -eq 'open') {
@@ -1909,12 +1909,12 @@ switch -CaseSensitive ($cmd) {
 			if ($reason) {
 				Exit-Script 1 "Nearhost could not show the document: $reason"
 			}
-			Stop-Script 6
+			Complete-Script 6
 		}
 		if ($state -eq 'expired') {
-			Stop-Script 7
+			Complete-Script 7
 		}
-		Stop-Script 0
+		Complete-Script 0
 	}
 }
 Exit-Script 1 'usage: nearhost.ps1 socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id>'
