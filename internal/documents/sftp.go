@@ -191,7 +191,13 @@ func (f sftpFS) compareOpened(file *sftp.File, p string) error {
 	if err != nil {
 		return mapError("fstat", p, err)
 	}
-	result := compareAttributes(opened, last)
+	// Windows' SFTP server gives an open file's permissions otherwise than
+	// the same file's by path, so on a drive only the type is compared. On a
+	// drive a file replaced by another of the same type, size and
+	// modification time therefore goes unseen: SFTP gives no file identity
+	// to compare.
+	drive := remotepath.Drive(p) != ""
+	result := compareAttributes(opened, last, drive)
 	if result == errMoved {
 		return result
 	}
@@ -202,7 +208,9 @@ func (f sftpFS) compareOpened(file *sftp.File, p string) error {
 		} else if err != nil {
 			return err
 		}
-		switch m := compareAttributes(d.info, info); m {
+		// Both of a folder's attributes are read by path, which Windows'
+		// SFTP server gives alike: they are compared in full.
+		switch m := compareAttributes(d.info, info, false); m {
 		case errMoved:
 			return m
 		case errChanged:
@@ -214,11 +222,17 @@ func (f sftpFS) compareOpened(file *sftp.File, p string) error {
 
 // compareAttributes compares a and b, from SFTP, which gives no inode number
 // to compare: errMoved when their type, permissions or owner differ, and
-// errChanged when only their size or modification time does.
-func compareAttributes(a, b fs.FileInfo) error {
+// errChanged when only their size or modification time does. On a drive,
+// a Windows server's, only the type of the two is compared: its SFTP server
+// gives an open file's permissions otherwise than the file's by path.
+func compareAttributes(a, b fs.FileInfo, drive bool) error {
 	sa, aok := a.Sys().(*sftp.FileStat)
 	sb, bok := b.Sys().(*sftp.FileStat)
-	if a.Mode() != b.Mode() || (aok && bok && (sa.UID != sb.UID || sa.GID != sb.GID)) {
+	modeA, modeB := a.Mode(), b.Mode()
+	if drive {
+		modeA, modeB = modeA.Type(), modeB.Type()
+	}
+	if modeA != modeB || (aok && bok && (sa.UID != sb.UID || sa.GID != sb.GID)) {
 		return errMoved
 	}
 	if a.Size() != b.Size() || !a.ModTime().Equal(b.ModTime()) {

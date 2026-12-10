@@ -151,7 +151,7 @@ func (s *Session) applyAgent(ctx context.Context) {
 	if f == nil {
 		return
 	}
-	if f.Loopback != nil && s.probeWindows(ctx) {
+	if f.Loopback != nil && s.serverWindows(ctx) {
 		if ctx.Err() == nil {
 			s.applyLoopback(ctx, *f)
 		}

@@ -17,8 +17,9 @@ func forwardSpec(local, remote int) string {
 	return fmt.Sprintf("127.0.0.1:%d:localhost:%d", local, remote)
 }
 
-// AddForward records a desired -L forward and applies it if connected.
-// Forwards recorded while disconnected are applied on connect.
+// AddForward records a desired -L forward and applies it if connected: to
+// a Windows server, as a relay (see relay). Forwards recorded while
+// disconnected are applied on connect.
 func (s *Session) AddForward(ctx context.Context, localPort, remotePort int) error {
 	s.fwdMu.Lock()
 	defer s.fwdMu.Unlock()
@@ -36,7 +37,7 @@ func (s *Session) AddForward(ctx context.Context, localPort, remotePort int) err
 	if !isConnected {
 		return nil
 	}
-	if err := s.controlForward(ctx, "forward", localPort, remotePort); err != nil {
+	if err := s.applyForward(ctx, localPort, remotePort); err != nil {
 		s.mu.Lock()
 		if existed {
 			s.forwards[key] = prev
@@ -65,10 +66,16 @@ func (s *Session) CancelForward(ctx context.Context, localPort, remotePort int) 
 	s.mu.Lock()
 	f, known := s.forwards[key]
 	active := known && s.status == StatusConnected && f.appliedGen == s.launches
-	if !active {
+	r := s.relays[key]
+	if !active || r != nil {
 		delete(s.forwards, key)
+		delete(s.relays, key)
 	}
 	s.mu.Unlock()
+	if r != nil {
+		s.cancelRelay(ctx, r)
+		return nil
+	}
 	if !active {
 		return nil
 	}
@@ -136,7 +143,17 @@ func (s *Session) ForwardStates() (Status, []ForwardState) {
 
 // controlForward runs one `ssh -O forward|cancel`. It holds no session lock.
 func (s *Session) controlForward(ctx context.Context, op string, local, remote int) error {
-	cmd := s.control(ctx, "-O", op, "-L", forwardSpec(local, remote), "--", s.host)
+	if err := s.controlSpec(ctx, op, forwardSpec(local, remote)); err != nil {
+		return err
+	}
+	s.Logf("%s: %s %s", s.Name, op, forwardSpec(local, remote))
+	return nil
+}
+
+// controlSpec runs one `ssh -O forward|cancel -L spec`. It holds no
+// session lock.
+func (s *Session) controlSpec(ctx context.Context, op, spec string) error {
+	cmd := s.control(ctx, "-O", op, "-L", spec, "--", s.host)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -144,9 +161,8 @@ func (s *Session) controlForward(ctx context.Context, op string, local, remote i
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fmt.Errorf("ssh -O %s %s: %s", op, forwardSpec(local, remote), msg)
+		return fmt.Errorf("ssh -O %s %s: %s", op, spec, msg)
 	}
-	s.Logf("%s: %s %s", s.Name, op, forwardSpec(local, remote))
 	return nil
 }
 
@@ -200,7 +216,7 @@ func (s *Session) reapplyLocked(ctx context.Context) (failed int) {
 	s.mu.Unlock()
 	sort.Slice(todo, func(i, j int) bool { return todo[i].local < todo[j].local })
 	for _, f := range todo {
-		if err := s.controlForward(ctx, "forward", f.local, f.remote); err != nil {
+		if err := s.applyForward(ctx, f.local, f.remote); err != nil {
 			s.Logf("%s: reapply failed: %v", s.Name, err)
 			failed++
 			continue

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +34,16 @@ type perProcessForward struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	kick   chan chan error
+	// relay listens on local in place of ssh when the server runs Windows
+	// (see relay), and up are the loopback ports of proc's two -L forwards
+	// it dials, to the server's 127.0.0.1 and ::1, zero while proc is not
+	// up; nil and zero otherwise.
+	relay *relay
+	up    [2]int
+	// relayed is whether f is carried by a relay, as the server of the
+	// link runs Windows. Its launch makes the relay if it has none, so one
+	// whose port is taken is retried as a -L whose bind failed is.
+	relayed bool
 }
 
 // AddForward records a desired -L forward and, while connected, starts the
@@ -64,6 +76,10 @@ func (p *perProcess) AddForward(ctx context.Context, localPort, remotePort int) 
 	if !connected {
 		return nil
 	}
+	windows := p.serverWindows(ctx)
+	p.mu.Lock()
+	f.relayed = windows
+	p.mu.Unlock()
 	first := p.superviseLocked(linkCtx, f, false)
 	var err error
 	select {
@@ -79,6 +95,8 @@ func (p *perProcess) AddForward(ctx context.Context, localPort, remotePort int) 
 		return nil
 	}
 	p.unsupervise(f)
+	spec := p.specOf(f)
+	p.closeRelay(f)
 	if ctx.Err() == nil && linkCtx.Err() != nil {
 		return nil // the link went down: the forward starts when it is back
 	}
@@ -91,7 +109,7 @@ func (p *perProcess) AddForward(ctx context.Context, localPort, remotePort int) 
 	}
 	p.mu.Unlock()
 	if wasApplied && !existed { // a forward kept tracked is not cancelled
-		p.Logf("%s: cancel %s", p.Name, forwardSpec(localPort, remotePort))
+		p.Logf("%s: cancel %s", p.Name, spec)
 	}
 	return err
 }
@@ -131,11 +149,13 @@ func (p *perProcess) CancelForward(ctx context.Context, localPort, remotePort in
 		return nil
 	}
 	p.unsupervise(f)
+	spec := p.specOf(f)
+	p.closeRelay(f)
 	p.mu.Lock()
 	wasApplied := f.applied
 	p.mu.Unlock()
 	if wasApplied {
-		p.Logf("%s: cancel %s", p.Name, forwardSpec(localPort, remotePort))
+		p.Logf("%s: cancel %s", p.Name, spec)
 	}
 	return nil
 }
@@ -203,6 +223,12 @@ func (p *perProcess) markConnected(linkCtx context.Context) bool {
 	p.linkCtx = linkCtx
 	todo := p.sortedForwardsLocked()
 	p.mu.Unlock()
+	windows := len(todo) > 0 && p.serverWindows(linkCtx)
+	p.mu.Lock()
+	for _, f := range todo {
+		f.relayed = windows
+	}
+	p.mu.Unlock()
 	firsts := make([]<-chan error, len(todo))
 	for i, f := range todo {
 		firsts[i] = p.superviseLocked(linkCtx, f, true)
@@ -232,6 +258,7 @@ func (p *perProcess) endForwards() {
 	p.mu.Unlock()
 	for _, f := range all {
 		p.unsupervise(f)
+		p.closeRelay(f)
 	}
 	changed := false
 	p.mu.Lock()
@@ -291,14 +318,14 @@ func (p *perProcess) superviseForward(ctx context.Context, f *perProcessForward,
 		p.mu.Unlock()
 		close(done)
 	}()
-	spec := forwardSpec(f.local, f.remote)
+	spec := p.specOf(f)
 	backoff := p.baseBackoff
 	// reply is the AddForward waiting for this attempt's result, nil for
 	// none; logged is the failure last reported.
 	var reply chan error
 	logged := ""
 	for {
-		proc, err := p.launchForward(ctx, f.local, f.remote)
+		proc, up, err := p.launchForward(ctx, f)
 		if err != nil {
 			if ctx.Err() != nil {
 				if first != nil {
@@ -336,7 +363,7 @@ func (p *perProcess) superviseForward(ctx context.Context, f *perProcessForward,
 		}
 		backoff, logged = p.baseBackoff, ""
 		p.mu.Lock()
-		f.proc, f.applied, f.retrying, f.err, f.portRefused = proc, true, false, "", false
+		f.proc, f.up, f.applied, f.retrying, f.err, f.portRefused = proc, up, true, false, "", false
 		p.mu.Unlock()
 		p.Logf("%s: forward %s", p.Name, spec)
 		if first != nil {
@@ -361,14 +388,14 @@ func (p *perProcess) superviseForward(ctx context.Context, f *perProcessForward,
 		if ctx.Err() != nil {
 			proc.stop()
 			p.mu.Lock()
-			f.proc = nil
+			f.proc, f.up = nil, [2]int{}
 			p.mu.Unlock()
 			return
 		}
 		// The port is free from the moment ssh exited: say so before
 		// reading why, which may wait on a child holding its stderr.
 		p.mu.Lock()
-		f.proc, f.applied, f.retrying, f.err, f.portRefused = nil, false, true, "ssh exited", false
+		f.proc, f.up, f.applied, f.retrying, f.err, f.portRefused = nil, [2]int{}, false, true, "ssh exited", false
 		p.mu.Unlock()
 		p.Notify()
 		<-proc.drained
@@ -443,12 +470,59 @@ func (p *perProcess) checkLocalPort(local int) error {
 	return nil
 }
 
-// launchForward starts an `ssh -N -L` for the forward from local to remote
-// and waits until it listens, holding one of the launch slots while it
-// does. It fails when the port is taken, when ssh exits first, after
-// connectTimeout, or when ctx ends; the process is then reaped. A failure
-// to bind the local port is a *portRefusedError.
-func (p *perProcess) launchForward(ctx context.Context, local, remote int) (*sshProc, error) {
+// launchForward starts the ssh that carries f and waits until it listens,
+// holding one of the launch slots while it does: an `ssh -N -L` from f's
+// local port, or for f's relay two -L forwards from free loopback ports,
+// which it returns. It fails when a port is taken, when ssh exits first,
+// after connectTimeout, or when ctx ends; the process is then reaped. A
+// failure to bind f's local port is a *portRefusedError.
+func (p *perProcess) launchForward(ctx context.Context, f *perProcessForward) (*sshProc, [2]int, error) {
+	p.mu.Lock()
+	relayed, listening := f.relayed, f.relay != nil
+	p.mu.Unlock()
+	if !relayed {
+		proc, err := p.launchListener(ctx, []int{f.local}, "-L", forwardSpec(f.local, f.remote))
+		return proc, [2]int{}, err
+	}
+	if !listening {
+		if err := p.listenRelay(f); err != nil {
+			return nil, [2]int{}, err // a *portRefusedError for f's own port
+		}
+	}
+	// The ports are picked here, and one may be taken before ssh binds it:
+	// it is tried once more with others. It is no fault of f's own port.
+	err := errors.New("no two free loopback ports for the relay's forwards")
+	for range 2 {
+		var up [2]int
+		var specs []string
+		for family := range 2 {
+			var perr error
+			if up[family], perr = p.freePort(); perr != nil {
+				return nil, [2]int{}, perr
+			}
+			specs = append(specs, "-L", fmt.Sprintf("127.0.0.1:%d:%s", up[family], relayTarget(family, f.remote)))
+		}
+		if up[0] == up[1] {
+			continue
+		}
+		var proc *sshProc
+		proc, err = p.launchListener(ctx, up[:], specs...)
+		if err == nil {
+			return proc, up, nil
+		}
+		var refused *portRefusedError
+		if !errors.As(err, &refused) {
+			return nil, [2]int{}, err
+		}
+		err = errors.New(err.Error())
+	}
+	return nil, [2]int{}, err
+}
+
+// launchListener is launchForward for an ssh with the forwards args from
+// the loopback ports, which it checks are free first, and is ready once
+// it listens on the last.
+func (p *perProcess) launchListener(ctx context.Context, ports []int, args ...string) (*sshProc, error) {
 	select {
 	case p.launchSlots <- struct{}{}:
 	case <-ctx.Done():
@@ -458,12 +532,14 @@ func (p *perProcess) launchForward(ctx context.Context, local, remote int) (*ssh
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := p.checkLocalPort(local); err != nil {
-		return nil, err
+	for _, port := range ports {
+		if err := p.checkLocalPort(port); err != nil {
+			return nil, err
+		}
 	}
-	spec := forwardSpec(local, remote)
-	stderr := newForwardStderr(local)
-	proc, err := p.startProc(p.args("-N", "-L", spec), stderr)
+	spec := strings.Join(args, " ")
+	stderr := newForwardStderr(ports[len(ports)-1])
+	proc, err := p.startProc(p.args(append([]string{"-N"}, args...)...), stderr)
 	if err != nil {
 		return nil, fmt.Errorf("start ssh: %w", err)
 	}
@@ -475,16 +551,86 @@ func (p *perProcess) launchForward(ctx context.Context, local, remote int) (*ssh
 	case <-proc.exited:
 		<-proc.drained
 		msg := exitMessage(stderr.Lines())
-		err := fmt.Errorf("ssh -L %s: %s", spec, msg)
+		err := fmt.Errorf("ssh %s: %s", spec, msg)
 		if refusesPort(msg) {
 			return nil, &portRefusedError{err}
 		}
 		return nil, err
 	case <-timeout.C:
 		proc.stop()
-		return nil, fmt.Errorf("ssh -L %s: timed out after %s", spec, p.connectTimeout)
+		return nil, fmt.Errorf("ssh %s: timed out after %s", spec, p.connectTimeout)
 	case <-ctx.Done():
 		proc.stop()
 		return nil, ctx.Err()
+	}
+}
+
+// serverWindows says whether the server of the link being made, or up,
+// runs Windows, as the software it announces says, asking it once per
+// link. Unlike a ControlMaster session's, the check asks no shell: a
+// server whose software says nothing is taken to be POSIX.
+func (p *perProcess) serverWindows(ctx context.Context) bool {
+	p.mu.Lock()
+	if p.winKnown {
+		w := p.windows
+		p.mu.Unlock()
+		return w
+	}
+	p.mu.Unlock()
+	sw, err := p.Software(ctx)
+	windows, _ := WindowsSoftware(sw)
+	windows = windows && err == nil
+	if ctx.Err() != nil {
+		return windows // stopping: what it found says nothing
+	}
+	p.mu.Lock()
+	p.winKnown, p.windows = true, windows
+	p.mu.Unlock()
+	return windows
+}
+
+// specOf is how f is named in the log.
+func (p *perProcess) specOf(f *perProcessForward) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if f.relayed {
+		return relaySpec(f.local, f.remote)
+	}
+	return forwardSpec(f.local, f.remote)
+}
+
+// listenRelay has f carried by a relay listening on its local port, for a
+// Windows server, with ssh's two -L forwards launched next. The caller
+// holds fwdMu.
+func (p *perProcess) listenRelay(f *perProcessForward) error {
+	r, err := startRelay(f.local, f.remote, func(ctx context.Context, family int) (net.Conn, error) {
+		p.mu.Lock()
+		port := f.up[family]
+		p.mu.Unlock()
+		if port == 0 {
+			return nil, errForwardDown
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", "127.0.0.1:"+strconv.Itoa(port))
+	}, func(format string, args ...any) {
+		p.Logf("%s: "+format, append([]any{p.Name}, args...)...)
+	})
+	if err != nil {
+		return fmt.Errorf("forward %s: %w", relaySpec(f.local, f.remote), err)
+	}
+	p.mu.Lock()
+	f.relay = r
+	p.mu.Unlock()
+	return nil
+}
+
+// closeRelay closes f's relay, if it has one, with its connections.
+func (p *perProcess) closeRelay(f *perProcessForward) {
+	p.mu.Lock()
+	r := f.relay
+	f.relay = nil
+	p.mu.Unlock()
+	if r != nil {
+		r.close()
 	}
 }

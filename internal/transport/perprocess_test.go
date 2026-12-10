@@ -964,7 +964,14 @@ func TestPerProcessAddsAForwardInItsOwnProcess(t *testing.T) {
 	if got := p.Forwards(); len(got) != 1 || got[0] != [2]int{local, 80} {
 		t.Fatalf("Forwards = %v", got)
 	}
-	lines := logLines(t, p.log)
+	// Besides, the server is asked once what software it runs, on a
+	// connection of its own that ends before any login.
+	var lines []string
+	for _, l := range logLines(t, p.log) {
+		if !strings.HasPrefix(l, "-v ") {
+			lines = append(lines, l)
+		}
+	}
 	if len(lines) != 2 {
 		t.Fatalf("want the link and the forward, got %q", lines)
 	}

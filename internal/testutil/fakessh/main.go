@@ -11,7 +11,10 @@
 // listens on each -L (failing those the FAKE_SSH_FORWARD_FAIL* variables
 // name, as an `-O forward` does), reports each -R, with the port a -R from
 // 127.0.0.1:0 was given, and stays up until it is killed or a file named
-// for its pid appears in $FAKE_SSH_DROP_DIR. `-G
+// for its pid appears in $FAKE_SSH_DROP_DIR. A -L to a literal IP address
+// forwards to it, as ssh does: it accepts, then closes the connection when
+// the target refuses. An `-O forward -L` from a unix socket path has a child
+// forward there for as long as the master is up. `-G
 // host` prints the configuration and exits before anything else. A -R whose
 // local half is a Windows path (C:\...) is logged, then rejected before any
 // connection, as OpenSSH, which splits the spec at its colons, rejects it.
@@ -43,6 +46,9 @@ func main() {
 func run(args []string) int {
 	if len(args) == 2 && args[0] == holdStderrArg {
 		return holdStderr(args[1])
+	}
+	if len(args) == 3 && args[0] == forwardArg {
+		return serveForwardFor(args[1], args[2])
 	}
 	parentGone := watchParent()
 	// $FAKE_SSH_OUTLIVE_PARENT keeps it up when its parent ends, as a real
@@ -191,6 +197,11 @@ func run(args []string) int {
 		// the real mux does it, by naming port 0 again: one that names the
 		// port it was given matches no forward, and the mux client says so
 		// yet exits 0.
+		// A forward from a unix socket leaves its socket, which the
+		// cancel removes, so nothing connects there any more.
+		if path, _, _, _, ok := splitForward(larg); ok && strings.HasPrefix(path, "/") {
+			os.Remove(path)
+		}
 		if strings.HasPrefix(rarg, "127.0.0.1:") && !strings.HasPrefix(rarg, dynamicRForward) {
 			fmt.Fprintln(os.Stderr, "mux_client_forward: forwarding request failed: port not forwarded")
 			fmt.Fprintln(os.Stderr, "muxclient: master cancel forward request failed")
@@ -465,6 +476,11 @@ func runPlain(host string, lforwards, rforwards []string, exitOnFail bool, paren
 			}
 			continue
 		}
+		if _, _, host, rport, _ := splitForward(l); net.ParseIP(host) != nil {
+			go serveForward(ln, net.JoinHostPort(host, rport))
+			fmt.Fprintf(&out, "debug1: Local forwarding listening on %s port %s.\n", bind, port)
+			continue
+		}
 		go func() {
 			for {
 				c, err := ln.Accept()
@@ -542,22 +558,126 @@ func runPlain(host string, lforwards, rforwards []string, exitOnFail bool, paren
 }
 
 // parseLocalForward splits a -L spec, 127.0.0.1:LOCAL:host:REMOTE or
-// LOCAL:host:REMOTE, into its bind address and local port. ok is false for
-// any other shape.
+// LOCAL:host:REMOTE, host in brackets for an IPv6 address, into its bind
+// address and local port. ok is false for any other shape.
 func parseLocalForward(spec string) (bind, port string, ok bool) {
-	f := strings.Split(spec, ":")
-	switch len(f) {
-	case 4:
-		bind, port = f[0], f[1]
-	case 3:
-		bind, port = "127.0.0.1", f[0]
-	default:
+	bind, port, _, _, ok = splitForward(spec)
+	if !ok || strings.HasPrefix(bind, "/") {
 		return "", "", false
 	}
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return "", "", false
 	}
 	return bind, port, true
+}
+
+// splitForward splits a -L spec into where it listens, bind and port, or a
+// socket path as bind with no port, and its target host and port.
+func splitForward(spec string) (bind, port, host, rport string, ok bool) {
+	i := strings.LastIndex(spec, ":")
+	if i < 0 {
+		return "", "", "", "", false
+	}
+	rest, rport := spec[:i], spec[i+1:]
+	if strings.HasSuffix(rest, "]") {
+		j := strings.LastIndex(rest, "[")
+		if j < 1 || rest[j-1] != ':' {
+			return "", "", "", "", false
+		}
+		host, rest = rest[j+1:len(rest)-1], rest[:j-1]
+	} else {
+		j := strings.LastIndex(rest, ":")
+		if j < 0 {
+			return "", "", "", "", false
+		}
+		host, rest = rest[j+1:], rest[:j]
+	}
+	if strings.HasPrefix(rest, "/") {
+		return rest, "", host, rport, true
+	}
+	if k := strings.LastIndex(rest, ":"); k >= 0 {
+		return rest[:k], rest[k+1:], host, rport, true
+	}
+	return "127.0.0.1", rest, host, rport, true
+}
+
+// unixForward answers `-O forward -L path:host:port`: it listens at path,
+// as the master would, failing when that is taken, and hands the listener
+// to a child that forwards to target for as long as the master's socket
+// sock exists. The child writes to nothing of this process, which exits at
+// once, with the socket already listening.
+func unixForward(sock, path, target string) int {
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "unix_listener: cannot bind to path %s: Address already in use\n", path)
+		fmt.Fprintln(os.Stderr, "mux_client_forward: forwarding request failed: Port forwarding failed")
+		return 255
+	}
+	ul := ln.(*net.UnixListener)
+	ul.SetUnlinkOnClose(false)
+	lf, err := ul.File()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fake ssh: %v\n", err)
+		return 255
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fake ssh: %v\n", err)
+		return 255
+	}
+	cmd := exec.Command(exe, forwardArg, sock, target)
+	cmd.ExtraFiles = []*os.File{lf}
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "fake ssh: %v\n", err)
+		return 255
+	}
+	cmd.Process.Release()
+	return 0
+}
+
+// forwardArg is the first argument of the fake run as a master's forward
+// from a unix socket.
+const forwardArg = "--fake-ssh-forward"
+
+// serveForwardFor forwards from the listener it was handed, as its file 3,
+// to target while the master socket sock exists.
+func serveForwardFor(sock, target string) int {
+	ln, err := net.FileListener(os.NewFile(3, "forward"))
+	if err != nil {
+		return 255
+	}
+	go serveForward(ln, target)
+	for exists(sock) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	return 0
+}
+
+// serveForward forwards each connection to ln to target, as ssh's -L does:
+// it accepts at once, then connects, and closes the connection when that
+// fails.
+func serveForward(ln net.Listener, target string) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer c.Close()
+			up, err := net.DialTimeout("tcp", target, 5*time.Second)
+			if err != nil {
+				return
+			}
+			defer up.Close()
+			go func() {
+				io.Copy(up, c)
+				if tc, ok := up.(*net.TCPConn); ok {
+					tc.CloseWrite()
+				}
+			}()
+			io.Copy(c, up)
+		}()
+	}
 }
 
 // forward answers `-O forward` with the local forward larg or the remote
@@ -572,6 +692,9 @@ func forward(sock, larg, rarg string) int {
 	if msg := fixedForwardFailure(larg); msg != "" {
 		fmt.Fprintln(os.Stderr, msg)
 		return 255
+	}
+	if path, _, host, port, ok := splitForward(larg); ok && strings.HasPrefix(path, "/") {
+		return unixForward(sock, path, net.JoinHostPort(host, port))
 	}
 	// A remote forward from a port the server picks: the mux client prints
 	// the port on stdout. It waits first while the file named by
