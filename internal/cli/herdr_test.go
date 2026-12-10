@@ -255,6 +255,15 @@ func TestHerdrCatchUpRecordsTheExecutableEveryStart(t *testing.T) {
 	if string(got) != "/moved/nearhost\n" {
 		t.Fatalf("file = %q", got)
 	}
+	// No path worth recording (a temporary copy) removes the old one, so the
+	// panel runs nearhost from PATH.
+	none := herdrCatchUp(config.HerdrPath, func() (string, error) { return "", nil }, testPanel("0.1.0"))
+	if m := none(); m != nil {
+		t.Fatalf("catch-up said %v", m)
+	}
+	if _, err := os.Stat(x.pathFile()); !os.IsNotExist(err) {
+		t.Fatalf("nearhost-path is still there: %v", err)
+	}
 	// A failure to find the executable is a warning, not a stop.
 	failing := herdrCatchUp(config.HerdrPath, func() (string, error) { return "", errors.New("gone") }, testPanel("0.1.0"))
 	if m := failing(); m == nil || m.Level != report.Warning {
@@ -269,7 +278,7 @@ func noEnv(string) string { return "" }
 func TestStableExecutableMapsTheCaskroom(t *testing.T) {
 	exe := func() (string, error) { return "/opt/homebrew/Caskroom/nearhost/0.21.0/nearhost", nil }
 	notFound := func(string) (string, error) { return "", errors.New("none") }
-	got, err := stableExecutable(exe, "darwin", noEnv, notFound)
+	got, err := stableExecutable(exe, "darwin", noEnv, notFound, "/tmp")
 	if err != nil || got != "/opt/homebrew/bin/nearhost" {
 		t.Fatalf("got %q, %v", got, err)
 	}
@@ -280,13 +289,13 @@ func TestStableExecutableUsesPnpmsShim(t *testing.T) {
 	const store = "/home/u/.local/share/pnpm/global/5/.pnpm/@nearhost+cli-linux-x64@0.21.0/node_modules/@nearhost/cli-linux-x64/bin/nearhost"
 	exe := func() (string, error) { return store, nil }
 	shim := func(string) (string, error) { return "/home/u/.local/share/pnpm/nearhost", nil }
-	got, err := stableExecutable(exe, "linux", noEnv, shim)
+	got, err := stableExecutable(exe, "linux", noEnv, shim, "/tmp")
 	if err != nil || got != "/home/u/.local/share/pnpm/nearhost" {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	// With no shim on PATH, the running path is all there is.
 	notFound := func(string) (string, error) { return "", errors.New("none") }
-	if got, _ := stableExecutable(exe, "linux", noEnv, notFound); got != store {
+	if got, _ := stableExecutable(exe, "linux", noEnv, notFound, "/tmp"); got != store {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -308,18 +317,84 @@ func TestStableExecutableKeepsTheLink(t *testing.T) {
 	}
 	exe := func() (string, error) { return link, nil }
 	notFound := func(string) (string, error) { return "", errors.New("none") }
-	got, err := stableExecutable(exe, runtime.GOOS, noEnv, notFound)
+	// The link is in a test's temp folder, so tmp names another.
+	got, err := stableExecutable(exe, runtime.GOOS, noEnv, notFound, "/elsewhere")
 	if err != nil || got != link {
 		t.Fatalf("got %q, %v; want %q", got, err, link)
 	}
-	if got, _ := stableExecutable(func() (string, error) { return "/usr/local/bin/nearhost", nil }, "linux", noEnv, notFound); got != "/usr/local/bin/nearhost" {
+	if got, _ := stableExecutable(func() (string, error) { return "/usr/local/bin/nearhost", nil }, "linux", noEnv, notFound, "/tmp"); got != "/usr/local/bin/nearhost" {
 		t.Fatalf("plain path: got %q", got)
 	}
 }
 
 func TestStableExecutableReturnsTheError(t *testing.T) {
 	boom := errors.New("boom")
-	if _, err := stableExecutable(func() (string, error) { return "", boom }, "linux", noEnv, nil); !errors.Is(err, boom) {
+	if _, err := stableExecutable(func() (string, error) { return "", boom }, "linux", noEnv, nil, "/tmp"); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A temporary copy isn't recorded: npx's or bunx's cache, a go run build, the
+// temp folder. A cache clean could delete it, or leave it at an old version.
+func TestStableExecutableSkipsATemporaryCopy(t *testing.T) {
+	notFound := func(string) (string, error) { return "", errors.New("none") }
+	for _, c := range []struct{ goos, exe, tmp string }{
+		{"linux", "/home/u/.npm/_npx/1a2b/node_modules/@nearhost/cli-linux-x64/bin/nearhost", "/tmp"},
+		{"darwin", "/Users/u/.npm/_npx/1a2b/node_modules/@nearhost/cli-darwin-arm64/bin/nearhost", "/var/folders/x/T/"},
+		{"windows", `C:\Users\u\AppData\Local\npm-cache\_npx\1a2b\node_modules\@nearhost\cli-win32-x64\bin\nearhost.exe`, `C:\Users\u\AppData\Local\Temp`},
+		{"linux", "/tmp/bunx-1000-@nearhost/cli@latest/node_modules/@nearhost/cli-linux-x64/bin/nearhost", "/elsewhere"},
+		{"linux", "/home/u/.cache/go-build123/b001/exe/nearhost", "/elsewhere"},
+		{"darwin", "/var/folders/x/T/go-build4/b001/exe/nearhost", "/var/folders/x/T/"},
+		{"linux", "/tmp/nearhost-test/nearhost", "/tmp"},
+		{"linux", "/tmp/nearhost-test/nearhost", "/tmp/"},
+		{"windows", `c:\users\u\appdata\local\temp\x\nearhost.exe`, `C:\Users\u\AppData\Local\Temp\`},
+	} {
+		got, err := stableExecutable(func() (string, error) { return c.exe, nil }, c.goos, noEnv, notFound, c.tmp)
+		if err != nil || got != "" {
+			t.Errorf("%s %s: got %q, %v; want none", c.goos, c.exe, got, err)
+		}
+	}
+	// A folder that only starts like tmp is not in it.
+	got, _ := stableExecutable(func() (string, error) { return "/tmpfoo/nearhost", nil }, "linux", noEnv, notFound, "/tmp")
+	if got != "/tmpfoo/nearhost" {
+		t.Fatalf("got %q", got)
+	}
+	// With no temp folder known, nothing counts as under it.
+	got, _ = stableExecutable(func() (string, error) { return "/usr/local/bin/nearhost", nil }, "linux", noEnv, notFound, "")
+	if got != "/usr/local/bin/nearhost" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// On Windows only an .exe is recorded: pnpm's shim on PATH is a .cmd, which
+// Herdr's exec may not start without a shell, so the panel runs nearhost from
+// PATH instead.
+func TestStableExecutableRecordsOnlyAnExeOnWindows(t *testing.T) {
+	const store = `C:\Users\u\AppData\Local\pnpm\global\5\.pnpm\@nearhost+cli-win32-x64@0.21.0\node_modules\@nearhost\cli-win32-x64\bin\nearhost.exe`
+	exe := func() (string, error) { return store, nil }
+	for _, shim := range []string{`C:\Users\u\AppData\Local\pnpm\nearhost.CMD`, `C:\Users\u\AppData\Local\pnpm\nearhost.ps1`, `C:\Users\u\AppData\Local\pnpm\nearhost`} {
+		look := func(string) (string, error) { return shim, nil }
+		got, err := stableExecutable(exe, "windows", noEnv, look, `C:\Temp`)
+		if err != nil || got != "" {
+			t.Errorf("shim %s: got %q, %v; want none", shim, got, err)
+		}
+	}
+	// No shim on PATH: the store's .exe is what there is.
+	notFound := func(string) (string, error) { return "", errors.New("none") }
+	if got, _ := stableExecutable(exe, "windows", noEnv, notFound, `C:\Temp`); got != store {
+		t.Fatalf("got %q", got)
+	}
+	// An .exe, in any case, is recorded as it is.
+	for _, p := range []string{`C:\Users\u\AppData\Local\Programs\nearhost\nearhost.exe`, `C:\Users\u\AppData\Roaming\npm\node_modules\@nearhost\cli-win32-x64\bin\NEARHOST.EXE`} {
+		got, err := stableExecutable(func() (string, error) { return p, nil }, "windows", noEnv, notFound, `C:\Temp`)
+		if err != nil || got != p {
+			t.Errorf("got %q, %v; want %q", got, err, p)
+		}
+	}
+	// Elsewhere a shim is a program, and is recorded.
+	shim := func(string) (string, error) { return "/home/u/.local/share/pnpm/nearhost", nil }
+	pnpm := "/home/u/.local/share/pnpm/global/5/.pnpm/@nearhost+cli-linux-x64@0.21.0/node_modules/@nearhost/cli-linux-x64/bin/nearhost"
+	if got, _ := stableExecutable(func() (string, error) { return pnpm, nil }, "linux", noEnv, shim, "/tmp"); got != "/home/u/.local/share/pnpm/nearhost" {
+		t.Fatalf("got %q", got)
 	}
 }

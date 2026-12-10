@@ -57,9 +57,10 @@ func systemHerdr() herdrBackend {
 	}
 }
 
-// systemExecutable is the path of this nearhost for the panel to run.
+// systemExecutable is the path of this nearhost for the panel to run, or ""
+// when there's none worth recording.
 func systemExecutable() (string, error) {
-	return stableExecutable(os.Executable, runtime.GOOS, os.Getenv, exec.LookPath)
+	return stableExecutable(os.Executable, runtime.GOOS, os.Getenv, exec.LookPath, os.TempDir())
 }
 
 // stableExecutable is the nearhost that runs after an upgrade, given exe,
@@ -69,15 +70,54 @@ func systemExecutable() (string, error) {
 // (Linux reports the resolved one), it is mapped as an update's check maps
 // it: Caskroom to <prefix>/bin/nearhost, pnpm's store to the shim on PATH.
 // It falls back to exe when the mapping can't tell.
-func stableExecutable(exe func() (string, error), goos string, getenv func(string) string, lookPath func(string) (string, error)) (string, error) {
+//
+// It returns "" for a path the panel shouldn't run, so the panel runs
+// nearhost from PATH: a temporary copy (npx's or bunx's cache, a go run
+// build, anything under tmp, the system's temp folder) that a cache clean
+// can delete or, worse, leave behind at an old version; and on Windows
+// anything but an .exe (pnpm's shim is a .cmd), which Herdr's exec may not
+// start without a shell.
+func stableExecutable(exe func() (string, error), goos string, getenv func(string) string, lookPath func(string) (string, error), tmp string) (string, error) {
 	path, err := exe()
 	if err != nil {
 		return "", err
 	}
-	if next := nextPath(lookPath, update.DetectOn(goos, path, getenv), path); next != "" {
-		return next, nil
+	m := update.DetectOn(goos, path, getenv)
+	if m.Kind == update.Ephemeral || transient(goos, path, tmp) {
+		return "", nil
+	}
+	if next := nextPath(lookPath, m, path); next != "" {
+		path = next
+	}
+	if goos == "windows" && !strings.EqualFold(winExt(path), ".exe") {
+		return "", nil
 	}
 	return path, nil
+}
+
+// transient reports whether path, a binary on goos, is a copy that won't
+// last: in npx's cache, in a go run build folder, or under tmp, the system's
+// temp folder.
+func transient(goos, path, tmp string) bool {
+	slashed, under := path, tmp
+	if goos == "windows" {
+		slashed = strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
+		under = strings.ToLower(strings.ReplaceAll(tmp, `\`, "/"))
+	}
+	if strings.Contains(slashed, "/_npx/") || strings.Contains(slashed, "/go-build") {
+		return true
+	}
+	under = strings.TrimRight(under, "/")
+	return under != "" && strings.HasPrefix(slashed, under+"/")
+}
+
+// winExt is path's extension by Windows rules, which also split at "/".
+func winExt(path string) string {
+	base := path[strings.LastIndexAny(path, `\/`)+1:]
+	if i := strings.LastIndex(base, "."); i >= 0 {
+		return base[i:]
+	}
+	return ""
 }
 
 // herdrPanelURL is the README section on adding the panel to a layout.
@@ -274,11 +314,16 @@ func nonBlankLines(s string) []string {
 	return lines
 }
 
-// recordExecutable records this nearhost's path in home for the panel.
+// recordExecutable records this nearhost's path in home for the panel. When
+// there's no path worth recording, it removes an old one, so the panel runs
+// nearhost from PATH rather than a copy that may be gone or out of date.
 func (b herdrBackend) recordExecutable(home string) error {
 	exe, err := b.executable()
 	if err != nil {
 		return err
+	}
+	if exe == "" {
+		return herdrmod.ForgetExecutable(home)
 	}
 	return herdrmod.RecordExecutable(home, exe)
 }
