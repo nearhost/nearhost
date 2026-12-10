@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,9 @@ type perProcessForward struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	kick   chan chan error
+	// relay carries the forward in place of an ssh of its own when the
+	// server runs Windows (see relay); nil otherwise.
+	relay *relay
 }
 
 // AddForward records a desired -L forward and, while connected, starts the
@@ -52,7 +56,7 @@ func (p *perProcess) AddForward(ctx context.Context, localPort, remotePort int) 
 		p.mu.Unlock()
 		return retryNow(ctx, kick, done)
 	}
-	if existed && (f.done != nil || !connected) {
+	if existed && (f.done != nil || f.relay != nil || !connected) {
 		p.mu.Unlock()
 		return nil // running on this link already, or started once it is up
 	}
@@ -63,6 +67,15 @@ func (p *perProcess) AddForward(ctx context.Context, localPort, remotePort int) 
 	p.mu.Unlock()
 	if !connected {
 		return nil
+	}
+	if p.serverWindows(ctx) {
+		err := p.relayLocked(linkCtx, f)
+		if err != nil && !existed {
+			p.mu.Lock()
+			delete(p.forwards, key)
+			p.mu.Unlock()
+		}
+		return err
 	}
 	first := p.superviseLocked(linkCtx, f, false)
 	var err error
@@ -132,8 +145,14 @@ func (p *perProcess) CancelForward(ctx context.Context, localPort, remotePort in
 	}
 	p.unsupervise(f)
 	p.mu.Lock()
-	wasApplied := f.applied
+	wasApplied, r := f.applied, f.relay
+	f.relay = nil
 	p.mu.Unlock()
+	if r != nil {
+		r.close()
+		p.Logf("%s: cancel %s", p.Name, relaySpec(localPort, remotePort))
+		return nil
+	}
 	if wasApplied {
 		p.Logf("%s: cancel %s", p.Name, forwardSpec(localPort, remotePort))
 	}
@@ -203,6 +222,18 @@ func (p *perProcess) markConnected(linkCtx context.Context) bool {
 	p.linkCtx = linkCtx
 	todo := p.sortedForwardsLocked()
 	p.mu.Unlock()
+	if len(todo) > 0 && p.serverWindows(linkCtx) {
+		for _, f := range todo {
+			if err := p.relayLocked(linkCtx, f); err != nil && linkCtx.Err() == nil {
+				p.Logf("%s: reapply failed: %v", p.Name, err)
+			}
+		}
+		if linkCtx.Err() != nil {
+			return false
+		}
+		p.setStatus(StatusConnected, "")
+		return true
+	}
 	firsts := make([]<-chan error, len(todo))
 	for i, f := range todo {
 		firsts[i] = p.superviseLocked(linkCtx, f, true)
@@ -229,10 +260,21 @@ func (p *perProcess) endForwards() {
 	p.mu.Lock()
 	p.linkCtx = nil
 	all := p.sortedForwardsLocked()
+	var relays []*relay
+	for _, f := range all {
+		if f.relay != nil {
+			relays = append(relays, f.relay)
+			f.relay = nil
+		}
+	}
 	p.mu.Unlock()
 	for _, f := range all {
 		p.unsupervise(f)
 	}
+	for _, r := range relays {
+		r.close()
+	}
+	p.stopSocks()
 	changed := false
 	p.mu.Lock()
 	for _, f := range all {
@@ -449,6 +491,12 @@ func (p *perProcess) checkLocalPort(local int) error {
 // connectTimeout, or when ctx ends; the process is then reaped. A failure
 // to bind the local port is a *portRefusedError.
 func (p *perProcess) launchForward(ctx context.Context, local, remote int) (*sshProc, error) {
+	return p.launchListener(ctx, local, "-L", forwardSpec(local, remote))
+}
+
+// launchListener is launchForward for an ssh that listens on local for
+// the forward flag spec gives: -L, or -D for the dynamic forward.
+func (p *perProcess) launchListener(ctx context.Context, local int, flag, spec string) (*sshProc, error) {
 	select {
 	case p.launchSlots <- struct{}{}:
 	case <-ctx.Done():
@@ -461,9 +509,8 @@ func (p *perProcess) launchForward(ctx context.Context, local, remote int) (*ssh
 	if err := p.checkLocalPort(local); err != nil {
 		return nil, err
 	}
-	spec := forwardSpec(local, remote)
 	stderr := newForwardStderr(local)
-	proc, err := p.startProc(p.args("-N", "-L", spec), stderr)
+	proc, err := p.startProc(p.args("-N", flag, spec), stderr)
 	if err != nil {
 		return nil, fmt.Errorf("start ssh: %w", err)
 	}
@@ -475,16 +522,180 @@ func (p *perProcess) launchForward(ctx context.Context, local, remote int) (*ssh
 	case <-proc.exited:
 		<-proc.drained
 		msg := exitMessage(stderr.Lines())
-		err := fmt.Errorf("ssh -L %s: %s", spec, msg)
+		err := fmt.Errorf("ssh %s %s: %s", flag, spec, msg)
 		if refusesPort(msg) {
 			return nil, &portRefusedError{err}
 		}
 		return nil, err
 	case <-timeout.C:
 		proc.stop()
-		return nil, fmt.Errorf("ssh -L %s: timed out after %s", spec, p.connectTimeout)
+		return nil, fmt.Errorf("ssh %s %s: timed out after %s", flag, spec, p.connectTimeout)
 	case <-ctx.Done():
 		proc.stop()
 		return nil, ctx.Err()
 	}
+}
+
+// serverWindows says whether the server of the link being made, or up,
+// runs Windows, as the software it announces says, asking it once per
+// link. Unlike a ControlMaster session's, the check asks no shell: a
+// server whose software says nothing is taken to be POSIX.
+func (p *perProcess) serverWindows(ctx context.Context) bool {
+	p.mu.Lock()
+	if p.winKnown {
+		w := p.windows
+		p.mu.Unlock()
+		return w
+	}
+	p.mu.Unlock()
+	sw, err := p.Software(ctx)
+	windows, _ := WindowsSoftware(sw)
+	windows = windows && err == nil
+	if ctx.Err() != nil {
+		return windows // stopping: what it found says nothing
+	}
+	p.mu.Lock()
+	p.winKnown, p.windows = true, windows
+	p.mu.Unlock()
+	return windows
+}
+
+// relayLocked carries f with a relay on the link whose context is linkCtx,
+// starting the dynamic forward it goes through first unless that runs. A
+// relay that cannot listen leaves f unapplied, as a -L that failed once,
+// and returns why; the next AddForward or link tries again. The caller
+// holds fwdMu.
+func (p *perProcess) relayLocked(linkCtx context.Context, f *perProcessForward) error {
+	p.startSocksLocked(linkCtx)
+	r, err := startRelay(f.local, f.remote, p.currentSocks, socks5Dial)
+	if err != nil {
+		return fmt.Errorf("forward %s: %w", relaySpec(f.local, f.remote), err)
+	}
+	p.mu.Lock()
+	f.relay, f.applied = r, true
+	p.mu.Unlock()
+	p.Logf("%s: forward %s", p.Name, relaySpec(f.local, f.remote))
+	return nil
+}
+
+// currentSocks is the address of the dynamic forward, "" while there is
+// none.
+func (p *perProcess) currentSocks() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.socksAddr
+}
+
+// startSocksLocked starts the supervisor of the dynamic forward on the
+// link whose context is linkCtx, unless one runs, and waits for its first
+// attempt. One that fails is logged, and retried with backoff while the
+// relays listen: their connections close until it is up. The caller holds
+// fwdMu.
+func (p *perProcess) startSocksLocked(linkCtx context.Context) {
+	p.mu.Lock()
+	running := p.socksDone != nil
+	p.mu.Unlock()
+	if running {
+		return
+	}
+	ctx, cancel := context.WithCancel(linkCtx)
+	done := make(chan struct{})
+	first := make(chan error, 1)
+	p.mu.Lock()
+	p.socksCancel, p.socksDone = cancel, done
+	p.mu.Unlock()
+	go p.superviseSocks(ctx, first, done)
+	if err := <-first; err != nil && linkCtx.Err() == nil {
+		p.Logf("%s: dynamic forward failed: %v", p.Name, err)
+	}
+}
+
+// stopSocks ends the dynamic forward's supervisor, if there is one, and
+// waits until its ssh is reaped.
+func (p *perProcess) stopSocks() {
+	p.mu.Lock()
+	cancel, done := p.socksCancel, p.socksDone
+	p.socksCancel, p.socksDone = nil, nil
+	p.mu.Unlock()
+	if cancel == nil {
+		return
+	}
+	cancel()
+	<-done
+}
+
+// superviseSocks runs the ssh that carries the dynamic forward until ctx
+// ends, relaunching it after a backoff when it fails or exits. The first
+// launch's result goes to first.
+func (p *perProcess) superviseSocks(ctx context.Context, first chan<- error, done chan struct{}) {
+	defer func() {
+		p.mu.Lock()
+		p.socksAddr = ""
+		p.mu.Unlock()
+		close(done)
+	}()
+	backoff := p.baseBackoff
+	for {
+		proc, addr, err := p.launchSocks(ctx)
+		if err != nil {
+			if first != nil {
+				first <- err
+				first = nil
+			} else if ctx.Err() == nil {
+				p.Logf("%s: dynamic forward failed: %v", p.Name, err)
+			}
+			if p.pause(ctx, &backoff, nil); ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		backoff = p.baseBackoff
+		p.mu.Lock()
+		p.socksAddr = addr
+		p.mu.Unlock()
+		p.Logf("%s: forward -D %s", p.Name, addr)
+		if first != nil {
+			first <- nil
+			first = nil
+		}
+		select {
+		case <-ctx.Done():
+			proc.stop()
+			return
+		case <-proc.exited:
+		}
+		p.mu.Lock()
+		p.socksAddr = ""
+		p.mu.Unlock()
+		<-proc.drained
+		p.Logf("%s: forward -D %s lost: %s", p.Name, addr, exitMessage(proc.stderr.Lines()))
+		if p.pause(ctx, &backoff, nil); ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// launchSocks starts an `ssh -N -D` on a free loopback port and returns it
+// once it listens, with its address. ssh takes no port 0 for -D, so the
+// port is picked first; one taken before ssh binds it is tried again once,
+// with another.
+func (p *perProcess) launchSocks(ctx context.Context) (*sshProc, string, error) {
+	var err error
+	for range 2 {
+		var port int
+		if port, err = FreePort(); err != nil {
+			return nil, "", fmt.Errorf("pick a port for the dynamic forward: %w", err)
+		}
+		addr := "127.0.0.1:" + strconv.Itoa(port)
+		var proc *sshProc
+		proc, err = p.launchListener(ctx, port, "-D", addr)
+		if err == nil {
+			return proc, addr, nil
+		}
+		var refused *portRefusedError
+		if !errors.As(err, &refused) {
+			return nil, "", err
+		}
+	}
+	return nil, "", err
 }

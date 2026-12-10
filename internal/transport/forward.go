@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -17,8 +18,9 @@ func forwardSpec(local, remote int) string {
 	return fmt.Sprintf("127.0.0.1:%d:localhost:%d", local, remote)
 }
 
-// AddForward records a desired -L forward and applies it if connected.
-// Forwards recorded while disconnected are applied on connect.
+// AddForward records a desired -L forward and applies it if connected: to
+// a Windows server, as a relay (see relay). Forwards recorded while
+// disconnected are applied on connect.
 func (s *Session) AddForward(ctx context.Context, localPort, remotePort int) error {
 	s.fwdMu.Lock()
 	defer s.fwdMu.Unlock()
@@ -36,7 +38,7 @@ func (s *Session) AddForward(ctx context.Context, localPort, remotePort int) err
 	if !isConnected {
 		return nil
 	}
-	if err := s.controlForward(ctx, "forward", localPort, remotePort); err != nil {
+	if err := s.applyForward(ctx, localPort, remotePort); err != nil {
 		s.mu.Lock()
 		if existed {
 			s.forwards[key] = prev
@@ -65,10 +67,19 @@ func (s *Session) CancelForward(ctx context.Context, localPort, remotePort int) 
 	s.mu.Lock()
 	f, known := s.forwards[key]
 	active := known && s.status == StatusConnected && f.appliedGen == s.launches
-	if !active {
+	r := s.relays[key]
+	if !active || r != nil {
 		delete(s.forwards, key)
+		delete(s.relays, key)
 	}
 	s.mu.Unlock()
+	if r != nil {
+		// A relay is this process's own: closing it cancels it, whatever
+		// the master says.
+		r.close()
+		s.Logf("%s: cancel %s", s.Name, relaySpec(localPort, remotePort))
+		return nil
+	}
 	if !active {
 		return nil
 	}
@@ -200,7 +211,7 @@ func (s *Session) reapplyLocked(ctx context.Context) (failed int) {
 	s.mu.Unlock()
 	sort.Slice(todo, func(i, j int) bool { return todo[i].local < todo[j].local })
 	for _, f := range todo {
-		if err := s.controlForward(ctx, "forward", f.local, f.remote); err != nil {
+		if err := s.applyForward(ctx, f.local, f.remote); err != nil {
 			s.Logf("%s: reapply failed: %v", s.Name, err)
 			failed++
 			continue
@@ -214,6 +225,138 @@ func (s *Session) reapplyLocked(ctx context.Context) (failed int) {
 		s.mu.Unlock()
 	}
 	return failed
+}
+
+// applyForward forwards local to remote on the current master: with ssh's
+// -L, or for a Windows server with a relay (see relay). It holds no
+// session lock; the caller holds fwdMu.
+func (s *Session) applyForward(ctx context.Context, local, remote int) error {
+	if !s.serverWindows(ctx) {
+		return s.controlForward(ctx, "forward", local, remote)
+	}
+	gen, err := s.ensureSocks(ctx)
+	if err != nil {
+		return err
+	}
+	key := forwardKey(local, remote)
+	s.mu.Lock()
+	r := s.relays[key]
+	s.mu.Unlock()
+	if r != nil {
+		return nil // listening since an earlier pass on this master
+	}
+	r, err = startRelay(local, remote, s.currentSocks, socks5Dial)
+	if err != nil {
+		return fmt.Errorf("forward %s: %w", relaySpec(local, remote), err)
+	}
+	s.mu.Lock()
+	// closeRelays, which the master's end runs without fwdMu, may have come
+	// meanwhile: a relay for a master that has gone is not kept.
+	gone := s.socksGen != gen
+	if !gone {
+		s.relays[key] = r
+	}
+	s.mu.Unlock()
+	if gone {
+		r.close()
+		return fmt.Errorf("forward %s: the connection to the server ended", relaySpec(local, remote))
+	}
+	s.Logf("%s: forward %s", s.Name, relaySpec(local, remote))
+	return nil
+}
+
+// serverWindows says whether the server of the current master runs
+// Windows, asking it (see probeWindows) once per master.
+func (s *Session) serverWindows(ctx context.Context) bool {
+	s.mu.Lock()
+	gen := s.launches
+	if s.winGen == gen && gen != 0 {
+		w := s.windows
+		s.mu.Unlock()
+		return w
+	}
+	s.mu.Unlock()
+	w := s.probeWindows(ctx)
+	if ctx.Err() != nil {
+		return w // stopping: what the probe found says nothing
+	}
+	s.mu.Lock()
+	if s.launches == gen {
+		s.winGen, s.windows = gen, w
+	}
+	s.mu.Unlock()
+	return w
+}
+
+// ensureSocks makes the current master's dynamic forward, the one every
+// relay goes through, unless it has it, and returns the master's launch.
+// ssh takes no port 0 for -D, so a free port is picked first; one taken
+// before ssh binds it is tried again once, with another.
+func (s *Session) ensureSocks(ctx context.Context) (gen int, err error) {
+	s.mu.Lock()
+	gen = s.launches
+	up := s.socksGen == gen && s.socksAddr != ""
+	s.mu.Unlock()
+	if up {
+		return gen, nil
+	}
+	for range 2 {
+		var port int
+		if port, err = FreePort(); err != nil {
+			return gen, fmt.Errorf("pick a port for the dynamic forward: %w", err)
+		}
+		addr := "127.0.0.1:" + strconv.Itoa(port)
+		cmd := s.control(ctx, "-O", "forward", "-D", addr, "--", s.host)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if runErr := cmd.Run(); runErr != nil {
+			msg := strings.TrimSpace(stderr.String())
+			if msg == "" {
+				msg = runErr.Error()
+			}
+			err = fmt.Errorf("ssh -O forward -D %s: %s", addr, msg)
+			s.Logf("%s: %v", s.Name, err)
+			if ctx.Err() != nil {
+				return gen, err
+			}
+			continue
+		}
+		s.mu.Lock()
+		if s.launches == gen {
+			s.socksGen, s.socksAddr = gen, addr
+		}
+		s.mu.Unlock()
+		s.Logf("%s: forward -D %s", s.Name, addr)
+		return gen, nil
+	}
+	return gen, err
+}
+
+// currentSocks is the address of the current master's dynamic forward, ""
+// for none.
+func (s *Session) currentSocks() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.socksGen != s.launches {
+		return ""
+	}
+	return s.socksAddr
+}
+
+// closeRelays closes every relay, and the connections they carry, once the
+// master has gone, as its -L forwards went with it. They stay desired, and
+// listen again when the forwards are re-applied. It takes no fwdMu: an
+// AddForward or CancelForward may hold it, waiting on the master that has
+// gone; applyForward drops a relay it makes for a master after this.
+func (s *Session) closeRelays() {
+	s.mu.Lock()
+	all := s.relays
+	s.relays = map[string]*relay{}
+	s.socksGen, s.socksAddr = 0, ""
+	s.mu.Unlock()
+	for _, r := range all {
+		r.close()
+	}
 }
 
 // FreePort returns a currently unused loopback TCP port.

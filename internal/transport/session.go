@@ -77,6 +77,17 @@ type Session struct {
 	// agentLocal is the loopback listener a Windows server's port is
 	// forwarded to, while it is; "" otherwise.
 	agentLocal string
+
+	// winGen is the launch of the master that windows is about, 0 for
+	// none: whether its server runs Windows is asked once per master.
+	winGen  int
+	windows bool
+	// socksGen is the launch of the master that carries the dynamic forward
+	// at socksAddr, a Windows server's relays go through; 0 and "" for none.
+	socksGen  int
+	socksAddr string
+	// relays carry the forwards to a Windows server, by forwardKey.
+	relays map[string]*relay
 }
 
 // NewSession creates an idle session. Call Start to connect.
@@ -84,6 +95,7 @@ func NewSession(name, host, runDir string) *Session {
 	s := &Session{
 		runDir:   runDir,
 		forwards: map[string]forward{},
+		relays:   map[string]*relay{},
 	}
 	s.init(name, host)
 	s.prepareAgent = s.prepareAgentOverSFTP
@@ -492,12 +504,14 @@ func (s *Session) run(ctx context.Context, cancel context.CancelFunc, done chan 
 		select {
 		case <-ctx.Done():
 			s.exitMaster(master, exited)
+			s.closeRelays()
 			s.setStatus(StatusDisconnected, "")
 			return
 		case <-exited:
 			// The master's forwards went with it: say so before reading
 			// why, which may wait on a child holding its stderr.
 			s.dropped()
+			s.closeRelays()
 			s.mu.Lock()
 			// The server dropped it with the master.
 			s.agentPath, s.agentAddr, s.agentLocal = "", "", ""

@@ -64,6 +64,17 @@ type perProcess struct {
 	// listen is netbind.Listen, for the check that a forward's local port is
 	// free before its ssh starts. Tests replace it.
 	listen func(network, address string) (net.Listener, error)
+
+	// winKnown is whether windows says if the server of the link being
+	// made, or up, runs Windows; both are reset for each link.
+	winKnown, windows bool
+	// socksAddr is the address of the dynamic forward a Windows server's
+	// relays go through, "" while there is none. socksCancel ends the ssh
+	// that carries it, and socksDone closes once it has ended; both nil
+	// when there is none.
+	socksAddr   string
+	socksCancel context.CancelFunc
+	socksDone   chan struct{}
 }
 
 var _ Transport = (*perProcess)(nil)
@@ -410,6 +421,9 @@ func (p *perProcess) connect(ctx context.Context, withAgent bool) (end linkEnd, 
 		return linkEnd{}, false
 	}
 
+	p.mu.Lock()
+	p.winKnown, p.windows = false, false
+	p.mu.Unlock()
 	args := []string{"-N"}
 	var ag agentLink
 	if withAgent {
@@ -580,11 +594,11 @@ func (p *perProcess) readyAgent(ctx context.Context) agentLink {
 		return agentLink{}
 	}
 	if f.Loopback != nil {
-		sw, err := p.Software(ctx)
+		windows := p.serverWindows(ctx)
 		if ctx.Err() != nil {
 			return agentLink{}
 		}
-		if windows, _ := WindowsSoftware(sw); err == nil && windows {
+		if windows {
 			return p.readyLoopback(ctx, *f)
 		}
 	}
