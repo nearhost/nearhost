@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/herdrmod"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/update"
 )
 
 // herdrBackend is what the herdr commands use of the system, swapped in
@@ -55,14 +57,27 @@ func systemHerdr() herdrBackend {
 	}
 }
 
-// systemExecutable is this nearhost's path with symlinks resolved, so the
-// recorded path survives a package manager moving its shim.
+// systemExecutable is the path of this nearhost for the panel to run.
 func systemExecutable() (string, error) {
-	exe, err := os.Executable()
+	return stableExecutable(os.Executable, runtime.GOOS, os.Getenv, exec.LookPath)
+}
+
+// stableExecutable is the nearhost that runs after an upgrade, given exe,
+// which returns the running binary's path. The path is not resolved: a
+// Homebrew or pnpm link is the stable name, and what it leads to is in a
+// folder named for the version. Where exe is that versioned path already
+// (Linux reports the resolved one), it is mapped as an update's check maps
+// it: Caskroom to <prefix>/bin/nearhost, pnpm's store to the shim on PATH.
+// It falls back to exe when the mapping can't tell.
+func stableExecutable(exe func() (string, error), goos string, getenv func(string) string, lookPath func(string) (string, error)) (string, error) {
+	path, err := exe()
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(exe)
+	if next := nextPath(lookPath, update.DetectOn(goos, path, getenv), path); next != "" {
+		return next, nil
+	}
+	return path, nil
 }
 
 // herdrPanelURL is the README section on adding the panel to a layout.
@@ -206,6 +221,9 @@ func runHerdrUninstall(cmd *cobra.Command, b herdrBackend, force bool) error {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+	}
+	if err := herdrmod.ForgetExecutable(home); err != nil {
+		return err
 	}
 	if st.Kind == herdrmod.Missing {
 		fmt.Fprintln(cmd.OutOrStdout(), "The Herdr panel isn't installed.")

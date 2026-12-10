@@ -430,3 +430,12 @@ func RecordExecutable(herdrHome, exe string) error {
 	}
 	return writeFile(path, []byte(want), 0o600)
 }
+
+// ForgetExecutable removes the path RecordExecutable wrote under herdrHome,
+// if there is one.
+func ForgetExecutable(herdrHome string) error {
+	if err := os.Remove(pathFile(herdrHome)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}

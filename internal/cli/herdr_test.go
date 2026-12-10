@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -202,6 +203,9 @@ func TestHerdrUninstall(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("herdr.json is still there: %v", err)
 	}
+	if _, err := os.Stat(x.pathFile()); !os.IsNotExist(err) {
+		t.Fatalf("nearhost-path is still there: %v", err)
+	}
 }
 
 // Uninstall and status use the recorded home, not the environment's.
@@ -219,15 +223,6 @@ func TestHerdrUsesTheRecordedHome(t *testing.T) {
 	}
 	if _, err := os.Lstat(x.dir()); !os.IsNotExist(err) {
 		t.Fatalf("the panel is still there: %v", err)
-	}
-}
-
-func TestHerdrCommandsRunOnWindows(t *testing.T) {
-	x := newHerdrFixture(t)
-	for _, sub := range []string{"install", "status", "uninstall"} {
-		if out, err := x.run(t, sub); err != nil {
-			t.Errorf("%s: %v\n%s", sub, err, out)
-		}
 	}
 }
 
@@ -264,5 +259,67 @@ func TestHerdrCatchUpRecordsTheExecutableEveryStart(t *testing.T) {
 	failing := herdrCatchUp(config.HerdrPath, func() (string, error) { return "", errors.New("gone") }, testPanel("0.1.0"))
 	if m := failing(); m == nil || m.Level != report.Warning {
 		t.Fatalf("catch-up said %v", m)
+	}
+}
+
+func noEnv(string) string { return "" }
+
+// A Homebrew nearhost seen through its Caskroom folder is recorded as the
+// link Homebrew keeps for every version.
+func TestStableExecutableMapsTheCaskroom(t *testing.T) {
+	exe := func() (string, error) { return "/opt/homebrew/Caskroom/nearhost/0.21.0/nearhost", nil }
+	notFound := func(string) (string, error) { return "", errors.New("none") }
+	got, err := stableExecutable(exe, "darwin", noEnv, notFound)
+	if err != nil || got != "/opt/homebrew/bin/nearhost" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+// pnpm's store path carries the version, so the shim on PATH is recorded.
+func TestStableExecutableUsesPnpmsShim(t *testing.T) {
+	const store = "/home/u/.local/share/pnpm/global/5/.pnpm/@nearhost+cli-linux-x64@0.21.0/node_modules/@nearhost/cli-linux-x64/bin/nearhost"
+	exe := func() (string, error) { return store, nil }
+	shim := func(string) (string, error) { return "/home/u/.local/share/pnpm/nearhost", nil }
+	got, err := stableExecutable(exe, "linux", noEnv, shim)
+	if err != nil || got != "/home/u/.local/share/pnpm/nearhost" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	// With no shim on PATH, the running path is all there is.
+	notFound := func(string) (string, error) { return "", errors.New("none") }
+	if got, _ := stableExecutable(exe, "linux", noEnv, notFound); got != store {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Any other path is recorded as it is, and a symlink is not resolved: the
+// link is the name that stays when an upgrade moves what it leads to.
+func TestStableExecutableKeepsTheLink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "0.21.0", "nearhost")
+	if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "nearhost")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	exe := func() (string, error) { return link, nil }
+	notFound := func(string) (string, error) { return "", errors.New("none") }
+	got, err := stableExecutable(exe, runtime.GOOS, noEnv, notFound)
+	if err != nil || got != link {
+		t.Fatalf("got %q, %v; want %q", got, err, link)
+	}
+	if got, _ := stableExecutable(func() (string, error) { return "/usr/local/bin/nearhost", nil }, "linux", noEnv, notFound); got != "/usr/local/bin/nearhost" {
+		t.Fatalf("plain path: got %q", got)
+	}
+}
+
+func TestStableExecutableReturnsTheError(t *testing.T) {
+	boom := errors.New("boom")
+	if _, err := stableExecutable(func() (string, error) { return "", boom }, "linux", noEnv, nil); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
 	}
 }

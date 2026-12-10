@@ -210,6 +210,12 @@ func installedVersion(out string) string {
 // same package path each version, and the Windows replacement renames the
 // new copy to exe.
 func probePath(b updateBackend, m update.Method, exe string) string {
+	return nextPath(b.lookPath, m, exe)
+}
+
+// nextPath is probePath with lookPath, which finds a command on PATH, in
+// place of the update backend.
+func nextPath(lookPath func(string) (string, error), m update.Method, exe string) string {
 	switch m.Kind {
 	case update.Homebrew:
 		if prefix, _, ok := strings.Cut(exe, "/Caskroom/nearhost/"); ok {
@@ -218,7 +224,7 @@ func probePath(b updateBackend, m update.Method, exe string) string {
 		// Not reached: Detect names Homebrew only for a Caskroom path.
 		fallthrough
 	case update.PNPM:
-		if p, err := b.lookPath("nearhost"); err == nil {
+		if p, err := lookPath("nearhost"); err == nil {
 			return p
 		}
 		return ""
