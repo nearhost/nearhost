@@ -555,10 +555,13 @@ func (p *perProcess) linkUp(ctx context.Context, link *sshProc, remote string) b
 }
 
 // agentLink is the agent forward of the link about to launch: -R
-// remote:local. On a Windows server remote is a port the server picks, and
-// addrPath the file in ~/.nearhost its address goes in.
+// remote:local. On a Windows server remote is a port the server picks,
+// addrPath the file in ~/.nearhost its address goes in, and token what
+// goes beside it.
 type agentLink struct {
 	remote, local, addrPath string
+	// token is written beside addrPath with the address.
+	token string
 }
 
 // readyAgent readies the agent socket on the server for the link about to
@@ -611,7 +614,7 @@ func (p *perProcess) readyLoopback(ctx context.Context, f AgentForward) agentLin
 		p.setLoopbackErr(fmt.Errorf("listen for agents on a loopback port: %w", err), AgentNotReady)
 		return agentLink{}
 	}
-	addrPath, err := prepareAddrWith(ctx, p.OpenSFTP, p.Name, f, token)
+	addrPath, err := prepareAddrWith(ctx, p.OpenSFTP, p.Name, f)
 	if ctx.Err() != nil {
 		return agentLink{}
 	}
@@ -627,7 +630,7 @@ func (p *perProcess) readyLoopback(ctx context.Context, f AgentForward) agentLin
 		p.setLoopbackErr(err, AgentNotReady)
 		return agentLink{}
 	}
-	return agentLink{remote: loopbackListen, local: local, addrPath: addrPath}
+	return agentLink{remote: loopbackListen, local: local, addrPath: addrPath, token: token}
 }
 
 // agentAddrReady writes the address of the port a Windows server picked
@@ -639,7 +642,7 @@ func (p *perProcess) agentAddrReady(ctx context.Context, ag agentLink, port int)
 		return ""
 	}
 	addr := "127.0.0.1:" + strconv.Itoa(port)
-	if err := writeAddrWith(ctx, p.OpenSFTP, ag.addrPath, addr); err != nil {
+	if err := writeAddrWith(ctx, p.OpenSFTP, ag.addrPath, addr, ag.token); err != nil {
 		if ctx.Err() == nil {
 			p.setLoopbackErr(err, AgentNotReady)
 		}
