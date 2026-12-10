@@ -1,13 +1,15 @@
 //go:build unix
 
-// These test the relays of a Session, whose dynamic forward is asked of
-// its master with ssh -O forward -D. Windows has no ControlMaster;
-// relay_perprocess_test.go tests the per-process transport's on every OS.
+// These test the relays of a Session, whose two forwards per route are
+// asked of its master with ssh -O forward -L from unix sockets. Windows has
+// no ControlMaster; relay_perprocess_test.go tests the per-process
+// transport's on every OS.
 
 package transport
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,47 +17,66 @@ import (
 	"time"
 )
 
-// A Windows server's forward is a relay: nearhost listens on the local
-// port itself and goes through the master's dynamic forward, so an app
-// that listens on [::1] alone answers. ssh is asked for no -L.
-func TestWindowsServerForwardIsARelay(t *testing.T) {
-	remote := ipv6App(t)
-	s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
-	connected(t, s)
-	local := freePort(t)
-	if err := s.AddForward(context.Background(), local, remote); err != nil {
-		t.Fatal(err)
+// relayLegs are the argv of the master's two forwards for a relay from
+// local to remote.
+func relayLegs(s *Session, local, remote int) [2]string {
+	dir := filepath.Join(s.runDir, "r")
+	return [2]string{
+		fmt.Sprintf("-O forward -L %s/%d.4:127.0.0.1:%d -- mini", dir, local, remote),
+		fmt.Sprintf("-O forward -L %s/%d.6:[::1]:%d -- mini", dir, local, remote),
 	}
-	l := readLog(t, log)
-	if strings.Contains(l, " -L ") || strings.Count(l, "-O forward -D 127.0.0.1:") != 1 {
-		t.Fatalf("want one dynamic forward and no -L in:\n%s", l)
-	}
-	wantEcho(t, local, "hello")
-	if st, fs := s.ForwardStates(); len(fs) != 1 || !fs[0].Applied {
-		t.Fatalf("ForwardStates = %s", forwardStatesString(st, fs))
-	}
-	// A second forward shares the dynamic forward.
-	other := freePort(t)
-	if err := s.AddForward(context.Background(), other, remote); err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(readLog(t, log), "-O forward -D "); n != 1 {
-		t.Fatalf("%d dynamic forwards for two relays", n)
-	}
-	wantEcho(t, other, "again")
-
-	if err := s.CancelForward(context.Background(), local, remote); err != nil {
-		t.Fatal(err)
-	}
-	wantRefused(t, local)
-	if f := s.Forwards(); len(f) != 1 || f[0] != [2]int{other, remote} {
-		t.Fatalf("Forwards = %v", f)
-	}
-	wantEcho(t, other, "still")
 }
 
-// A POSIX server keeps ssh's -L, byte for byte, and gets no dynamic
-// forward.
+// A Windows server's forward is a relay: nearhost listens on the local
+// port itself and goes through two unix-socket forwards of the master, to
+// the server's 127.0.0.1 and ::1, so an app on either answers. No forward
+// listens on a TCP port, nor goes to localhost.
+func TestWindowsServerForwardIsARelay(t *testing.T) {
+	for _, app := range []struct {
+		name string
+		port func(*testing.T) int
+	}{{"::1", ipv6App}, {"127.0.0.1", ipv4App}} {
+		remote := app.port(t)
+		s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
+		connected(t, s)
+		local := freePort(t)
+		if err := s.AddForward(context.Background(), local, remote); err != nil {
+			t.Fatal(err)
+		}
+		l := readLog(t, log)
+		for _, leg := range relayLegs(s, local, remote) {
+			if !strings.Contains(l, leg) {
+				t.Fatalf("%s: no %q in:\n%s", app.name, leg, l)
+			}
+		}
+		if strings.Contains(l, "localhost") || strings.Contains(l, " -D ") {
+			t.Fatalf("%s: a forward to localhost, or a -D, in:\n%s", app.name, l)
+		}
+		if fi, err := os.Stat(filepath.Join(s.runDir, "r")); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: the sockets' folder: %v, %v", app.name, fi, err)
+		}
+		wantEcho(t, local, "hello")
+		if st, fs := s.ForwardStates(); len(fs) != 1 || !fs[0].Applied {
+			t.Fatalf("%s: ForwardStates = %s", app.name, forwardStatesString(st, fs))
+		}
+		if err := s.CancelForward(context.Background(), local, remote); err != nil {
+			t.Fatal(err)
+		}
+		wantRefused(t, local)
+		l = readLog(t, log)
+		for _, leg := range relayLegs(s, local, remote) {
+			if cancel := strings.Replace(leg, "-O forward", "-O cancel", 1); !strings.Contains(l, cancel) {
+				t.Fatalf("%s: no %q in:\n%s", app.name, cancel, l)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(s.runDir, "r", fmt.Sprintf("%d.4", local))); !os.IsNotExist(err) {
+			t.Fatalf("%s: the socket is left: %v", app.name, err)
+		}
+		s.Stop()
+	}
+}
+
+// A POSIX server keeps ssh's -L, byte for byte.
 func TestPOSIXServerForwardKeepsTheLocalForward(t *testing.T) {
 	s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_9.6")
 	connected(t, s)
@@ -63,13 +84,13 @@ func TestPOSIXServerForwardKeepsTheLocalForward(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := readLog(t, log)
-	if !strings.Contains(l, "-O forward -L 127.0.0.1:8080:localhost:80 -- mini") || strings.Contains(l, " -D ") {
-		t.Fatalf("want the -L and no -D in:\n%s", l)
+	if !strings.Contains(l, "-O forward -L 127.0.0.1:8080:localhost:80 -- mini") || strings.Count(l, "-O forward -L") != 1 {
+		t.Fatalf("want the one -L in:\n%s", l)
 	}
 }
 
-// A reconnect makes the dynamic forward again, on the new master, and the
-// relay that was there answers through it.
+// A reconnect makes the relay's forwards again, on the new master, and the
+// route answers through them.
 func TestWindowsServerRelayWorksAfterReconnect(t *testing.T) {
 	remote := ipv6App(t)
 	s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
@@ -78,7 +99,8 @@ func TestWindowsServerRelayWorksAfterReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	connected(t, s)
-	waitFor(t, 5*time.Second, func() bool { return strings.Count(readLog(t, log), "-O forward -D ") == 1 }, "the dynamic forward")
+	leg := relayLegs(s, local, remote)[1]
+	waitFor(t, 5*time.Second, func() bool { return strings.Count(readLog(t, log), leg) == 1 }, "the forwards")
 	wantEcho(t, local, "first")
 	if err := os.Remove(s.SocketPath()); err != nil {
 		t.Fatal(err)
@@ -87,52 +109,18 @@ func TestWindowsServerRelayWorksAfterReconnect(t *testing.T) {
 		st, fs := s.ForwardStates()
 		return s.Launches() >= 2 && st == StatusConnected && len(fs) == 1 && fs[0].Applied
 	}, "the forward again after the reconnect")
-	if n := strings.Count(readLog(t, log), "-O forward -D "); n != 2 {
-		t.Fatalf("%d dynamic forwards after a reconnect, want 2", n)
+	if n := strings.Count(readLog(t, log), leg); n != 2 {
+		t.Fatalf("%d forwards to ::1 after a reconnect, want 2", n)
 	}
 	wantEcho(t, local, "second")
 	s.Stop()
 	wantRefused(t, local)
 }
 
-// The port picked for the dynamic forward can be taken before ssh binds
-// it: another is tried once.
-func TestDynamicForwardTriesAnotherPortOnce(t *testing.T) {
-	remote := ipv6App(t)
-	fail := filepath.Join(t.TempDir(), "dfail")
-	if err := os.WriteFile(fail, []byte("1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5", "FAKE_SSH_DFORWARD_FAIL_FILE="+fail)
-	connected(t, s)
-	local := freePort(t)
-	if err := s.AddForward(context.Background(), local, remote); err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(readLog(t, log), "-O forward -D "); n != 2 {
-		t.Fatalf("%d dynamic forwards, want 2", n)
-	}
-	wantEcho(t, local, "hi")
-
-	// Twice taken, the forward fails, and is not kept.
-	s2, _ := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5", "FAKE_SSH_DFORWARD_FAIL_FILE="+fail)
-	if err := os.WriteFile(fail, []byte("1\n2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	connected(t, s2)
-	other := freePort(t)
-	if err := s2.AddForward(context.Background(), other, remote); err == nil || !strings.Contains(err.Error(), "Port forwarding failed") {
-		t.Fatalf("AddForward = %v, want the dynamic forward's failure", err)
-	}
-	if f := s2.Forwards(); len(f) != 0 {
-		t.Fatalf("Forwards = %v after a failure", f)
-	}
-	wantRefused(t, other)
-}
-
-// A local port that is taken fails the forward as ssh's bind would.
+// A local port that is taken fails the forward as ssh's bind would, and
+// cancels the forwards made for it.
 func TestWindowsServerRelayReportsATakenPort(t *testing.T) {
-	s, _ := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
+	s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
 	connected(t, s)
 	held := holdPort(t)
 	err := s.AddForward(context.Background(), held, 80)
@@ -142,4 +130,20 @@ func TestWindowsServerRelayReportsATakenPort(t *testing.T) {
 	if f := s.Forwards(); len(f) != 0 {
 		t.Fatalf("Forwards = %v after a failure", f)
 	}
+	if n := strings.Count(readLog(t, log), "-O cancel -L "); n != 2 {
+		t.Fatalf("%d cancels, want 2:\n%s", n, readLog(t, log))
+	}
+}
+
+// A relay made for a master whose relays have been closed is not kept.
+func TestARelayForAClosedMasterIsNotKept(t *testing.T) {
+	remote := ipv6App(t)
+	s, _ := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
+	connected(t, s)
+	s.closeRelays() // as the master's end does, without fwdMu
+	local := freePort(t)
+	if err := s.AddForward(context.Background(), local, remote); err == nil {
+		t.Fatal("AddForward kept a relay for a closed master")
+	}
+	wantRefused(t, local)
 }

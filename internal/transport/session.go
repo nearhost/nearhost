@@ -82,12 +82,11 @@ type Session struct {
 	// none: whether its server runs Windows is asked once per master.
 	winGen  int
 	windows bool
-	// socksGen is the launch of the master that carries the dynamic forward
-	// at socksAddr, a Windows server's relays go through; 0 and "" for none.
-	socksGen  int
-	socksAddr string
 	// relays carry the forwards to a Windows server, by forwardKey.
-	relays map[string]*relay
+	relays map[string]*sessionRelay
+	// relaysClosedGen is the launch of the master whose relays closeRelays
+	// closed last: a relay made for it is not kept.
+	relaysClosedGen int
 }
 
 // NewSession creates an idle session. Call Start to connect.
@@ -95,7 +94,7 @@ func NewSession(name, host, runDir string) *Session {
 	s := &Session{
 		runDir:   runDir,
 		forwards: map[string]forward{},
-		relays:   map[string]*relay{},
+		relays:   map[string]*sessionRelay{},
 	}
 	s.init(name, host)
 	s.prepareAgent = s.prepareAgentOverSFTP

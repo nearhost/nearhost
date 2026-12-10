@@ -68,13 +68,6 @@ type perProcess struct {
 	// winKnown is whether windows says if the server of the link being
 	// made, or up, runs Windows; both are reset for each link.
 	winKnown, windows bool
-	// socksAddr is the address of the dynamic forward a Windows server's
-	// relays go through, "" while there is none. socksCancel ends the ssh
-	// that carries it, and socksDone closes once it has ended; both nil
-	// when there is none.
-	socksAddr   string
-	socksCancel context.CancelFunc
-	socksDone   chan struct{}
 }
 
 var _ Transport = (*perProcess)(nil)

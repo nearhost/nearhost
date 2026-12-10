@@ -10,10 +10,11 @@
 // A plain process (-N with neither -M nor -S) acts as a per-process ssh: it
 // listens on each -L (failing those the FAKE_SSH_FORWARD_FAIL* variables
 // name, as an `-O forward` does), reports each -R, with the port a -R from
-// 127.0.0.1:0 was given, serves SOCKS5 on each -D as ssh's dynamic
-// forward does, and stays up until it is killed or a file named for its pid
-// appears in $FAKE_SSH_DROP_DIR. An `-O forward -D` has a child serve
-// SOCKS5 there for as long as the master is up. `-G
+// 127.0.0.1:0 was given, and stays up until it is killed or a file named
+// for its pid appears in $FAKE_SSH_DROP_DIR. A -L to a literal IP address
+// forwards to it, as ssh does: it accepts, then closes the connection when
+// the target refuses. An `-O forward -L` from a unix socket path has a child
+// forward there for as long as the master is up. `-G
 // host` prints the configuration and exits before anything else. A -R whose
 // local half is a Windows path (C:\...) is logged, then rejected before any
 // connection, as OpenSSH, which splits the spec at its colons, rejects it.
@@ -46,8 +47,8 @@ func run(args []string) int {
 	if len(args) == 2 && args[0] == holdStderrArg {
 		return holdStderr(args[1])
 	}
-	if len(args) == 2 && args[0] == socksArg {
-		return serveSocksFor(args[1])
+	if len(args) == 3 && args[0] == forwardArg {
+		return serveForwardFor(args[1], args[2])
 	}
 	parentGone := watchParent()
 	// $FAKE_SSH_OUTLIVE_PARENT keeps it up when its parent ends, as a real
@@ -70,9 +71,9 @@ func run(args []string) int {
 		return 255
 	}
 
-	sock, mode, larg, rarg, darg, last, master := "", "", "", "", "", "", false
+	sock, mode, larg, rarg, last, master := "", "", "", "", "", false
 	prev := ""
-	var lforwards, rforwards, dforwards []string
+	var lforwards, rforwards []string
 	plain := hasArg(args, "-N") && !hasArg(args, "-M") && !hasArg(args, "-S")
 	for _, a := range args {
 		switch prev {
@@ -86,9 +87,6 @@ func run(args []string) int {
 		case "-R":
 			rarg = a
 			rforwards = append(rforwards, a)
-		case "-D":
-			darg = a
-			dforwards = append(dforwards, a)
 		}
 		if a == "-M" {
 			master = true
@@ -182,9 +180,6 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "Control socket connect(%s): No such file or directory\n", sock)
 		return 255
 	case "forward":
-		if darg != "" {
-			return dynamicForward(sock, darg)
-		}
 		return forward(sock, larg, rarg)
 	case "cancel":
 		// Wait for as long as the file named by $FAKE_SSH_CANCEL_WAIT exists.
@@ -202,6 +197,11 @@ func run(args []string) int {
 		// the real mux does it, by naming port 0 again: one that names the
 		// port it was given matches no forward, and the mux client says so
 		// yet exits 0.
+		// A forward from a unix socket leaves its socket, which the
+		// cancel removes, so nothing connects there any more.
+		if path, _, _, _, ok := splitForward(larg); ok && strings.HasPrefix(path, "/") {
+			os.Remove(path)
+		}
 		if strings.HasPrefix(rarg, "127.0.0.1:") && !strings.HasPrefix(rarg, dynamicRForward) {
 			fmt.Fprintln(os.Stderr, "mux_client_forward: forwarding request failed: port not forwarded")
 			fmt.Fprintln(os.Stderr, "muxclient: master cancel forward request failed")
@@ -243,7 +243,7 @@ func run(args []string) int {
 	}
 
 	if plain {
-		return runPlain(last, lforwards, rforwards, dforwards, hasArg(args, "ExitOnForwardFailure=yes"), parentGone)
+		return runPlain(last, lforwards, rforwards, hasArg(args, "ExitOnForwardFailure=yes"), parentGone)
 	}
 
 	// The probe for a Windows server: ssh ... host uname -s. It prints
@@ -421,7 +421,7 @@ func configHostname() string {
 // it exits 255, so a crashed test leaves no ssh behind) unless
 // $FAKE_SSH_OUTLIVE_PARENT is set. It polls for that
 // file rather than relying on signals, which Windows lacks.
-func runPlain(host string, lforwards, rforwards, dforwards []string, exitOnFail bool, parentGone func() bool) int {
+func runPlain(host string, lforwards, rforwards []string, exitOnFail bool, parentGone func() bool) int {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
 	for _, l := range lforwards {
@@ -476,6 +476,11 @@ func runPlain(host string, lforwards, rforwards, dforwards []string, exitOnFail 
 			}
 			continue
 		}
+		if _, _, host, rport, _ := splitForward(l); net.ParseIP(host) != nil {
+			go serveForward(ln, net.JoinHostPort(host, rport))
+			fmt.Fprintf(&out, "debug1: Local forwarding listening on %s port %s.\n", bind, port)
+			continue
+		}
 		go func() {
 			for {
 				c, err := ln.Accept()
@@ -491,25 +496,6 @@ func runPlain(host string, lforwards, rforwards, dforwards []string, exitOnFail 
 				c.Close()
 			}
 		}()
-		fmt.Fprintf(&out, "debug1: Local forwarding listening on %s port %s.\n", bind, port)
-	}
-	// A -D serves SOCKS5 as ssh's dynamic forward does (see serveSocks).
-	for _, d := range dforwards {
-		bind, port, ok := strings.Cut(d, ":")
-		if !ok {
-			bind, port = "127.0.0.1", d
-		}
-		ln, err := net.Listen("tcp", bind+":"+port)
-		if err != nil {
-			fmt.Fprintf(&out, "bind [%s]:%s: Address already in use\n", bind, port)
-			if exitOnFail {
-				fmt.Fprintln(&out, "Could not request local forwarding.")
-				os.Stderr.WriteString(out.String())
-				return 255
-			}
-			continue
-		}
-		go serveSocks(ln)
 		fmt.Fprintf(&out, "debug1: Local forwarding listening on %s port %s.\n", bind, port)
 	}
 	for _, r := range rforwards {
@@ -572,22 +558,126 @@ func runPlain(host string, lforwards, rforwards, dforwards []string, exitOnFail 
 }
 
 // parseLocalForward splits a -L spec, 127.0.0.1:LOCAL:host:REMOTE or
-// LOCAL:host:REMOTE, into its bind address and local port. ok is false for
-// any other shape.
+// LOCAL:host:REMOTE, host in brackets for an IPv6 address, into its bind
+// address and local port. ok is false for any other shape.
 func parseLocalForward(spec string) (bind, port string, ok bool) {
-	f := strings.Split(spec, ":")
-	switch len(f) {
-	case 4:
-		bind, port = f[0], f[1]
-	case 3:
-		bind, port = "127.0.0.1", f[0]
-	default:
+	bind, port, _, _, ok = splitForward(spec)
+	if !ok || strings.HasPrefix(bind, "/") {
 		return "", "", false
 	}
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return "", "", false
 	}
 	return bind, port, true
+}
+
+// splitForward splits a -L spec into where it listens, bind and port, or a
+// socket path as bind with no port, and its target host and port.
+func splitForward(spec string) (bind, port, host, rport string, ok bool) {
+	i := strings.LastIndex(spec, ":")
+	if i < 0 {
+		return "", "", "", "", false
+	}
+	rest, rport := spec[:i], spec[i+1:]
+	if strings.HasSuffix(rest, "]") {
+		j := strings.LastIndex(rest, "[")
+		if j < 1 || rest[j-1] != ':' {
+			return "", "", "", "", false
+		}
+		host, rest = rest[j+1:len(rest)-1], rest[:j-1]
+	} else {
+		j := strings.LastIndex(rest, ":")
+		if j < 0 {
+			return "", "", "", "", false
+		}
+		host, rest = rest[j+1:], rest[:j]
+	}
+	if strings.HasPrefix(rest, "/") {
+		return rest, "", host, rport, true
+	}
+	if k := strings.LastIndex(rest, ":"); k >= 0 {
+		return rest[:k], rest[k+1:], host, rport, true
+	}
+	return "127.0.0.1", rest, host, rport, true
+}
+
+// unixForward answers `-O forward -L path:host:port`: it listens at path,
+// as the master would, failing when that is taken, and hands the listener
+// to a child that forwards to target for as long as the master's socket
+// sock exists. The child writes to nothing of this process, which exits at
+// once, with the socket already listening.
+func unixForward(sock, path, target string) int {
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "unix_listener: cannot bind to path %s: Address already in use\n", path)
+		fmt.Fprintln(os.Stderr, "mux_client_forward: forwarding request failed: Port forwarding failed")
+		return 255
+	}
+	ul := ln.(*net.UnixListener)
+	ul.SetUnlinkOnClose(false)
+	lf, err := ul.File()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fake ssh: %v\n", err)
+		return 255
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fake ssh: %v\n", err)
+		return 255
+	}
+	cmd := exec.Command(exe, forwardArg, sock, target)
+	cmd.ExtraFiles = []*os.File{lf}
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "fake ssh: %v\n", err)
+		return 255
+	}
+	cmd.Process.Release()
+	return 0
+}
+
+// forwardArg is the first argument of the fake run as a master's forward
+// from a unix socket.
+const forwardArg = "--fake-ssh-forward"
+
+// serveForwardFor forwards from the listener it was handed, as its file 3,
+// to target while the master socket sock exists.
+func serveForwardFor(sock, target string) int {
+	ln, err := net.FileListener(os.NewFile(3, "forward"))
+	if err != nil {
+		return 255
+	}
+	go serveForward(ln, target)
+	for exists(sock) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	return 0
+}
+
+// serveForward forwards each connection to ln to target, as ssh's -L does:
+// it accepts at once, then connects, and closes the connection when that
+// fails.
+func serveForward(ln net.Listener, target string) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer c.Close()
+			up, err := net.DialTimeout("tcp", target, 5*time.Second)
+			if err != nil {
+				return
+			}
+			defer up.Close()
+			go func() {
+				io.Copy(up, c)
+				if tc, ok := up.(*net.TCPConn); ok {
+					tc.CloseWrite()
+				}
+			}()
+			io.Copy(c, up)
+		}()
+	}
 }
 
 // forward answers `-O forward` with the local forward larg or the remote
@@ -602,6 +692,9 @@ func forward(sock, larg, rarg string) int {
 	if msg := fixedForwardFailure(larg); msg != "" {
 		fmt.Fprintln(os.Stderr, msg)
 		return 255
+	}
+	if path, _, host, port, ok := splitForward(larg); ok && strings.HasPrefix(path, "/") {
+		return unixForward(sock, path, net.JoinHostPort(host, port))
 	}
 	// A remote forward from a port the server picks: the mux client prints
 	// the port on stdout. It waits first while the file named by
@@ -627,157 +720,6 @@ func forward(sock, larg, rarg string) int {
 		return 255
 	}
 	return 0
-}
-
-// dynamicForward answers `-O forward -D bind:port`: it fails as a master
-// does when the port is taken, and otherwise starts a child that serves
-// SOCKS5 there for as long as the master's socket exists, as the master
-// would. The child writes to nothing of this process, which exits at once.
-// $FAKE_SSH_DFORWARD_FAIL_FILE names a file: while it exists, every -D
-// fails as for a taken port, once for each line it holds, the file going
-// when the last is used.
-func dynamicForward(sock, spec string) int {
-	if f := os.Getenv("FAKE_SSH_DFORWARD_FAIL_FILE"); f != "" && exists(f) {
-		b, _ := os.ReadFile(f)
-		lines := strings.SplitN(strings.TrimRight(string(b), "\n"), "\n", 2)
-		if len(lines) < 2 {
-			os.Remove(f)
-		} else {
-			os.WriteFile(f, []byte(lines[1]+"\n"), 0o644)
-		}
-		fmt.Fprintln(os.Stderr, "mux_client_forward: forwarding request failed: Port forwarding failed")
-		return 255
-	}
-	bind, port, ok := strings.Cut(spec, ":")
-	if !ok {
-		bind, port = "127.0.0.1", spec
-	}
-	ln, err := net.Listen("tcp", bind+":"+port)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "mux_client_forward: forwarding request failed: Port forwarding failed")
-		return 255
-	}
-	// The child is handed the listener, so the port listens before this
-	// returns, as the master's does.
-	lf, err := ln.(*net.TCPListener).File()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fake ssh: %v\n", err)
-		return 255
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fake ssh: %v\n", err)
-		return 255
-	}
-	cmd := exec.Command(exe, socksArg, sock)
-	cmd.ExtraFiles = []*os.File{lf}
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(os.Stderr, "fake ssh: %v\n", err)
-		return 255
-	}
-	cmd.Process.Release()
-	return 0
-}
-
-// socksArg is the first argument of the fake run as a master's dynamic
-// forward.
-const socksArg = "--fake-ssh-socks"
-
-// serveSocksFor serves SOCKS5 on the listener it was handed, as its file
-// 3, while the master socket sock exists.
-func serveSocksFor(sock string) int {
-	ln, err := net.FileListener(os.NewFile(3, "socks"))
-	if err != nil {
-		return 255
-	}
-	go serveSocks(ln)
-	for exists(sock) {
-		time.Sleep(50 * time.Millisecond)
-	}
-	return 0
-}
-
-// serveSocks answers SOCKS5 connect requests on ln as ssh's dynamic
-// forward does: it says the request succeeded at once, then connects to
-// the target, from this machine, and closes the client's connection when
-// that fails.
-func serveSocks(ln net.Listener) {
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		go func() {
-			defer c.Close()
-			target, err := socksRequest(c)
-			if err != nil {
-				return
-			}
-			if _, err := c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
-				return
-			}
-			up, err := net.DialTimeout("tcp", target, 5*time.Second)
-			if err != nil {
-				return
-			}
-			defer up.Close()
-			go func() {
-				io.Copy(up, c)
-				if tc, ok := up.(*net.TCPConn); ok {
-					tc.CloseWrite()
-				}
-			}()
-			io.Copy(c, up)
-		}()
-	}
-}
-
-// socksRequest reads a SOCKS5 greeting and connect request from c and
-// returns the target it names.
-func socksRequest(c net.Conn) (string, error) {
-	head := make([]byte, 2)
-	if _, err := io.ReadFull(c, head); err != nil {
-		return "", err
-	}
-	if _, err := io.ReadFull(c, make([]byte, head[1])); err != nil {
-		return "", err
-	}
-	if _, err := c.Write([]byte{5, 0}); err != nil {
-		return "", err
-	}
-	req := make([]byte, 4)
-	if _, err := io.ReadFull(c, req); err != nil {
-		return "", err
-	}
-	var host string
-	switch req[3] {
-	case 1, 4:
-		ip := make([]byte, 4)
-		if req[3] == 4 {
-			ip = make([]byte, 16)
-		}
-		if _, err := io.ReadFull(c, ip); err != nil {
-			return "", err
-		}
-		host = net.IP(ip).String()
-	case 3:
-		n := make([]byte, 1)
-		if _, err := io.ReadFull(c, n); err != nil {
-			return "", err
-		}
-		name := make([]byte, n[0])
-		if _, err := io.ReadFull(c, name); err != nil {
-			return "", err
-		}
-		host = string(name)
-	default:
-		return "", fmt.Errorf("address type %d", req[3])
-	}
-	port := make([]byte, 2)
-	if _, err := io.ReadFull(c, port); err != nil {
-		return "", err
-	}
-	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(port)))), nil
 }
 
 // dynamicRForward starts a -R from a loopback port the server picks.
