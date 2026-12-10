@@ -311,7 +311,11 @@ func TestStableExecutableKeepsTheLink(t *testing.T) {
 	if err := os.WriteFile(real, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(dir, "nearhost")
+	name := "nearhost"
+	if runtime.GOOS == "windows" { // only an .exe is recorded there
+		name += ".exe"
+	}
+	link := filepath.Join(dir, name)
 	if err := os.Symlink(real, link); err != nil {
 		t.Skip("no symlinks here:", err)
 	}
