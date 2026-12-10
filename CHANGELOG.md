@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0](https://github.com/nearhost/nearhost/compare/v0.19.0...v0.20.0) (2026-12-10)
+
+
+### Features
+
+* **remotepath:** Windows drive paths in the form a server's SFTP uses ([#796](https://github.com/nearhost/nearhost/issues/796)) ([2ae028a](https://github.com/nearhost/nearhost/commit/2ae028ad936398b4013c0901f91257f156871805))
+
 ## [0.19.0](https://github.com/nearhost/nearhost/compare/v0.18.0...v0.19.0) (2026-12-09)
 
 
