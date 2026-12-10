@@ -2,13 +2,19 @@ package setup
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"golang.org/x/crypto/ssh"
 
@@ -321,5 +327,207 @@ func TestPasswordTakenOnlyWhenTheServerTookIt(t *testing.T) {
 	}
 	if !PasswordTaken(nil) {
 		t.Error("a success")
+	}
+}
+
+const windowsVersion = "SSH-2.0-OpenSSH_for_Windows_9.5"
+
+// decodedScript is the PowerShell script in a Windows install command.
+func decodedScript(t *testing.T, cmd string) string {
+	t.Helper()
+	const prefix = "powershell -NoProfile -NonInteractive -EncodedCommand "
+	enc, ok := strings.CutPrefix(cmd, prefix)
+	if !ok {
+		t.Fatalf("not an encoded PowerShell command: %.80q", cmd)
+	}
+	b, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil || len(b)%2 != 0 {
+		t.Fatalf("the command is not base64 of UTF-16: %v", err)
+	}
+	u := make([]uint16, len(b)/2)
+	for i := range u {
+		u[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	return string(utf16.Decode(u))
+}
+
+func TestInstallCommandForWindowsIsEncodedPowerShell(t *testing.T) {
+	line := publicLine(t)
+	script := decodedScript(t, installCommandFor(windowsVersion, line))
+	for _, want := range []string{
+		"'" + line + "'",
+		"$ProgressPreference = 'SilentlyContinue'",
+		"$ErrorActionPreference = 'Stop'",
+		`$env:ProgramData\ssh\sshd_config`,
+		"administrators_authorized_keys",
+		`$env:USERPROFILE\.ssh`,
+		"'S-1-5-18'",
+		"'S-1-5-32-544'",
+		"SetAccessRuleProtection($true, $false)",
+		"SetOwner($o)",
+		"[IO.File]::SetAccessControl($f, $s)",
+		"UTF8Encoding",
+		"nearhost-key-installed",
+		"catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the script lacks %q:\n%s", want, script)
+		}
+	}
+	// icacls keeps the creator's own entry; EndsWith depends on the culture.
+	for _, unwanted := range []string{"icacls", "EndsWith"} {
+		if strings.Contains(script, unwanted) {
+			t.Errorf("the script uses %s", unwanted)
+		}
+	}
+	if strings.Contains(script, "\uFEFF") {
+		t.Error("the script holds a BOM")
+	}
+}
+
+func TestInstallCommandForWindowsQuotesTheKey(t *testing.T) {
+	_, blob, _ := strings.Cut(publicLine(t), " ")
+	blob, _, _ = strings.Cut(blob, " ")
+	// PowerShell takes the curly quotes as single quotes too.
+	line := "ssh-ed25519 " + blob + " o'brien\u2019s ‘laptop’"
+	script := decodedScript(t, installCommandFor(windowsVersion, line))
+	want := "'ssh-ed25519 " + blob + " o''brien\u2019\u2019s ‘‘laptop’’'"
+	if !strings.Contains(script, want) {
+		t.Errorf("the script lacks %q:\n%s", want, script)
+	}
+}
+
+func TestInstallCommandForWindowsFitsACommandLine(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment := strings.Repeat("a-long-comment.", 8) + "@a-long-machine-name.example.lan"
+	for _, line := range []string{
+		publicLine(t),
+		strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " " + comment,
+	} {
+		// cmd.exe takes 8191 characters; leave room for the shell's own
+		// wrapping of the command.
+		if n := len(installCommandFor(windowsVersion, line)); n > 7000 {
+			t.Errorf("a %d-character key line makes a %d-character command", len(line), n)
+		}
+	}
+}
+
+func TestInstallKeyOnWindowsNeedsTheMarker(t *testing.T) {
+	cases := []struct {
+		reply testutil.CommandReply
+		ok    bool
+	}{
+		{testutil.CommandReply{Status: 0, Stdout: "done\r\n"}, false},
+		{testutil.CommandReply{Status: 0}, false},
+		{testutil.CommandReply{Status: 0, Stdout: "nearhost-key-installed\r\nmore\r\n"}, false},
+		{testutil.CommandReply{Status: 1, Stdout: "icacls: done\r\nnearhost-key-installed\r\n\r\n", Stderr: "noise\r\n"}, true},
+		{testutil.CommandReply{Status: 0, Stdout: "nearhost-key-installed\n"}, true},
+	}
+	for _, c := range cases {
+		reply := c.reply
+		srv, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ServerVersion: windowsVersion, Reply: &reply})
+		pub := publicLine(t)
+		err := install(cfg, fp, goodPassword, pub)
+		if c.ok {
+			if err != nil {
+				t.Errorf("%+v: %v", c.reply, err)
+			}
+		} else {
+			m, ok := report.As(err)
+			if !ok || m.Code != report.SSHKeyInstallFailed || !PasswordTaken(err) {
+				t.Errorf("%+v: InstallKey = %v", c.reply, err)
+				continue
+			}
+			steps := stepsOf(m)
+			if strings.Contains(steps, "ssh-copy-id") || !strings.Contains(steps, `C:\ProgramData\ssh\administrators_authorized_keys`) ||
+				!strings.Contains(steps, `%USERPROFILE%\.ssh\authorized_keys`) || !strings.Contains(steps, pub) {
+				t.Errorf("%+v: steps %q", c.reply, steps)
+			}
+		}
+		cmds, stdins := srv.Commands(), srv.Stdins()
+		if len(cmds) != 1 || !strings.HasPrefix(cmds[0], "powershell ") || stdins[0] != "" {
+			t.Errorf("commands %.60q, stdins %q", cmds, stdins)
+		}
+	}
+}
+
+func TestInstallKeyOnWindowsQuotesStderr(t *testing.T) {
+	reply := testutil.CommandReply{Status: 1, Stderr: "Access to the path is denied.\r\n"}
+	_, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ServerVersion: windowsVersion, Reply: &reply})
+	err := install(cfg, fp, goodPassword, publicLine(t))
+	m, ok := report.As(err)
+	if !ok || !slices.Contains(m.Verbatim, "Access to the path is denied.") {
+		t.Errorf("InstallKey = %v", err)
+	}
+}
+
+func TestInstallKeyOnPOSIXIsUnchanged(t *testing.T) {
+	line := publicLine(t)
+	for _, v := range []string{"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13", "SSH-2.0-Go", ""} {
+		if got := installCommandFor(v, line); got != InstallCommand {
+			t.Errorf("%q: %.60q", v, got)
+		}
+	}
+	srv, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ServerVersion: "SSH-2.0-OpenSSH_9.6p1"})
+	if err := install(cfg, fp, goodPassword, line); err != nil {
+		t.Fatal(err)
+	}
+	if cmds := srv.Commands(); len(cmds) != 1 || cmds[0] != InstallCommand {
+		t.Errorf("commands %q", cmds)
+	}
+}
+
+// clixmlStderr is what powershell -EncodedCommand writes to stderr that is
+// not a console: a progress record, then an error in pieces.
+const clixmlStderr = "#< CLIXML\r\n" +
+	`<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T><T>System.Object</T></TN><MS><I64 N="SourceId">1</I64><PR N="Record"><AV>Preparing modules for first use.</AV><AI>0</AI><Nil /><PI>-1</PI><PC>-1</PC><T>Completed</T><SR>-1</SR><SD> </SD></PR></MS></Obj>` +
+	`<S S="Error">Access to the path 'C:\ProgramData\ssh\administrators_authorized_keys' is denied._x000D__x000A_</S>` +
+	`<S S="Error">At line:1 char:1 &lt;x&gt; a_x005F_x b_x000D__x000A_</S></Objs>`
+
+func TestFromCLIXML(t *testing.T) {
+	want := "before\nAccess to the path 'C:\\ProgramData\\ssh\\administrators_authorized_keys' is denied.\r\n" +
+		"At line:1 char:1 <x> a_x b\r\nafter\n"
+	if got := fromCLIXML("before\n" + clixmlStderr + "after\n"); got != want {
+		t.Errorf("fromCLIXML = %q, want %q", got, want)
+	}
+	if got := fromCLIXML("plain text\n"); got != "plain text\n" {
+		t.Errorf("plain text became %q", got)
+	}
+}
+
+func TestInstallKeyOnWindowsQuotesCLIXMLAsText(t *testing.T) {
+	reply := testutil.CommandReply{Status: 1, Stderr: clixmlStderr}
+	_, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ServerVersion: windowsVersion, Reply: &reply})
+	m, ok := report.As(install(cfg, fp, goodPassword, publicLine(t)))
+	if !ok {
+		t.Fatal("no message")
+	}
+	want := []string{`Access to the path 'C:\ProgramData\ssh\administrators_authorized_keys' is denied.`, "At line:1 char:1 <x> a_x b"}
+	if !slices.Equal(m.Verbatim, want) {
+		t.Errorf("quoted %q, want %q", m.Verbatim, want)
+	}
+}
+
+func TestInstallKeyOnWindowsFindsTheMarkerAfterLongOutput(t *testing.T) {
+	reply := testutil.CommandReply{Status: 0, Stdout: strings.Repeat("a chatty profile says hello\r\n", 500) + "nearhost-key-installed\r\n"}
+	_, cfg, fp := trustedServer(t, testutil.PasswordServerOptions{ServerVersion: windowsVersion, Reply: &reply})
+	if err := install(cfg, fp, goodPassword, publicLine(t)); err != nil {
+		t.Errorf("InstallKey = %v", err)
+	}
+}
+
+func TestTailBufferKeepsTheEnd(t *testing.T) {
+	var b tailBuffer
+	b.Write([]byte(strings.Repeat("x", 5000)))
+	b.Write([]byte("end"))
+	if got := b.String(); len(got) != 4096 || !strings.HasSuffix(got, "xend") {
+		t.Errorf("%d bytes ending %q", len(got), got[max(0, len(got)-8):])
 	}
 }

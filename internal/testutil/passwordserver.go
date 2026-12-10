@@ -49,6 +49,18 @@ type PasswordServerOptions struct {
 	// EchoPassword makes a failing command quote the password it was
 	// signed in with on stderr, as a careless server might.
 	EchoPassword bool
+	// ServerVersion is the version string it sends, such as
+	// "SSH-2.0-OpenSSH_for_Windows_9.5"; empty is x/crypto/ssh's own.
+	ServerVersion string
+	// Reply, when set, answers every command with it instead of running
+	// the command.
+	Reply *CommandReply
+}
+
+// CommandReply is what a PasswordServer's command writes and how it exits.
+type CommandReply struct {
+	Stdout, Stderr string
+	Status         int
 }
 
 // PasswordServer is an SSH server on a loopback port that takes one
@@ -83,7 +95,7 @@ func StartPasswordServer(t *testing.T, opts PasswordServerOptions) *PasswordServ
 		t.Fatal(err)
 	}
 	s := &PasswordServer{Key: key, Home: t.TempDir(), opts: opts, conns: map[string]net.Conn{}}
-	cfg := &ssh.ServerConfig{}
+	cfg := &ssh.ServerConfig{ServerVersion: opts.ServerVersion}
 	cfg.AddHostKey(key)
 	cfg.PublicKeyCallback = func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
 		return nil, errors.New("no key is let in")
@@ -233,7 +245,7 @@ func (s *PasswordServer) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		s.commands = append(s.commands, payload.Command)
 		s.stdins = append(s.stdins, string(stdin))
 		s.mu.Unlock()
-		status := s.run(payload.Command, stdin, ch.Stderr())
+		status := s.run(payload.Command, stdin, ch, ch.Stderr())
 		var b [4]byte
 		binary.BigEndian.PutUint32(b[:], uint32(status))
 		ch.SendRequest("exit-status", false, b[:])
@@ -241,9 +253,15 @@ func (s *PasswordServer) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 	}
 }
 
-// run runs command against Home: with sh where there is one, and otherwise
-// (Windows) by doing what the install command does.
-func (s *PasswordServer) run(command string, stdin []byte, stderr io.Writer) int {
+// run runs command against Home: with Reply when there is one, with sh
+// where there is one, and otherwise (Windows) by doing what the install
+// command does.
+func (s *PasswordServer) run(command string, stdin []byte, stdout, stderr io.Writer) int {
+	if r := s.opts.Reply; r != nil {
+		io.WriteString(stdout, r.Stdout)
+		io.WriteString(stderr, r.Stderr)
+		return r.Status
+	}
 	if s.opts.FailCommand {
 		io.WriteString(stderr, "sh: cannot create authorized_keys: Read-only file system\n")
 		if s.opts.EchoPassword {
