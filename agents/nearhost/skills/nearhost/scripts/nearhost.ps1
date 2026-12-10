@@ -29,13 +29,18 @@
 # --on H runs the command on H, an SSH host this machine reaches, where the
 # dev server runs: the script sends nearhost.sh, which sits beside it, to
 # sh -s there with the system's ssh, and Nearhost lists the passthrough
-# under that server. When SSH cannot reach H, it exits 2. H is a POSIX
-# server: a Windows host is not one --on can reach.
+# under that server. A Windows host, which has no sh, gets a copy of this
+# script instead, run with --remote. When SSH cannot reach H, it exits 2.
 #
 # The file stays ASCII, as Windows PowerShell 5.1 reads a file without a byte
 # order mark in the system's code page.
 
 $Api = 1
+
+# Windows PowerShell writes progress, as of loading a module, to stderr as
+# CLIXML when its output is not a console, as when --on runs it over SSH.
+# The script shows none.
+$ProgressPreference = 'SilentlyContinue'
 
 # Windows PowerShell 5.1 runs only on Windows and has no $IsWindows. Under
 # PowerShell 7 on macOS or Linux, as in the tests, the script calls curl and
@@ -79,6 +84,14 @@ $script:Target = ''
 # Nearhost that answers, in Order, the pick order.
 $script:Follow = $false
 $script:Order = @()
+# Remote is set for a run by --on from another machine, which sends the
+# requester and the session as RemoteRequester and RemoteSession.
+$script:Remote = $false
+$script:RemoteRequester = ''
+$script:RemoteSession = ''
+# CurlRc is curl's exit status when Invoke-Api finds nothing answering: 28
+# is a timeout, which a socket that is there but slow gives.
+$script:CurlRc = 0
 
 # ShScript is nearhost.sh, which --on runs on the host.
 $script:ShScript = Join-Path $PSScriptRoot 'nearhost.sh'
@@ -95,6 +108,16 @@ function Write-Err([string]$Text) {
 	[Console]::Error.Write($Text + "`n")
 }
 
+# Complete-Script exits with Code. Run by --on, it prints nearhost-exit:<Code>
+# as the last line first: a Windows host's sshd gives the caller the
+# command's status only as 0 or 1.
+function Complete-Script([int]$Code) {
+	if ($script:Remote) {
+		Write-Out "nearhost-exit:$Code"
+	}
+	exit $Code
+}
+
 # Exit-Script prints Message and exits with Code: die in nearhost.sh.
 function Exit-Script([int]$Code, [string]$Message) {
 	Write-Err $Message
@@ -109,9 +132,9 @@ function Exit-Script([int]$Code, [string]$Message) {
 	}
 	# Soft is set by passthrough-close, which always exits 0.
 	if ($script:Soft) {
-		exit 0
+		Complete-Script 0
 	}
-	exit $Code
+	Complete-Script $Code
 }
 
 # ConvertFrom-Body reads Text as JSON, or gives $null when it is not.
@@ -155,6 +178,7 @@ function Get-Text([string]$Name, [string]$Text) {
 # token header curl reads from the file beside it, and never through a
 # proxy, which would be given the token.
 function Invoke-Api([string]$Sock, [int]$Limit, [string[]]$Arguments, $Data = $null) {
+	$script:CurlRc = 0
 	if ($Sock.EndsWith('.addr')) {
 		$addr = ''
 		try {
@@ -184,6 +208,7 @@ function Invoke-Api([string]$Sock, [int]$Limit, [string[]]$Arguments, $Data = $n
 		$out = & $script:Curl @curlArgs
 	}
 	if ($LASTEXITCODE -ne 0) {
+		$script:CurlRc = $LASTEXITCODE
 		return $false
 	}
 	$lines = @($out)
@@ -280,7 +305,13 @@ function Select-Core($Cores) {
 		return
 	}
 	$either = if ($sorted.Count -gt 2) { 'any' } else { 'either' }
-	$text = "Nearhost answers here from $($sorted.Count) machines, and no app or interface is open on $either. Ask the user which to use:`n"
+	if ($script:Remote) {
+		# The agent cannot choose one here: NEARHOST_SOCKET and use stay on
+		# its own machine. An app opened on one makes the choice.
+		$text = "Nearhost answers on $(Get-ShortHostName) from $($sorted.Count) machines, and --on cannot choose between them: no app or interface is open on $either. Ask the user to open Nearhost's app or page on the one to use, then ask again.`n"
+	} else {
+		$text = "Nearhost answers here from $($sorted.Count) machines, and no app or interface is open on $either. Ask the user which to use:`n"
+	}
 	$i = 0
 	foreach ($c in $sorted) {
 		$i++
@@ -291,18 +322,25 @@ function Select-Core($Cores) {
 		} else {
 			$how = 'this machine'
 		}
-		$text += "$i. $($c.Machine) (${how}): NEARHOST_SOCKET=$($c.Sock)`n"
+		if ($script:Remote) {
+			$text += "$i. $($c.Machine) (${how})`n"
+		} else {
+			$text += "$i. $($c.Machine) (${how}): NEARHOST_SOCKET=$($c.Sock)`n"
+		}
 	}
 	[Console]::Error.Write($text)
 	if ($script:Soft) {
-		exit 0
+		Complete-Script 0
 	}
-	exit 4
+	Complete-Script 4
 }
 
 # Get-ChosenFile prints where use keeps the Nearhost chosen for the agent's
-# session, or '' without a session.
+# session, or '' without a session. Run by --on, there is none here.
 function Get-ChosenFile {
+	if ($script:Remote) {
+		return ''
+	}
 	$sid = [string]$env:CLAUDE_CODE_SESSION_ID
 	if (-not (Test-PlainWord $sid)) {
 		return ''
@@ -595,12 +633,12 @@ function Exit-Answer([switch]$Add) {
 		Write-ApproveLink -Add:$Add
 	}
 	if ($script:Status -match '^2\d\d\z') {
-		exit 0
+		Complete-Script 0
 	}
 	if ($script:Status -eq '409') {
-		exit 3
+		Complete-Script 3
 	}
-	exit 1
+	Complete-Script 1
 }
 
 # Exit-HeldBack exits 6 when Nearhost refused the request because the user
@@ -642,16 +680,29 @@ function Exit-SaidNo([string]$What, [string]$N, [string]$After = '') {
 	} else {
 		Write-Err "$What Do not ask again on your own; if the user asks you to, you may ask again now.$After"
 	}
-	exit 6
+	Complete-Script 6
 }
 
 # Get-Requester prints who is asking: claude-code inside Claude Code,
-# otherwise agent.
+# otherwise agent. Run by --on, it is the requester the agent's machine
+# sent.
 function Get-Requester {
+	if ($script:Remote) {
+		return $script:RemoteRequester
+	}
 	if ($env:CLAUDECODE -eq '1') {
 		return 'claude-code'
 	}
 	return 'agent'
+}
+
+# Get-SessionId prints the agent's session ID: Claude Code's, or, run by
+# --on, the one the agent's machine sent.
+function Get-SessionId {
+	if ($script:Remote) {
+		return $script:RemoteSession
+	}
+	return [string]$env:CLAUDE_CODE_SESSION_ID
 }
 
 # Get-StateDirectory prints where the skill keeps tokens and session markers.
@@ -781,6 +832,10 @@ function Read-Marker([string]$Path) {
 # the socket of a Nearhost here, Sock by default, or "ssh <ssh> <host>" for
 # one opened on host with --on. A target already in it is not added again.
 function Save-Session([string]$Target = '') {
+	# Run by --on, the session ends on the agent's machine, not here.
+	if ($script:Remote) {
+		return
+	}
 	if (-not (Test-PlainWord $script:Session)) {
 		return
 	}
@@ -854,6 +909,9 @@ function Assert-OnHost([string]$Name) {
 	if (-not (Test-OnHost $Name)) {
 		Exit-Script 1 '--on needs the SSH host the dev server runs on, such as: --on apollo'
 	}
+	if ($script:Remote) {
+		Exit-Script 1 '--on cannot be used on a host reached with --on'
+	}
 }
 
 # Test-AbsolutePath says whether Path is one nearhost.sh can run from the
@@ -877,7 +935,7 @@ function Find-SSH {
 # Arguments, each single-quoted, then nearhost.sh as it is, with its LF line
 # endings: remote_input in nearhost.sh.
 function Get-RemoteInput([string[]]$Arguments) {
-	$line = 'set -- --remote ' + (ConvertTo-ShellWord (Get-Requester)) + ' ' + (ConvertTo-ShellWord ([string]$env:CLAUDE_CODE_SESSION_ID))
+	$line = 'set -- --remote ' + (ConvertTo-ShellWord (Get-Requester)) + ' ' + (ConvertTo-ShellWord (Get-SessionId))
 	foreach ($a in $Arguments) {
 		$line += ' ' + (ConvertTo-ShellWord $a)
 	}
@@ -889,16 +947,14 @@ function Get-RemoteInput([string[]]$Arguments) {
 	return , $all
 }
 
-# Invoke-SSH starts Ssh to run sh -s on OnHost, giving up connecting after
-# Timeout seconds, and writes Data to its stdin. It gives the process and
-# the tasks reading its stdout and stderr. The command is the constant sh -s,
-# as sshd runs it through the login shell there, which may not be POSIX;
-# OnHost passed Test-OnHost, so it needs no quoting. Data is written as
-# bytes, so no encoding adds a byte order mark or a CR.
-function Invoke-SSH([string]$Ssh, [string]$OnHost, [int]$Timeout, [byte[]]$Data) {
+# Invoke-Native starts File with Arguments, a command line, and writes Data
+# to its stdin. It gives the process and the tasks reading its stdout and
+# stderr. Data is written as bytes, so no encoding adds a byte order mark or
+# a CR.
+function Invoke-Native([string]$File, [string]$Arguments, [byte[]]$Data) {
 	$psi = New-Object System.Diagnostics.ProcessStartInfo
-	$psi.FileName = $Ssh
-	$psi.Arguments = "-o BatchMode=yes -o ConnectTimeout=$Timeout -- $OnHost `"sh -s`""
+	$psi.FileName = $File
+	$psi.Arguments = $Arguments
 	$psi.UseShellExecute = $false
 	$psi.RedirectStandardInput = $true
 	$psi.RedirectStandardOutput = $true
@@ -911,14 +967,14 @@ function Invoke-SSH([string]$Ssh, [string]$OnHost, [int]$Timeout, [byte[]]$Data)
 		$psi.StandardInputEncoding = $Utf8
 	}
 	$p = [Diagnostics.Process]::Start($psi)
-	# Both are read from the start, so a full pipe cannot stall the ssh while
-	# its stdin is written.
+	# Both are read from the start, so a full pipe cannot stall the command
+	# while its stdin is written.
 	$out = $p.StandardOutput.ReadToEndAsync()
 	$err = $p.StandardError.ReadToEndAsync()
 	try {
 		$p.StandardInput.BaseStream.Write($Data, 0, $Data.Length)
 	} catch {
-		# An ssh that fails before it connects reads none of it.
+		# A command that fails early reads none of it.
 		$null = $_
 	}
 	try {
@@ -929,12 +985,126 @@ function Invoke-SSH([string]$Ssh, [string]$OnHost, [int]$Timeout, [byte[]]$Data)
 	return @{ Process = $p; Out = $out; Err = $err }
 }
 
+# Wait-Native waits for Run, from Invoke-Native, to end, and gives its status,
+# stdout and stderr.
+function Wait-Native($Run) {
+	$Run.Process.WaitForExit()
+	return @{ Code = $Run.Process.ExitCode; Out = $Run.Out.Result; Err = $Run.Err.Result }
+}
+
+# Invoke-SSH starts Ssh to run sh -s on OnHost, giving up connecting after
+# Timeout seconds, and writes Data to its stdin, as Invoke-Native does. The
+# command is the constant sh -s, as sshd runs it through the login shell
+# there, which may not be POSIX; OnHost passed Test-OnHost, so it needs no
+# quoting. With Command, it runs that instead, words that need no quoting
+# either.
+function Invoke-SSH([string]$Ssh, [string]$OnHost, [int]$Timeout, [byte[]]$Data, [string]$Command = '"sh -s"') {
+	return Invoke-Native $Ssh "-o BatchMode=yes -o ConnectTimeout=$Timeout -- $OnHost $Command" $Data
+}
+
+# ConvertTo-WinWord gives Words joined by NUL in base64url without padding:
+# one word that cmd and PowerShell, which each re-parse a command line and
+# quote differently, pass on as it is, for --remote --args-b64 to decode.
+function ConvertTo-WinWord([string[]]$Words) {
+	$b64 = [Convert]::ToBase64String($Utf8.GetBytes(($Words -join "`0")))
+	return $b64.TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
+# Get-WinCommand gives the command that runs this script's Arguments on a
+# Windows host for --on, from the copy Copy-ToWindows made in .nearhost
+# there, named by its Id, with the requester and session from here:
+# win_command in nearhost.sh.
+function Get-WinCommand([string]$Id, [string[]]$Arguments) {
+	$word = ConvertTo-WinWord (@((Get-Requester), (Get-SessionId)) + $Arguments)
+	return "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .nearhost\nearhost-$Api-$Id.ps1 --remote --args-b64 $word"
+}
+
+# Get-WinId gives this script's id: the first 12 hex digits of its SHA-256,
+# as win_id in nearhost.sh gives it.
+function Get-WinId {
+	$sha = [Security.Cryptography.SHA256]::Create()
+	try {
+		$sum = $sha.ComputeHash([IO.File]::ReadAllBytes($PSCommandPath))
+	} finally {
+		$sha.Dispose()
+	}
+	return (-join ($sum | ForEach-Object { $_.ToString('x2') })).Substring(0, 12)
+}
+
+# Test-WinId says whether Id is a copy's id, 12 lower-case hex digits.
+function Test-WinId([string]$Id) {
+	return $Id -cmatch '^[0-9a-f]{12}\z'
+}
+
+# Copy-ToWindows copies this script to OnHost's .nearhost, where Nearhost
+# keeps its files once it has connected, and gives the copy's id, or exits 2.
+# The copy is named by its content, so another version of the skill, from
+# this machine or another, runs its own, and the session's end closes with
+# the one that opened. Without that folder the copy fails, and it is made,
+# with Ssh, first: copy_windows in nearhost.sh.
+function Copy-ToWindows([string]$Ssh, [string]$OnHost) {
+	$scp = Get-Command scp -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+	if (-not $scp) {
+		Exit-Script 2 'scp is needed for --on a Windows host and is not installed here.'
+	}
+	$id = Get-WinId
+	$copy = "-q -o BatchMode=yes -o ConnectTimeout=5 `"$PSCommandPath`" ${OnHost}:.nearhost/nearhost-$Api-$id.ps1"
+	$run = Wait-Native (Invoke-Native $scp.Path $copy ([byte[]]@()))
+	if ($run.Code -eq 0) {
+		return $id
+	}
+	$null = Wait-Native (Invoke-SSH -Ssh $Ssh -OnHost $OnHost -Timeout 5 -Data ([byte[]]@()) -Command '"powershell -NoProfile -Command \"New-Item -ItemType Directory -Force $HOME\.nearhost | Out-Null\""')
+	$run = Wait-Native (Invoke-Native $scp.Path $copy ([byte[]]@()))
+	if ($run.Code -ne 0) {
+		$first = ([string]$run.Err -split "`n")[0].TrimEnd("`r")
+		if (-not $first) {
+			$first = 'scp failed'
+		}
+		Exit-Script 2 "SSH could not copy nearhost.ps1 to ${OnHost}: $first"
+	}
+	return $id
+}
+
+# Invoke-Windows runs this script's Arguments on OnHost, a Windows host,
+# from a fresh copy, and gives its stdout, stderr, status and the copy's id: run_windows in
+# nearhost.sh. A Windows host's sshd gives the command's status as 0 or 1,
+# so the status is the one the script prints last, nearhost-exit:N, which
+# is taken off its stdout; a run without it did not finish, and exits 2.
+function Invoke-Windows([string]$Ssh, [string]$OnHost, [string[]]$Arguments) {
+	$id = Copy-ToWindows $Ssh $OnHost
+	$run = Wait-Native (Invoke-SSH -Ssh $Ssh -OnHost $OnHost -Timeout 5 -Data ([byte[]]@()) -Command (Get-WinCommand $id $Arguments))
+	$err = [string]$run.Err
+	if ($run.Code -eq 255) {
+		$first = ($err -split "`n")[0].TrimEnd("`r")
+		if (-not $first) {
+			$first = 'ssh exited with status 255'
+		}
+		Exit-Script 2 "SSH could not reach ${OnHost}: $first"
+	}
+	$lines = @(([string]$run.Out).Replace("`r", '').TrimEnd("`n").Split([char]10))
+	$m = [regex]::Match($lines[$lines.Count - 1], '^nearhost-exit:([0-9]+)\z')
+	if (-not $m.Success) {
+		if ($err) {
+			[Console]::Error.Write($err)
+		}
+		Exit-Script 2 "--on $OnHost ran, but Nearhost's script there did not finish"
+	}
+	$out = ''
+	if ($lines.Count -gt 1) {
+		$out = ($lines[0..($lines.Count - 2)] -join "`n") + "`n"
+	}
+	return @{ Code = [int]$m.Groups[1].Value; Out = $out; Err = $err; Id = $id }
+}
+
 # Invoke-On runs nearhost.sh's Arguments on OnHost over SSH, with the
 # requester and session from here, and exits with its status: run_on in
 # nearhost.sh. Its output passes through, but for an SSH failure, which
 # exits 2. When Arguments opened a passthrough there, or asked for one, the
 # session's marker here gains "ssh <ssh> <host>", so the session's end
-# closes it with the same ssh.
+# closes it with the same ssh. A Windows host's shell, cmd or PowerShell,
+# says sh is not recognized: it runs this script there instead, with
+# Invoke-Windows, and the marker's line is "ssh-win <id> <ssh> <host>",
+# with the id of the copy that ran.
 function Invoke-On([string]$OnHost, [string[]]$Arguments) {
 	Assert-OnHost $OnHost
 	if (-not (Test-Path -LiteralPath $script:ShScript -PathType Leaf)) {
@@ -942,20 +1112,27 @@ function Invoke-On([string]$OnHost, [string[]]$Arguments) {
 	}
 	$ssh = Find-SSH
 	try {
-		$run = Invoke-SSH -Ssh $ssh -OnHost $OnHost -Timeout 5 -Data (Get-RemoteInput $Arguments)
+		$run = Wait-Native (Invoke-SSH -Ssh $ssh -OnHost $OnHost -Timeout 5 -Data (Get-RemoteInput $Arguments))
 	} catch {
 		Exit-Script 2 "ssh is needed for --on and could not be run: $($_.Exception.Message)"
 	}
-	$run.Process.WaitForExit()
-	$out = $run.Out.Result
-	$err = $run.Err.Result
-	$rc = $run.Process.ExitCode
+	$out = [string]$run.Out
+	$err = [string]$run.Err
+	$rc = $run.Code
 	if ($rc -eq 255) {
 		$first = ($err -split "`n")[0].TrimEnd("`r")
 		if (-not $first) {
 			$first = 'ssh exited with status 255'
 		}
 		Exit-Script 2 "SSH could not reach ${OnHost}: $first"
+	}
+	$target = "ssh $ssh $OnHost"
+	if ($rc -ne 0 -and $err.Contains('is not recognized')) {
+		$run = Invoke-Windows -Ssh $ssh -OnHost $OnHost -Arguments $Arguments
+		$out = $run.Out
+		$err = $run.Err
+		$rc = $run.Code
+		$target = "ssh-win $($run.Id) $ssh $OnHost"
 	}
 	if ($out) {
 		[Console]::Out.Write($out)
@@ -968,11 +1145,45 @@ function Invoke-On([string]$OnHost, [string[]]$Arguments) {
 		# whose answer, a 202's, has no state.
 		$state = Get-Field state $out
 		if (($Arguments[0] -ceq 'passthrough' -and ($state -ceq 'open' -or $state -eq '')) -or ($Arguments[0] -ceq 'passthrough-wait' -and $state -ceq 'open')) {
-			$script:Session = [string]$env:CLAUDE_CODE_SESSION_ID
-			Save-Session "ssh $ssh $OnHost"
+			$script:Session = Get-SessionId
+			Save-Session $target
 		}
 	}
-	exit $rc
+	Complete-Script $rc
+}
+
+# Close-All closes session Id's passthroughs on every Nearhost that answers
+# in ~\.nearhost, or on NEARHOST_SOCKET's alone when it is set, and gives
+# $false unless each accepts it: close_all in nearhost.sh. One that wants a
+# token this machine lacks, or lacks the call (404), has none of them. One
+# nothing answers on is left by a Nearhost that ended, and has none either;
+# one that does not answer within the second (a timeout) may have them
+# still, so it fails.
+function Close-All([string]$Id) {
+	if (-not $script:Curl) {
+		return $false
+	}
+	if ($env:NEARHOST_SOCKET) {
+		$socks = @($env:NEARHOST_SOCKET)
+	} else {
+		$socks = @(Get-CoreEntry | ForEach-Object { $_.FullName })
+	}
+	$ok = $true
+	foreach ($s in $socks) {
+		if (-not (Test-Path -LiteralPath $s)) {
+			continue
+		}
+		if (-not (Invoke-Api -Sock $s -Limit 1 -Arguments @('-X', 'DELETE', "http://nearhost/v1/passthroughs?session=$Id"))) {
+			if ($script:CurlRc -eq 28) {
+				$ok = $false
+			}
+			continue
+		}
+		if (@('204', '401', '404') -notcontains $script:Status) {
+			$ok = $false
+		}
+	}
+	return $ok
 }
 
 # Close-Socket closes session Id's passthroughs on the Nearhost at Sock, and
@@ -1009,10 +1220,27 @@ function Close-Session([string]$Id) {
 	$data = $null
 	for ($i = 0; $i -lt $lines.Count; $i++) {
 		$line = $lines[$i]
-		if (-not $line.StartsWith('ssh ')) {
+		# An ssh-win line names a Windows host, where this script, which the
+		# passthrough's --on copied there, closes them.
+		$win = $line.StartsWith('ssh-win ')
+		$copyId = ''
+		if ($win) {
+			# The id of the copy of this script that opened it.
+			$rest = $line.Substring(8)
+			$at = $rest.IndexOf(' ')
+			if ($at -lt 0) {
+				continue
+			}
+			$copyId = $rest.Substring(0, $at)
+			$rest = $rest.Substring($at + 1)
+			if (-not (Test-WinId $copyId)) {
+				continue
+			}
+		} elseif ($line.StartsWith('ssh ')) {
+			$rest = $line.Substring(4)
+		} else {
 			continue
 		}
-		$rest = $line.Substring(4)
 		$at = $rest.LastIndexOf(' ')
 		if ($at -lt 0) {
 			continue
@@ -1024,10 +1252,16 @@ function Close-Session([string]$Id) {
 		}
 		$keep[$i] = $true
 		try {
-			if ($null -eq $data) {
-				$data = Get-RemoteInput @('passthrough-close', '--session', $Id)
+			if ($win) {
+				$run = Invoke-SSH -Ssh $bin -OnHost $onHost -Timeout 2 -Data ([byte[]]@()) -Command (Get-WinCommand $copyId @('passthrough-close', '--session', $Id))
+			} else {
+				if ($null -eq $data) {
+					$data = Get-RemoteInput @('passthrough-close', '--session', $Id)
+				}
+				$run = Invoke-SSH -Ssh $bin -OnHost $onHost -Timeout 2 -Data $data
 			}
-			$keep[$i] = Invoke-SSH -Ssh $bin -OnHost $onHost -Timeout 2 -Data $data
+			$run.Win = $win
+			$keep[$i] = $run
 		} catch {
 			$null = $_
 		}
@@ -1050,7 +1284,14 @@ function Close-Session([string]$Id) {
 		}
 		$ms = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
 		if ($run.Process.WaitForExit($ms)) {
-			$keep[$i] = $run.Process.ExitCode -ne 0
+			if ($run.Win) {
+				# A Windows host's sshd gives the status as 0 or 1: the
+				# script's last line gives it.
+				$last = @(([string]$run.Out.Result).Replace("`r", '').TrimEnd("`n").Split([char]10))[-1]
+				$keep[$i] = $last -cne 'nearhost-exit:0'
+			} else {
+				$keep[$i] = $run.Process.ExitCode -ne 0
+			}
 		} else {
 			try {
 				$run.Process.Kill()
@@ -1100,7 +1341,7 @@ function Find-Passthrough([string]$Port) {
 		Exit-Script 5 "Nearhost on $(Get-Field laptop $script:Hello) is too old for passthrough; update it there.$byHand"
 	}
 	$script:Requester = Get-Requester
-	$script:Session = [string]$env:CLAUDE_CODE_SESSION_ID
+	$script:Session = Get-SessionId
 }
 
 # Find-NearhostForDocument finds Nearhost and checks that it shows documents.
@@ -1110,7 +1351,7 @@ function Find-NearhostForDocument {
 		Assert-Capability documents
 	}
 	$script:Requester = Get-Requester
-	$script:Session = [string]$env:CLAUDE_CODE_SESSION_ID
+	$script:Session = Get-SessionId
 }
 
 # Send-WithToken POSTs Fields to Url with the token stored in TokenFile. A
@@ -1151,7 +1392,7 @@ function Send-WithToken([string]$Url, $Fields, [string]$TokenFile) {
 # agent with its path to give the user.
 function Exit-Refused {
 	Write-Err "Nothing was opened. Tell the user the document is at $($script:Document)."
-	exit 1
+	Complete-Script 1
 }
 
 # Test-Id says whether Id looks like an id the API gave.
@@ -1196,6 +1437,40 @@ function Read-IdAndOn([string]$TooMany) {
 }
 
 $argv = @($args)
+# --remote --args-b64 WORD comes first when --on runs the script on this
+# machine, a Windows host, from another: WORD is the requester, the session
+# and the arguments, joined by NUL, in base64url, as cmd and PowerShell
+# each re-parse a command line, and quote differently. Nothing else may use
+# it.
+if ($argv.Count -gt 0 -and [string]$argv[0] -ceq '--remote') {
+	if (-not $env:SSH_CONNECTION) {
+		Exit-Script 1 '--remote is only for the script that --on runs over SSH.'
+	}
+	$word = ''
+	if ($argv.Count -eq 3 -and [string]$argv[1] -ceq '--args-b64') {
+		$word = [string]$argv[2]
+	}
+	$words = @()
+	if ($word -cmatch '^[A-Za-z0-9_-]+\z') {
+		$word = $word.Replace('-', '+').Replace('_', '/')
+		$word += '=' * ((4 - $word.Length % 4) % 4)
+		try {
+			$words = $Utf8.GetString([Convert]::FromBase64String($word)).Split([char]0)
+		} catch {
+			$words = @()
+		}
+	}
+	if ($words.Count -lt 2) {
+		Exit-Script 1 '--remote needs --args-b64 with the requester, the session and the arguments'
+	}
+	if ($words[0] -cne 'claude-code' -and $words[0] -cne 'agent') {
+		Exit-Script 1 "--remote needs the requester claude-code or agent, not $($words[0])"
+	}
+	$script:Remote = $true
+	$script:RemoteRequester = $words[0]
+	$script:RemoteSession = $words[1]
+	$argv = @($words | Select-Object -Skip 2)
+}
 $cmd = ''
 if ($argv.Count -gt 0) {
 	$cmd = [string]$argv[0]
@@ -1232,13 +1507,13 @@ switch -CaseSensitive ($cmd) {
 		}
 		Write-PrivateFile $cf $first
 		Write-Out "Using Nearhost on $machine for the rest of this session."
-		exit 0
+		Complete-Script 0
 	}
 	'socket' {
 		Find-Socket
 		Write-Out $script:Sock
 		Write-Out $script:Hello
-		exit 0
+		Complete-Script 0
 	}
 	'status' {
 		$all = $false
@@ -1262,9 +1537,9 @@ switch -CaseSensitive ($cmd) {
 		Write-Out $script:Body
 		# 404: no project holds the path, so it is not in Nearhost yet.
 		if ($script:Status -ne '200') {
-			exit 1
+			Complete-Script 1
 		}
-		exit 0
+		Complete-Script 0
 	}
 	'propose' {
 		$web = '0'
@@ -1319,14 +1594,14 @@ switch -CaseSensitive ($cmd) {
 		}
 		Write-Out $script:Body
 		if ($script:Status -ne '200') {
-			exit 1
+			Complete-Script 1
 		}
 		switch (Get-Field state $script:Body) {
-			'declined' { exit 6 }
-			'expired' { exit 7 }
-			'superseded' { exit 8 }
+			'declined' { Complete-Script 6 }
+			'expired' { Complete-Script 7 }
+			'superseded' { Complete-Script 8 }
 		}
-		exit 0
+		Complete-Script 0
 	}
 	'doctor' {
 		$path = '.'
@@ -1340,9 +1615,9 @@ switch -CaseSensitive ($cmd) {
 		Invoke-PathCall -Url 'http://nearhost/v1/doctor' -Limit 60 -Dir $dir
 		Write-Out $script:Body
 		if ($script:Status -ne '200') {
-			exit 1
+			Complete-Script 1
 		}
-		exit 0
+		Complete-Script 0
 	}
 	'reload' {
 		$path = '.'
@@ -1360,7 +1635,7 @@ switch -CaseSensitive ($cmd) {
 		# 200 is either applied or declined: the user already refused this change.
 		if ($script:Status -eq '200' -and (Get-Field state $script:Body) -eq 'declined') {
 			Write-Out $script:Body
-			exit 6
+			Complete-Script 6
 		}
 		Exit-Answer
 	}
@@ -1418,13 +1693,13 @@ switch -CaseSensitive ($cmd) {
 				if ((Get-Field state $script:Body) -eq 'open') {
 					Save-Session
 				}
-				exit 0
+				Complete-Script 0
 			}
 			'202' {
 				Write-Out $script:Body
 				Write-ApproveLink
 				Save-Session
-				exit 0
+				Complete-Script 0
 			}
 			'409' {
 				# Nothing on the laptop can ask the user, or the server dropped
@@ -1439,7 +1714,7 @@ switch -CaseSensitive ($cmd) {
 			}
 		}
 		Write-Out $script:Body
-		exit 1
+		Complete-Script 1
 	}
 	'passthrough-wait' {
 		$id, $on = Read-IdAndOn 'passthrough-wait takes one id'
@@ -1456,7 +1731,7 @@ switch -CaseSensitive ($cmd) {
 		}
 		if ($script:Status -ne '200') {
 			Write-Out $script:Body
-			exit 1
+			Complete-Script 1
 		}
 		$state = Get-Field state $script:Body
 		if ($state -eq 'open') {
@@ -1474,12 +1749,12 @@ switch -CaseSensitive ($cmd) {
 			if ($reason) {
 				Exit-Script 1 "Nearhost could not open the port: $reason"
 			}
-			exit 6
+			Complete-Script 6
 		}
 		if ($state -eq 'expired') {
-			exit 7
+			Complete-Script 7
 		}
-		exit 0
+		Complete-Script 0
 	}
 	'passthrough-close' {
 		# This runs when a session ends, wherever that was: it must stay quiet,
@@ -1491,12 +1766,22 @@ switch -CaseSensitive ($cmd) {
 				$sid = [string]$argv[1]
 			}
 			if (-not (Test-PlainWord $sid)) {
-				exit 0
+				Complete-Script 0
+			}
+			if ($script:Remote) {
+				# Run by --on from the agent's machine, which keeps the marker:
+				# the exit status says whether the close needs trying again.
+				# It goes to every Nearhost here, as the passthroughs may be on
+				# any; none answering means there is nothing left to close.
+				if (Close-All $sid) {
+					Complete-Script 0
+				}
+				Complete-Script 1
 			}
 			# The session is over, and so is its choice of a Nearhost.
 			Remove-Item -LiteralPath (Join-Path (Join-Path (Get-StateDirectory) 'chosen') $sid) -Force -ErrorAction SilentlyContinue
 			Close-Session $sid
-			exit 0
+			Complete-Script 0
 		}
 		$id, $on = Read-IdAndOn 'passthrough-close takes one id'
 		if (-not (Test-Id $id)) {
@@ -1508,12 +1793,12 @@ switch -CaseSensitive ($cmd) {
 		$script:Follow = $true
 		Find-Socket
 		if (-not (Invoke-Follow -Limit 20 -Arguments @('-X', 'DELETE', "http://nearhost/v1/passthroughs/$id"))) {
-			exit 0
+			Complete-Script 0
 		}
 		if ($script:Status -ne '204') {
 			Write-Out $script:Body
 		}
-		exit 0
+		Complete-Script 0
 	}
 	'open' {
 		$label = ''
@@ -1573,12 +1858,12 @@ switch -CaseSensitive ($cmd) {
 			{ $_ -eq '200' -or $_ -eq '201' } {
 				Save-Token (Get-DocTokenFile)
 				Write-Body
-				exit 0
+				Complete-Script 0
 			}
 			'202' {
 				Write-Out $script:Body
 				Write-ApproveLink
-				exit 0
+				Complete-Script 0
 			}
 			'409' {
 				# Nothing on the laptop can ask the user, or the server dropped
@@ -1609,7 +1894,7 @@ switch -CaseSensitive ($cmd) {
 		}
 		if ($script:Status -ne '200') {
 			Write-Out $script:Body
-			exit 1
+			Complete-Script 1
 		}
 		$state = Get-Field state $script:Body
 		if ($state -eq 'open') {
@@ -1624,12 +1909,12 @@ switch -CaseSensitive ($cmd) {
 			if ($reason) {
 				Exit-Script 1 "Nearhost could not show the document: $reason"
 			}
-			exit 6
+			Complete-Script 6
 		}
 		if ($state -eq 'expired') {
-			exit 7
+			Complete-Script 7
 		}
-		exit 0
+		Complete-Script 0
 	}
 }
 Exit-Script 1 'usage: nearhost.ps1 socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id>'
