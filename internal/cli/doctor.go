@@ -482,8 +482,6 @@ func checkAgents(ctx context.Context, b doctorBackend, srv config.Server) check 
 				fix = "check that the account " + srv.SSHHost + " logs in as can write ~/.nearhost, then run `nearhost doctor` again"
 			case transport.AgentTooLong:
 				fix = "use an account with a shorter home directory on " + srv.SSHHost + ", or leave it: only coding agents there need it"
-			case transport.AgentWindows:
-				fix = windowsServerStep.Text
 			}
 		}
 		return problem(name, levelWarn, code, err.Error(), fix)

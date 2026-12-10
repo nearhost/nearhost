@@ -9,8 +9,9 @@
 //
 // A plain process (-N with neither -M nor -S) acts as a per-process ssh: it
 // listens on each -L (failing those the FAKE_SSH_FORWARD_FAIL* variables
-// name, as an `-O forward` does), reports each -R, and stays up until it is
-// killed or a file named for its pid appears in $FAKE_SSH_DROP_DIR. `-G
+// name, as an `-O forward` does), reports each -R, with the port a -R from
+// 127.0.0.1:0 was given, and stays up until it is killed or a file named
+// for its pid appears in $FAKE_SSH_DROP_DIR. `-G
 // host` prints the configuration and exits before anything else. A -R whose
 // local half is a Windows path (C:\...) is logged, then rejected before any
 // connection, as OpenSSH, which splits the spec at its colons, rejects it.
@@ -149,7 +150,11 @@ func run(args []string) int {
 				return 255
 			}
 		}
-		argv := []string{server, "-R"}
+		// It is read-only unless $FAKE_SSH_SFTP_WRITE is set.
+		argv := []string{server}
+		if os.Getenv("FAKE_SSH_SFTP_WRITE") == "" {
+			argv = append(argv, "-R")
+		}
 		if home := os.Getenv("FAKE_SSH_SFTP_HOME"); home != "" {
 			argv = append(argv, "-d", home)
 		}
@@ -181,6 +186,14 @@ func run(args []string) int {
 		if f := os.Getenv("FAKE_SSH_CANCEL_FAIL"); f != "" && exists(f) {
 			fmt.Fprintln(os.Stderr, "mux_client_forward: forwarding request failed")
 			return 255
+		}
+		// A remote forward from a port the server picked is cancelled, as
+		// the real mux does it, by naming port 0 again: one that names the
+		// port it was given matches no forward, and the mux client says so
+		// yet exits 0.
+		if strings.HasPrefix(rarg, "127.0.0.1:") && !strings.HasPrefix(rarg, dynamicRForward) {
+			fmt.Fprintln(os.Stderr, "mux_client_forward: forwarding request failed: port not forwarded")
+			fmt.Fprintln(os.Stderr, "muxclient: master cancel forward request failed")
 		}
 		return 0
 	case "exit":
@@ -471,17 +484,30 @@ func runPlain(host string, lforwards, rforwards []string, exitOnFail bool, paren
 	}
 	for _, r := range rforwards {
 		listen, connect, _ := strings.Cut(r, ":")
+		// A forward from a port the server picks, 127.0.0.1:0, as one to a
+		// Windows server is.
+		dynamic := strings.HasPrefix(r, dynamicRForward)
+		if dynamic {
+			listen, connect = strings.TrimSuffix(dynamicRForward, ":"), strings.TrimPrefix(r, dynamicRForward)
+		}
 		// $FAKE_SSH_RFORWARD_SILENT makes the server never answer a -R:
 		// neither success nor refusal is printed, and the process stays up.
 		if os.Getenv("FAKE_SSH_RFORWARD_SILENT") != "" {
 			continue
 		}
 		if os.Getenv("FAKE_SSH_RFORWARD_FAIL") != "" {
-			fmt.Fprintf(&out, "Error: remote port forwarding failed for listen path %s\n", listen)
+			if dynamic {
+				fmt.Fprintln(&out, "Error: remote port forwarding failed for listen port 0")
+			} else {
+				fmt.Fprintf(&out, "Error: remote port forwarding failed for listen path %s\n", listen)
+			}
 			os.Stderr.WriteString(out.String())
 			return 255
 		}
 		fmt.Fprintf(&out, "debug1: remote forward success for: listen %s, connect %s\n", listen, connect)
+		if dynamic {
+			fmt.Fprintf(&out, "Allocated port %s for remote forward to %s\n", allocatedPort(), connect)
+		}
 	}
 
 	// The drop file is named for the pid, which the system hands out again
@@ -547,6 +573,16 @@ func forward(sock, larg, rarg string) int {
 		fmt.Fprintln(os.Stderr, msg)
 		return 255
 	}
+	// A remote forward from a port the server picks: the mux client prints
+	// the port on stdout. It waits first while the file named by
+	// $FAKE_SSH_RFORWARD_HOLD exists.
+	if strings.HasPrefix(rarg, dynamicRForward) {
+		for exists(os.Getenv("FAKE_SSH_RFORWARD_HOLD")) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		fmt.Println(allocatedPort())
+		return 0
+	}
 	// If the file named by $FAKE_SSH_FORWARD_KILLS_MASTER exists, the master
 	// dies under this request: remove the file (so it happens once) and the
 	// socket (the master exits when it is gone), and fail.
@@ -561,6 +597,18 @@ func forward(sock, larg, rarg string) int {
 		return 255
 	}
 	return 0
+}
+
+// dynamicRForward starts a -R from a loopback port the server picks.
+const dynamicRForward = "127.0.0.1:0:"
+
+// allocatedPort is the port the server picks for a dynamicRForward:
+// $FAKE_SSH_RFORWARD_PORT, or 50885.
+func allocatedPort() string {
+	if p := os.Getenv("FAKE_SSH_RFORWARD_PORT"); p != "" {
+		return p
+	}
+	return "50885"
 }
 
 // forwardFailure returns the error that fails the local forward spec, or ""

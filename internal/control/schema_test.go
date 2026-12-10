@@ -156,7 +156,7 @@ func TestAgentProblemEnumCoversEveryProblem(t *testing.T) {
 		got = append(got, int(n))
 	}
 	var want []int
-	for p := transport.AgentOK; p <= transport.AgentWindows; p++ {
+	for p := transport.AgentOK; p <= transport.AgentTooLong; p++ {
 		want = append(want, int(p))
 	}
 	if !slices.Equal(got, want) {

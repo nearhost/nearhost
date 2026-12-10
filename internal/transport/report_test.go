@@ -18,7 +18,6 @@ func TestAgentErrorCodes(t *testing.T) {
 		{AgentNotReady, report.AgentsNotReady, "Check that the server account can write ~/.nearhost, then reconnect the server."},
 		{AgentRefused, report.AgentsRefused, "Set AllowStreamLocalForwarding yes in the server's sshd_config, then reconnect the server."},
 		{AgentTooLong, report.AgentsPathTooLong, "The server account's home directory is too long for the socket, so agents there cannot reach Nearhost."},
-		{AgentWindows, report.AgentsWindowsServer, "Agents there cannot reach Nearhost. Use a macOS or Linux machine as the server."},
 	} {
 		err := &AgentError{Problem: tc.problem, Msg: "it failed"}
 		m, ok := report.As(err)
@@ -125,5 +124,22 @@ func TestSocketPathMessage(t *testing.T) {
 	step := "Set XDG_CONFIG_HOME to a shorter path and move the nearhost folder that holds your config there, then quit Nearhost and start it again."
 	if len(m.Fix) != 1 || m.Fix[0].Text != step {
 		t.Errorf("fix = %+v, want %q", m.Fix, step)
+	}
+}
+
+// A refused forward from a Windows server's loopback port is AllowTcpForwarding's
+// doing; a refused socket forward stays AllowStreamLocalForwarding's.
+func TestAgentRefusedSaysWhichSettingByForwardKind(t *testing.T) {
+	for _, tc := range []struct {
+		loopback bool
+		step     string
+	}{
+		{false, "Set AllowStreamLocalForwarding yes in the server's sshd_config, then reconnect the server."},
+		{true, `Set AllowTcpForwarding yes in the server's sshd_config (C:\ProgramData\ssh\sshd_config on Windows), then reconnect the server.`},
+	} {
+		m := (&AgentError{Problem: AgentRefused, Msg: "refused", Loopback: tc.loopback}).Report()
+		if m.Code != report.AgentsRefused || len(m.Fix) != 1 || m.Fix[0].Text != tc.step {
+			t.Errorf("loopback %v: %q %+v, want %q", tc.loopback, m.Code, m.Fix, tc.step)
+		}
 	}
 }

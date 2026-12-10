@@ -126,10 +126,15 @@ type supervision struct {
 	// giving up for now; Start closes it to end the wait.
 	retryNow chan struct{}
 	// Once connected, agentPath is where the server has the agent socket,
-	// or agentErr says why it has not.
+	// or agentErr says why it has not. On a Windows server agentPath is the
+	// address file's, and agentAddr the address it holds.
 	agentPath    string
 	agentErr     string
 	agentProblem AgentProblem
+	agentAddr    string
+	// agentLoopback is whether agentErr is about a Windows server's
+	// forward from a loopback port.
+	agentLoopback bool
 }
 
 // init sets the defaults for a disconnected transport to host.
@@ -171,7 +176,7 @@ func (v *supervision) Health() Health {
 	defer v.mu.Unlock()
 	h := Health{Status: v.status, LastError: v.lastErr, Failures: v.failures, NextAttempt: v.nextAttempt,
 		Refused:   v.refusals >= v.maxAuthFailures,
-		AgentPath: v.agentPath, AgentErr: v.agentErr, AgentProblem: v.agentProblem}
+		AgentPath: v.agentPath, AgentErr: v.agentErr, AgentProblem: v.agentProblem, AgentAddr: v.agentAddr}
 	if v.status != StatusConnected && v.lastErr != "" {
 		if v.lastProblem != nil {
 			h.Problem = copyMessage(v.lastProblem)
@@ -180,7 +185,7 @@ func (v *supervision) Health() Health {
 		}
 	}
 	if v.agentErr != "" {
-		h.AgentReport = (&AgentError{Problem: v.agentProblem, Msg: v.agentErr}).Report()
+		h.AgentReport = (&AgentError{Problem: v.agentProblem, Msg: v.agentErr, Loopback: v.agentLoopback}).Report()
 	}
 	return h
 }

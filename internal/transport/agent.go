@@ -28,11 +28,19 @@ const AgentDir = ".nearhost"
 // there.
 const RuntimeRoot = "/run/user"
 
+// loopbackListen is the remote half of the forward to a Windows server:
+// a port of the server's loopback address that the server picks.
+const loopbackListen = "127.0.0.1:0"
+
 // AgentForward is the socket a session forwards to its server, so that a
-// coding agent there reaches nearhost on this machine.
+// coding agent there reaches nearhost on this machine. A server that runs
+// Windows, whose sshd forwards no Unix socket, is forwarded a port of its
+// loopback address instead, whose address is left in ~/.nearhost beside
+// the socket's place.
 type AgentForward struct {
 	// Name is the socket's file name in ~/.nearhost on the server: the
-	// install id and ".sock".
+	// install id and ".sock". On a Windows server the same name with
+	// ".addr" holds the address of the port, and with ".token" the token.
 	Name string
 	// Local is what it reaches on this machine: a Unix socket, or on
 	// Windows, where ssh cannot forward to one, a loopback address.
@@ -47,6 +55,13 @@ type AgentForward struct {
 	// on Own as this machine's. Another machine can have a home at the same
 	// path, as two Macs with one user name do; it is forwarded to.
 	Own string
+	// Loopback listens on a loopback port of this machine for a server
+	// that turns out to run Windows, and returns its address and the token
+	// a request there must carry: the server's port is forwarded to it.
+	// It is called on each connect to such a server, so it returns the
+	// same listener each time. nil forwards the socket whatever the server
+	// runs, and the server is not asked what it runs.
+	Loopback func() (local, token string, err error)
 }
 
 // AgentProblem is why agents on a server cannot reach Nearhost.
@@ -63,9 +78,6 @@ const (
 	// AgentTooLong: sshd refused the forward, and the socket's path is
 	// longer than a Unix socket path can be on most systems.
 	AgentTooLong
-	// AgentWindows: the server runs Windows, where agents cannot reach
-	// Nearhost. No forward is tried.
-	AgentWindows
 )
 
 // tokenHeader is the header a request to a loopback agent listener carries
@@ -82,6 +94,10 @@ const maxRemoteSocket = 103
 type AgentError struct {
 	Problem AgentProblem
 	Msg     string
+	// Loopback is whether the forward that failed was a Windows server's,
+	// from a loopback port, which sshd's AllowTcpForwarding governs, not
+	// the socket's.
+	Loopback bool
 }
 
 func (e *AgentError) Error() string { return e.Msg }
@@ -94,12 +110,13 @@ func (e *AgentError) Report() *report.Message {
 	case AgentNotReady:
 		return report.Errorf(report.AgentsNotReady, "%s", e.Msg).
 			Then("Check that the server account can write ~/.nearhost, then reconnect the server.")
-	case AgentWindows:
-		return report.Errorf(report.AgentsWindowsServer, "%s", e.Msg).
-			Then("Agents there cannot reach Nearhost. Use a macOS or Linux machine as the server.")
 	case AgentTooLong:
 		return report.Errorf(report.AgentsPathTooLong, "%s", e.Msg).
 			Then("The server account's home directory is too long for the socket, so agents there cannot reach Nearhost.")
+	}
+	if e.Loopback {
+		return report.Errorf(report.AgentsRefused, "%s", e.Msg).
+			Then(`Set AllowTcpForwarding yes in the server's sshd_config (C:\ProgramData\ssh\sshd_config on Windows), then reconnect the server.`)
 	}
 	return report.Errorf(report.AgentsRefused, "%s", e.Msg).
 		Then("Set AllowStreamLocalForwarding yes in the server's sshd_config, then reconnect the server.")
@@ -131,21 +148,16 @@ func (s *Session) applyAgent(ctx context.Context) {
 	if f == nil {
 		return
 	}
-	if s.probeWindows(ctx) {
-		if ctx.Err() != nil {
-			return
+	if f.Loopback != nil && s.probeWindows(ctx) {
+		if ctx.Err() == nil {
+			s.applyLoopback(ctx, *f)
 		}
-		msg := s.host + " runs Windows, which Nearhost does not support as a server"
-		s.mu.Lock()
-		s.agentPath, s.agentErr, s.agentProblem = "", msg, AgentWindows
-		s.mu.Unlock()
-		s.Logf("%s: %s", s.Name, msg)
 		return
 	}
 	remote, err := s.prepareAgent(ctx, *f)
 	if errors.Is(err, ErrThisMachine) {
 		s.mu.Lock()
-		s.agentPath, s.agentErr, s.agentProblem = "", "", AgentOK
+		s.agentPath, s.agentErr, s.agentProblem, s.agentAddr, s.agentLocal = "", "", AgentOK, "", ""
 		s.mu.Unlock()
 		s.Logf("%s: agents here reach nearhost on this machine's own socket", s.Name)
 		return
@@ -153,7 +165,7 @@ func (s *Session) applyAgent(ctx context.Context) {
 	problem := AgentNotReady
 	if err == nil {
 		problem = AgentRefused
-		err = s.controlAgent(ctx, "forward", remote, f.Local)
+		_, err = s.controlAgent(ctx, "forward", remote, f.Local)
 		if err != nil && len(remote) > maxRemoteSocket {
 			// The mux client says only that the forward failed. A path this
 			// long is the likely reason, and one no sshd setting fixes.
@@ -170,12 +182,63 @@ func (s *Session) applyAgent(ctx context.Context) {
 	} else {
 		s.agentPath, s.agentErr, s.agentProblem = remote, "", AgentOK
 	}
+	s.agentAddr, s.agentLocal, s.agentLoopback = "", "", false
 	s.mu.Unlock()
 	if err != nil {
 		s.Logf("%s: agents unavailable: %v", s.Name, err)
 		return
 	}
 	s.Logf("%s: agents reach nearhost at %s", s.Name, remote)
+}
+
+// applyLoopback forwards a loopback port of a Windows server, which the
+// server picks, to f's loopback listener here, and leaves the port's
+// address in ~/.nearhost there. A failure, as in applyAgent, leaves the
+// master as it is.
+func (s *Session) applyLoopback(ctx context.Context, f AgentForward) {
+	fail := func(err error, problem AgentProblem) {
+		if ctx.Err() != nil {
+			return // stopping: what this pass found says nothing
+		}
+		s.mu.Lock()
+		s.agentPath, s.agentErr, s.agentProblem, s.agentAddr, s.agentLocal = "", err.Error(), problem, "", ""
+		s.agentLoopback = true
+		s.mu.Unlock()
+		s.Logf("%s: agents unavailable: %v", s.Name, err)
+	}
+	local, token, err := f.Loopback()
+	if err != nil {
+		fail(fmt.Errorf("listen for agents on a loopback port: %w", err), AgentNotReady)
+		return
+	}
+	addrPath, err := prepareAddrWith(ctx, s.OpenSFTP, s.Name, f.Name, token)
+	if err != nil {
+		fail(err, AgentNotReady)
+		return
+	}
+	out, err := s.controlAgent(ctx, "forward", loopbackListen, local)
+	if err != nil {
+		fail(err, AgentRefused)
+		return
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || port <= 0 || port > 65535 {
+		fail(fmt.Errorf("the server forwarded a loopback port but did not say which: %q", strings.TrimSpace(out)), AgentRefused)
+		return
+	}
+	addr := "127.0.0.1:" + strconv.Itoa(port)
+	if err := writeAddrWith(ctx, s.OpenSFTP, addrPath, addr); err != nil {
+		s.controlAgent(ctx, "cancel", loopbackListen, local)
+		fail(err, AgentNotReady)
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	s.agentPath, s.agentErr, s.agentProblem, s.agentAddr, s.agentLocal = addrPath, "", AgentOK, addr, local
+	s.mu.Unlock()
+	s.Logf("%s: agents reach nearhost at %s, written in %s", s.Name, addr, addrPath)
 }
 
 // probeWindows says whether the server runs Windows. The software it
@@ -206,29 +269,53 @@ func (s *Session) probeWindows(ctx context.Context) bool {
 // it exits. Whatever it answers, the master is ended next.
 func (s *Session) cancelAgent(ctx context.Context) {
 	s.mu.Lock()
-	f, remote := s.agent, s.agentPath
-	s.agentPath = ""
+	f, remote, addr, local := s.agent, s.agentPath, s.agentAddr, s.agentLocal
+	s.agentPath, s.agentAddr, s.agentLocal = "", "", ""
 	s.mu.Unlock()
 	if f == nil || remote == "" {
 		return
 	}
-	s.controlAgent(ctx, "cancel", remote, f.Local)
+	if addr == "" {
+		s.controlAgent(ctx, "cancel", remote, f.Local)
+		return
+	}
+	// A Windows server: its .addr is removed while the master is up to do
+	// it, so no agent tries a port that is soon nobody's, or another's.
+	if err := removeAddrWith(ctx, s.OpenSFTP, remote); err != nil {
+		s.Logf("%s: %v", s.Name, err)
+	}
+	// The mux finds a forward from a port the server picked by the spec it
+	// was asked for, port 0, not by the port it was given.
+	if _, err := s.controlAgent(ctx, "cancel", loopbackListen, local); err != nil {
+		s.Logf("%s: %v", s.Name, err)
+	}
 }
 
-// controlAgent runs one `ssh -O forward|cancel -R remote:local`.
-func (s *Session) controlAgent(ctx context.Context, op, remote, local string) error {
+// controlAgent runs one `ssh -O forward|cancel -R remote:local` and
+// returns what it printed: for a forward from port 0, the port the server
+// picked.
+func (s *Session) controlAgent(ctx context.Context, op, remote, local string) (string, error) {
 	spec := remote + ":" + local
 	cmd := s.control(ctx, "-O", op, "-R", spec, "--", s.host)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	msg := strings.TrimSpace(stderr.String())
+	// A cancel the mux cannot match exits 0, and says only that the
+	// request failed.
+	if err == nil && strings.Contains(msg, "request failed") {
+		err = errors.New("request failed")
+	}
+	if err != nil {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fmt.Errorf("the server refused to forward %s: %s", remote, msg)
+		if op == "cancel" {
+			return "", fmt.Errorf("cancel the forward of %s: %s", remote, msg)
+		}
+		return "", fmt.Errorf("the server refused to forward %s: %s", remote, msg)
 	}
-	return nil
+	return stdout.String(), nil
 }
 
 // errSocketTooLong is why sshd refused to forward the agent socket to
@@ -276,6 +363,53 @@ func prepareAgentWith(ctx context.Context, open func(context.Context) (*SFTP, er
 	return PrepareAgentDir(f.Client, home, RuntimeRoot, fwd.Name, fwd.Own, probe, fwd.Token)
 }
 
+// prepareAddrWith readies ~/.nearhost on the Windows server called name
+// over an SFTP session from open, as PrepareAgentAddr does, for the socket
+// called sock, and returns the address file's path.
+func prepareAddrWith(ctx context.Context, open func(context.Context) (*SFTP, error), name, sock, token string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	f, err := open(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	home, err := f.Client.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("find the home directory on %s: %w", name, err)
+	}
+	return PrepareAgentAddr(f.Client, home, sock, token)
+}
+
+// writeAddrWith writes addr to the address file at addrPath over an SFTP
+// session from open.
+func writeAddrWith(ctx context.Context, open func(context.Context) (*SFTP, error), addrPath, addr string) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	f, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return WriteAgentAddr(f.Client, addrPath, addr)
+}
+
+// removeAddrWith removes the address file at addrPath over an SFTP
+// session from open.
+func removeAddrWith(ctx context.Context, open func(context.Context) (*SFTP, error), addrPath string) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	f, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := removeIfThere(f.Client, addrPath); err != nil {
+		return fmt.Errorf("remove the address %s: %w", addrPath, err)
+	}
+	return nil
+}
+
 // PrepareAgentDir makes ~/.nearhost in home with mode 0700 if it is not
 // there, and removes the socket called name in it, left by an earlier run of
 // this install, so that sshd can bind it again. It returns the socket's
@@ -294,18 +428,9 @@ func prepareAgentWith(ctx context.Context, open func(context.Context) (*SFTP, er
 // place of .sock, is written in ~/.nearhost with mode 0600, holding the
 // header that carries token; when it is "", that file is removed if there.
 func PrepareAgentDir(c *sftp.Client, home, runRoot, name, own, probe, token string) (string, error) {
-	if name == "" || strings.ContainsAny(name, "/\x00") || name == "." || name == ".." {
-		return "", fmt.Errorf("agent socket name %q is not a file name", name)
-	}
-	dir := path.Join(home, AgentDir)
-	if err := c.Mkdir(dir); err != nil {
-		info, statErr := c.Stat(dir) // a symlink to a directory will do
-		if statErr != nil || !info.IsDir() {
-			return "", fmt.Errorf("make %s: %w", dir, err)
-		}
-	}
-	if err := c.Chmod(dir, 0o700); err != nil {
-		return "", fmt.Errorf("make %s private: %w", dir, err)
+	dir, err := makeAgentDir(c, home, name)
+	if err != nil {
+		return "", err
 	}
 	sock := path.Join(dir, name)
 	if own != "" && sock == own {
@@ -325,7 +450,7 @@ func PrepareAgentDir(c *sftp.Client, home, runRoot, name, own, probe, token stri
 	if err := removeIfThere(c, sock); err != nil {
 		return "", fmt.Errorf("remove the old socket %s: %w", sock, err)
 	}
-	if err := writeAgentToken(c, path.Join(dir, strings.TrimSuffix(name, ".sock")+".token"), token); err != nil {
+	if err := writeAgentToken(c, path.Join(dir, agentFile(name, ".token")), token); err != nil {
 		return "", err
 	}
 	run := privateRuntimeDir(c, home, runRoot)
@@ -352,11 +477,68 @@ func PrepareAgentDir(c *sftp.Client, home, runRoot, name, own, probe, token stri
 	return runSock, nil
 }
 
+// makeAgentDir makes ~/.nearhost in home with mode 0700 if it is not
+// there, and returns its path, once it has checked that name, the socket's,
+// is a plain file name.
+func makeAgentDir(c *sftp.Client, home, name string) (string, error) {
+	if name == "" || strings.ContainsAny(name, "/\x00") || name == "." || name == ".." {
+		return "", fmt.Errorf("agent socket name %q is not a file name", name)
+	}
+	dir := path.Join(home, AgentDir)
+	if err := c.Mkdir(dir); err != nil {
+		info, statErr := c.Stat(dir) // a symlink to a directory will do
+		if statErr != nil || !info.IsDir() {
+			return "", fmt.Errorf("make %s: %w", dir, err)
+		}
+	}
+	if err := c.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("make %s private: %w", dir, err)
+	}
+	return dir, nil
+}
+
+// agentFile is the name of the socket called name with ext in place of
+// .sock: its token file's, or on a Windows server its address file's.
+func agentFile(name, ext string) string {
+	return strings.TrimSuffix(name, ".sock") + ext
+}
+
+// PrepareAgentAddr readies ~/.nearhost in home on a Windows server, whose
+// agents reach Nearhost on a forwarded loopback port: it makes the
+// directory as PrepareAgentDir does, writes the token file as it does, and
+// removes the address file an earlier run left, whose port may now be
+// another program's. It returns the address file's path, the socket name
+// with .addr in place of .sock, for WriteAgentAddr once the server has
+// picked the port.
+func PrepareAgentAddr(c *sftp.Client, home, name, token string) (string, error) {
+	dir, err := makeAgentDir(c, home, name)
+	if err != nil {
+		return "", err
+	}
+	if err := writeAgentToken(c, path.Join(dir, agentFile(name, ".token")), token); err != nil {
+		return "", err
+	}
+	addrPath := path.Join(dir, agentFile(name, ".addr"))
+	if err := removeIfThere(c, addrPath); err != nil {
+		return "", fmt.Errorf("remove the old address %s: %w", addrPath, err)
+	}
+	return addrPath, nil
+}
+
+// WriteAgentAddr writes addr, the loopback address agents on a Windows
+// server reach Nearhost on, and a newline to the file at addrPath, as
+// writeAgentToken writes the token.
+func WriteAgentAddr(c *sftp.Client, addrPath, addr string) error {
+	if err := writeAgentFile(c, addrPath, addr+"\n"); err != nil {
+		return fmt.Errorf("write the address %s: %w", addrPath, err)
+	}
+	return nil
+}
+
 // writeAgentToken writes the token file at p, holding the header line
 // that carries token, as curl reads headers from a file: so the token
-// never shows on a command line. It is written beside p, readable only by
-// the account, and renamed into place, so the script never reads half of
-// it. An empty token removes the file, if there is one.
+// never shows on a command line. An empty token removes the file, if there
+// is one.
 func writeAgentToken(c *sftp.Client, p, token string) error {
 	if token == "" {
 		if err := removeIfThere(c, p); err != nil {
@@ -364,19 +546,29 @@ func writeAgentToken(c *sftp.Client, p, token string) error {
 		}
 		return nil
 	}
+	if err := writeAgentFile(c, p, tokenHeader+": "+token+"\n"); err != nil {
+		return fmt.Errorf("write the token %s: %w", p, err)
+	}
+	return nil
+}
+
+// writeAgentFile writes content to the file at p. It is written beside p,
+// readable only by the account, and renamed into place, so the script
+// never reads half of it.
+func writeAgentFile(c *sftp.Client, p, content string) error {
 	tmp := p + ".new"
 	if err := removeIfThere(c, tmp); err != nil {
-		return fmt.Errorf("write the token %s: %w", p, err)
+		return err
 	}
 	f, err := c.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
-		return fmt.Errorf("write the token %s: %w", p, err)
+		return err
 	}
 	// The mode is set before anything is written: the server's umask
 	// decides the mode a file is created with.
 	err = f.Chmod(0o600)
 	if err == nil {
-		_, err = f.Write([]byte(tokenHeader + ": " + token + "\n"))
+		_, err = f.Write([]byte(content))
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -392,7 +584,7 @@ func writeAgentToken(c *sftp.Client, p, token string) error {
 	}
 	if err != nil {
 		c.Remove(tmp)
-		return fmt.Errorf("write the token %s: %w", p, err)
+		return err
 	}
 	return nil
 }

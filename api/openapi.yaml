@@ -2023,7 +2023,7 @@ components:
         embedded transport.Health come first, with the Go field names.
       type: object
       additionalProperties: false
-      required: [Status, LastError, Failures, NextAttempt, Refused, AgentPath, AgentErr, AgentProblem, Held]
+      required: [Status, LastError, Failures, NextAttempt, Refused, AgentPath, AgentErr, AgentAddr, AgentProblem, Held]
       properties:
         Status: {$ref: "#/components/schemas/TransportStatus"}
         LastError: {type: string}
@@ -2039,10 +2039,18 @@ components:
           description: Whether logins have been refused too many times since the session last connected.
         AgentPath:
           type: string
-          description: The socket agents on the server reach Nearhost on, while it is forwarded.
+          description: |
+            The socket agents on the server reach Nearhost on, while it is
+            forwarded; on a Windows server, the file that holds AgentAddr.
         AgentErr:
           type: string
           description: Why the agent socket is not forwarded.
+        AgentAddr:
+          type: string
+          description: |
+            The loopback address, 127.0.0.1:N, agents on a Windows server
+            reach Nearhost on, while it is forwarded; empty for any other
+            server.
         AgentProblem: {$ref: "#/components/schemas/AgentProblem"}
         Problem:
           anyOf:
@@ -2066,10 +2074,9 @@ components:
         Why agents on a server cannot reach Nearhost: 0 none, or not tried
         yet; 1 ~/.nearhost could not be readied over SFTP; 2 sshd refused
         the forward; 3 sshd refused the forward and the socket's path is too
-        long; 4 the server runs Windows, which Nearhost does not support as
-        a server.
+        long.
       type: integer
-      enum: [0, 1, 2, 3, 4]
+      enum: [0, 1, 2, 3]
 
     EnginePassthrough:
       description: An open passthrough, with the Go field names.
