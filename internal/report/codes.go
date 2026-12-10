@@ -153,7 +153,6 @@ const (
 	HerdrLinked                Code = "herdr.linked"
 	HerdrChanged               Code = "herdr.changed"
 	HerdrForeign               Code = "herdr.foreign"
-	HerdrUnsupported           Code = "herdr.unsupported"
 	HerdrWriteFailed           Code = "herdr.write-failed"
 	HerdrCheckFailed           Code = "herdr.check-failed"
 	HerdrUpdated               Code = "herdr.updated"
@@ -436,7 +435,6 @@ var catalogRows = []catalogRow{
 	{HerdrLinked, Info, 0, "The Herdr panel's folder is a link, such as a clone for development, so Nearhost leaves it alone."},
 	{HerdrChanged, Error, 409, "Someone changed files in the Herdr panel by hand after Nearhost installed it."},
 	{HerdrForeign, Error, 409, "Herdr already has a nearhost panel that Nearhost didn't install."},
-	{HerdrUnsupported, Error, 501, "The Herdr panel isn't supported on this system yet."},
 	{HerdrWriteFailed, Error, 500, "Nearhost couldn't write the Herdr panel's files."},
 	{HerdrCheckFailed, Warning, 0, "Herdr's own check of the installed panel failed, so Herdr may not show it."},
 	{HerdrUpdated, Info, 0, "Nearhost brought the Herdr panel up to date when it started after an update."},

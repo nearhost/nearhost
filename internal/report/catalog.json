@@ -656,12 +656,6 @@
       "summary": "Herdr already has a nearhost panel that Nearhost didn't install."
     },
     {
-      "code": "herdr.unsupported",
-      "level": "error",
-      "status": 501,
-      "summary": "The Herdr panel isn't supported on this system yet."
-    },
-    {
       "code": "herdr.write-failed",
       "level": "error",
       "status": 500,

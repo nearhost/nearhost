@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -26,7 +25,8 @@ type herdrBackend struct {
 	getenv func(string) string
 	// home is the user's home folder.
 	home string
-	goos string
+	// executable is the path of this nearhost, which the panel runs.
+	executable func() (string, error)
 	// statePath is herdr.json, which records the Herdr home the panel was
 	// installed in.
 	statePath func() (string, error)
@@ -40,11 +40,11 @@ type herdrBackend struct {
 func systemHerdr() herdrBackend {
 	home, _ := os.UserHomeDir()
 	return herdrBackend{
-		getenv:    os.Getenv,
-		home:      home,
-		goos:      runtime.GOOS,
-		statePath: config.HerdrPath,
-		lookPath:  exec.LookPath,
+		getenv:     os.Getenv,
+		home:       home,
+		executable: systemExecutable,
+		statePath:  config.HerdrPath,
+		lookPath:   exec.LookPath,
 		check: func(dir string) (string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -53,6 +53,16 @@ func systemHerdr() herdrBackend {
 		},
 		panel: herdrmod.Embedded(),
 	}
+}
+
+// systemExecutable is this nearhost's path with symlinks resolved, so the
+// recorded path survives a package manager moving its shim.
+func systemExecutable() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(exe)
 }
 
 // herdrPanelURL is the README section on adding the panel to a layout.
@@ -100,13 +110,6 @@ func newHerdrCmd(b herdrBackend) *cobra.Command {
 	return cmd
 }
 
-func (b herdrBackend) unsupported() error {
-	if b.goos != "windows" {
-		return nil
-	}
-	return report.Errorf(report.HerdrUnsupported, "The Herdr panel isn't supported on Windows yet.")
-}
-
 // herdrState is herdr.json.
 type herdrState struct {
 	Home string `json:"home"`
@@ -144,9 +147,6 @@ func (b herdrBackend) record(home string) error {
 }
 
 func runHerdrInstall(cmd *cobra.Command, b herdrBackend, force bool) error {
-	if err := b.unsupported(); err != nil {
-		return err
-	}
 	// Install where Herdr is now, which an install with HERDR_APP_HOME set
 	// moves, rather than where it was recorded.
 	home := herdrmod.Home(b.getenv, b.home)
@@ -161,6 +161,12 @@ func runHerdrInstall(cmd *cobra.Command, b herdrBackend, force bool) error {
 	if err := b.record(home); err != nil {
 		return report.Errorf(report.HerdrWriteFailed, "Nearhost couldn't record where it installed the Herdr panel.").
 			Because("Without the record, Nearhost started at login can't keep the panel up to date.").
+			Quote(err.Error()).
+			Wrap(err)
+	}
+	if err := b.recordExecutable(home); err != nil {
+		return report.Errorf(report.HerdrWriteFailed, "Nearhost couldn't record where it is for the Herdr panel.").
+			Because("Without it the panel can't find nearhost when it isn't on Herdr's PATH.").
 			Quote(err.Error()).
 			Wrap(err)
 	}
@@ -184,9 +190,6 @@ func runHerdrInstall(cmd *cobra.Command, b herdrBackend, force bool) error {
 }
 
 func runHerdrUninstall(cmd *cobra.Command, b herdrBackend, force bool) error {
-	if err := b.unsupported(); err != nil {
-		return err
-	}
 	home := b.herdrHome()
 	st, err := herdrmod.Inspect(home)
 	if err != nil {
@@ -213,9 +216,6 @@ func runHerdrUninstall(cmd *cobra.Command, b herdrBackend, force bool) error {
 }
 
 func runHerdrStatus(cmd *cobra.Command, b herdrBackend) error {
-	if err := b.unsupported(); err != nil {
-		return err
-	}
 	st, err := herdrmod.Inspect(b.herdrHome())
 	if err != nil {
 		return err
@@ -256,18 +256,42 @@ func nonBlankLines(s string) []string {
 	return lines
 }
 
-// systemHerdrCatchUp returns what a core starting on goos runs to bring an
-// installed Herdr panel up to date; on Windows, where the panel isn't
-// supported, it does nothing.
-func systemHerdrCatchUp(goos string) func() *report.Message {
-	if goos == "windows" {
-		return func() *report.Message { return nil }
+// recordExecutable records this nearhost's path in home for the panel.
+func (b herdrBackend) recordExecutable(home string) error {
+	exe, err := b.executable()
+	if err != nil {
+		return err
 	}
+	return herdrmod.RecordExecutable(home, exe)
+}
+
+// systemHerdrCatchUp returns what a core runs when it starts to bring an
+// installed Herdr panel up to date and to record where this nearhost is. A
+// failure to record comes back as a warning, and never stops the core.
+func systemHerdrCatchUp() func() *report.Message {
+	return herdrCatchUp(config.HerdrPath, systemExecutable, herdrmod.Embedded())
+}
+
+func herdrCatchUp(statePath func() (string, error), executable func() (string, error), panel herdrmod.Panel) func() *report.Message {
 	return func() *report.Message {
-		path, err := config.HerdrPath()
+		path, err := statePath()
 		if err != nil {
 			return nil
 		}
-		return herdrmod.CatchUp(path, herdrmod.Embedded())
+		msg := herdrmod.CatchUp(path, panel)
+		home := herdrmod.RecordedHome(path)
+		if home == "" {
+			return msg
+		}
+		if st, err := herdrmod.Inspect(home); err != nil || (st.Kind != herdrmod.Installed && st.Kind != herdrmod.Changed) {
+			return msg
+		}
+		b := herdrBackend{executable: executable}
+		if err := b.recordExecutable(home); err != nil && msg == nil {
+			return report.Warnf(report.HerdrWriteFailed, "Nearhost couldn't record where it is for the Herdr panel.").
+				Because("Without it the panel can't find nearhost when it isn't on Herdr's PATH.").
+				Quote(err.Error())
+		}
+		return msg
 	}
 }

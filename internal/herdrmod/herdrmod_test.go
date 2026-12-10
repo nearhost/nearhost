@@ -246,7 +246,7 @@ func TestHerdrFilesAreNotChanges(t *testing.T) {
 
 func TestMarkerWrittenLast(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("a read-only folder doesn't stop writes on Windows, where the panel isn't supported")
+		t.Skip("a read-only folder doesn't stop writes on Windows")
 	}
 	if os.Geteuid() == 0 {
 		t.Skip("root writes into read-only folders")
@@ -512,4 +512,29 @@ func TestCatchUpSkips(t *testing.T) {
 			t.Fatalf("main.js = %q", b)
 		}
 	})
+}
+
+func TestRecordExecutableWritesThePath(t *testing.T) {
+	home := herdrHome(t)
+	if err := RecordExecutable(home, "/opt/nearhost/bin/nearhost"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, "data", "nearhost", "nearhost-path"))
+	if err != nil || string(got) != "/opt/nearhost/bin/nearhost\n" {
+		t.Fatalf("file = %q, %v", got, err)
+	}
+}
+
+func TestRecordExecutableReplacesAStalePath(t *testing.T) {
+	home := herdrHome(t)
+	if err := RecordExecutable(home, "/old/nearhost"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordExecutable(home, "/new/nearhost"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(home, "data", "nearhost", "nearhost-path"))
+	if string(got) != "/new/nearhost\n" {
+		t.Fatalf("file = %q", got)
+	}
 }

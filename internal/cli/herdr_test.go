@@ -43,10 +43,10 @@ func newHerdrFixture(t *testing.T) *herdrFixture {
 			}
 			return ""
 		},
-		home:      "/home/u",
-		goos:      "linux",
-		statePath: config.HerdrPath,
-		lookPath:  func(string) (string, error) { return "", errors.New("none") },
+		home:       "/home/u",
+		executable: func() (string, error) { return "/x/nearhost", nil },
+		statePath:  config.HerdrPath,
+		lookPath:   func(string) (string, error) { return "", errors.New("none") },
 		check: func(dir string) (string, error) {
 			x.checked = append(x.checked, dir)
 			return "", nil
@@ -222,16 +222,47 @@ func TestHerdrUsesTheRecordedHome(t *testing.T) {
 	}
 }
 
-func TestHerdrWindows(t *testing.T) {
+func TestHerdrCommandsRunOnWindows(t *testing.T) {
 	x := newHerdrFixture(t)
-	x.b.goos = "windows"
-	for _, sub := range []string{"install", "uninstall", "status"} {
-		_, err := x.run(t, sub)
-		if m, ok := report.As(err); !ok || m.Code != report.HerdrUnsupported {
-			t.Errorf("%s: err %v", sub, err)
+	for _, sub := range []string{"install", "status", "uninstall"} {
+		if out, err := x.run(t, sub); err != nil {
+			t.Errorf("%s: %v\n%s", sub, err, out)
 		}
 	}
-	if _, err := os.Lstat(x.dir()); !os.IsNotExist(err) {
-		t.Fatalf("wrote a panel on Windows: %v", err)
+}
+
+func (x *herdrFixture) pathFile() string {
+	return filepath.Join(x.home, "data", "nearhost", "nearhost-path")
+}
+
+func TestHerdrInstallRecordsTheExecutable(t *testing.T) {
+	x := newHerdrFixture(t)
+	if out, err := x.run(t, "install"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got, err := os.ReadFile(x.pathFile())
+	if err != nil || string(got) != "/x/nearhost\n" {
+		t.Fatalf("file = %q, %v", got, err)
+	}
+}
+
+func TestHerdrCatchUpRecordsTheExecutableEveryStart(t *testing.T) {
+	x := newHerdrFixture(t)
+	if out, err := x.run(t, "install"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	exe := "/moved/nearhost"
+	catchUp := herdrCatchUp(config.HerdrPath, func() (string, error) { return exe, nil }, testPanel("0.1.0"))
+	if m := catchUp(); m != nil {
+		t.Fatalf("catch-up said %v", m)
+	}
+	got, _ := os.ReadFile(x.pathFile())
+	if string(got) != "/moved/nearhost\n" {
+		t.Fatalf("file = %q", got)
+	}
+	// A failure to find the executable is a warning, not a stop.
+	failing := herdrCatchUp(config.HerdrPath, func() (string, error) { return "", errors.New("gone") }, testPanel("0.1.0"))
+	if m := failing(); m == nil || m.Level != report.Warning {
+		t.Fatalf("catch-up said %v", m)
 	}
 }

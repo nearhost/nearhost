@@ -168,7 +168,7 @@ func Install(herdrHome string, p Panel, force bool) (State, error) {
 		if err != nil {
 			return err
 		}
-		if err := writeFile(filepath.Join(st.Dir, filepath.FromSlash(name)), data); err != nil {
+		if err := writeFile(filepath.Join(st.Dir, filepath.FromSlash(name)), data, 0o644); err != nil {
 			return err
 		}
 		next.Files[name] = sum(data)
@@ -189,7 +189,7 @@ func Install(herdrHome string, p Panel, force bool) (State, error) {
 	if err != nil {
 		return st, err
 	}
-	if err := writeFile(filepath.Join(st.Dir, markerName), append(data, '\n')); err != nil {
+	if err := writeFile(filepath.Join(st.Dir, markerName), append(data, '\n'), 0o644); err != nil {
 		return st, writeFailed(st.Dir, err)
 	}
 	return Inspect(herdrHome)
@@ -284,7 +284,7 @@ func writeFailed(dir string, err error) error {
 
 // writeFile writes data to path through a temporary file in the same
 // folder, renamed over path.
-func writeFile(path string, data []byte) error {
+func writeFile(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -299,7 +299,7 @@ func writeFile(path string, data []byte) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Chmod(tmp, 0o644)
+		err = os.Chmod(tmp, mode)
 	}
 	if err == nil {
 		err = os.Rename(tmp, path)
@@ -409,4 +409,24 @@ func warnFailed(dir string, err error) *report.Message {
 	m, _ := report.As(writeFailed(dir, err))
 	m.Level = report.Warning
 	return m
+}
+
+// pathFile is the file under a Herdr home where the panel finds the nearhost
+// executable, which on Windows isn't on Herdr's PATH.
+func pathFile(herdrHome string) string {
+	return filepath.Join(herdrHome, "data", Name, "nearhost-path")
+}
+
+// RecordExecutable writes exe to <herdrHome>/data/nearhost/nearhost-path for
+// the panel to run. It does nothing when the file already holds exe.
+func RecordExecutable(herdrHome, exe string) error {
+	path := pathFile(herdrHome)
+	want := exe + "\n"
+	if got, err := os.ReadFile(path); err == nil && string(got) == want {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeFile(path, []byte(want), 0o600)
 }
