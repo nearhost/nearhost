@@ -1482,7 +1482,15 @@ function Close-Session([string]$Id) {
 	} catch {
 		return
 	}
-	$deadline = [DateTime]::UtcNow.AddMilliseconds(2500)
+	# The hook has 3 seconds, and PowerShell takes some of them to start.
+	# NEARHOST_CLOSE_WAIT_MS sets another cut-off, for tests on a slow
+	# machine, where starting each ssh can take longer than that.
+	$wait = 2500
+	$set = 0
+	if ([int]::TryParse("$env:NEARHOST_CLOSE_WAIT_MS", [ref]$set) -and $set -gt 0) {
+		$wait = $set
+	}
+	$deadline = [DateTime]::UtcNow.AddMilliseconds($wait)
 	# keep holds, for each line, whether it stays: $null for one that names
 	# no target and is dropped, or the run closing it over ssh.
 	$keep = New-Object object[] $lines.Count

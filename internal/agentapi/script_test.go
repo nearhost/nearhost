@@ -2859,6 +2859,9 @@ func sessionTargets(t *testing.T, shell scriptShell, home string) (*fakePasser, 
 	deletes, front := countCalls(t, home, http.MethodDelete, "/v1/passthroughs")
 	env := []string{fakeSSH(t, shell, home), "NEARHOST_SOCKET=" + front}
 	agent := append(append([]string{}, env...), claudeEnv...)
+	// Closing has 2.5 seconds, which a loaded Windows runner can take just
+	// to start the fake ssh.cmd twice; the cut-off has its own tests.
+	env = append(env, "NEARHOST_CLOSE_WAIT_MS=20000")
 	for i, on := range []string{"", "apollo", "leto"} {
 		args := []string{"passthrough", strconv.Itoa(3000 + i)}
 		if on != "" {
