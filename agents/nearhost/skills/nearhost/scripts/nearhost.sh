@@ -1155,9 +1155,13 @@ close_win() {
 close_session() {
 	marker="$(state_dir)/sessions/$1"
 	[ -f "$marker" ] || return 0
-	# plan holds a word per line of the marker: the pid closing it, or - for
-	# a line that names no target and is dropped.
+	# plan holds a word per line of the marker: the pid closing it, - for a
+	# line that names no target and is dropped, or w for a Windows host's,
+	# kept for its closer. read holds the lines in the same order, as they
+	# were read: the marker itself may change meanwhile, as a closer in the
+	# background removes its line.
 	plan=""
+	read=""
 	running=""
 	wins=""
 	# shellcheck disable=SC2094 # claim_close makes a directory beside the marker, and writes nothing to it.
@@ -1190,6 +1194,8 @@ close_session() {
 			;;
 		esac
 		plan="$plan $job"
+		read="$read$line
+"
 		case $job in
 		- | w) ;;
 		*) running="$running $job" ;;
@@ -1242,7 +1248,9 @@ close_session() {
 		esac
 		done="$done$line
 "
-	done <"$marker"
+	done <<EOF
+$read
+EOF
 	for job in $extra; do
 		wait "$job"
 	done
