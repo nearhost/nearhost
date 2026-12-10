@@ -691,11 +691,15 @@ run_on() {
 
 # windows_banner SSH HOST succeeds when HOST's sshd announces Windows'
 # OpenSSH, OpenSSH_for_Windows, in the banner ssh -v shows: the same in
-# every language Windows speaks.
+# every language Windows speaks. ssh -v names this machine's own client
+# first, OpenSSH_for_Windows on a Windows laptop, and then each host's
+# software as "remote software version", a jump host's before the
+# target's: only the last of those is HOST's.
 windows_banner() {
 	wb=$("$1" -v -o BatchMode=yes -o ConnectTimeout=5 -- "$2" exit </dev/null 2>&1) || :
+	wb=$(printf '%s\n' "$wb" | sed -n 's/.*remote software version //p' | sed -n '$p')
 	case $wb in
-	*OpenSSH_for_Windows*) return 0 ;;
+	OpenSSH_for_Windows*) return 0 ;;
 	esac
 	return 1
 }

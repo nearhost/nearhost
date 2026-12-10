@@ -1113,14 +1113,21 @@ function Invoke-Windows([string]$Ssh, [string]$OnHost, [string[]]$Arguments) {
 
 # Test-WindowsBanner says whether OnHost's sshd announces Windows' OpenSSH,
 # OpenSSH_for_Windows, in the banner ssh -v shows: windows_banner in
-# nearhost.sh.
+# nearhost.sh. ssh -v names this machine's own client first, which on
+# Windows is OpenSSH_for_Windows too, then each host's software as
+# "remote software version", a jump host's before the target's: only the
+# last of those is OnHost's.
 function Test-WindowsBanner([string]$Ssh, [string]$OnHost) {
 	try {
 		$run = Wait-Native (Start-Native $Ssh "-v -o BatchMode=yes -o ConnectTimeout=5 -- $OnHost exit" ([byte[]]@()))
 	} catch {
 		return $false
 	}
-	return ([string]$run.Err).Contains('OpenSSH_for_Windows')
+	$found = [regex]::Matches([string]$run.Err, 'remote software version (\S+)')
+	if ($found.Count -eq 0) {
+		return $false
+	}
+	return $found[$found.Count - 1].Groups[1].Value.StartsWith('OpenSSH_for_Windows')
 }
 
 # Invoke-On runs nearhost.sh's Arguments on OnHost over SSH, with the

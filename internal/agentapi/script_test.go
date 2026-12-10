@@ -2205,6 +2205,7 @@ func shWord(s string) string {
 // its home folder. ssh notes each command it is given in home/ssh-cmds and
 // answers sh -s as PowerShell 7 does, that sh is not recognized, or with
 // $FAKE_WIN_SH_ERR, as a Windows in another language does; asked -v, it
+// prints a POSIX client's line and a POSIX jump host's banner, then
 // announces OpenSSH_for_Windows on stderr, as Windows' sshd does. scp notes
 // its arguments in home/scp-args and copies to hera's .nearhost, failing
 // while there is none; winMkdir makes it. For winRun, ssh notes the
@@ -2247,6 +2248,8 @@ done
 shift
 printf '%s\n' "$*" >>`+shWord(filepath.Join(home, "ssh-cmds"))+`
 if [ -n "$verbose" ]; then
+	echo 'OpenSSH_9.6p1, OpenSSL 3.0.13 30 Jan 2024' >&2
+	echo 'debug1: Remote protocol version 2.0, remote software version OpenSSH_9.6' >&2
 	echo 'debug1: Remote protocol version 2.0, remote software version OpenSSH_for_Windows_9.5' >&2
 fi
 if [ "$*" = 'sh -s' ]; then
@@ -2463,9 +2466,15 @@ func TestScriptOnALocalisedWindowsHostKnowsItByTheBanner(t *testing.T) {
 // failure and its output are the script's, and pass through.
 func TestScriptOnAHostWhoseShFailsStaysPOSIX(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell scriptShell) {
-		for _, tc := range []struct{ name, software, out string }{
-			{"POSIX", "OpenSSH_9.6", ""},
-			{"Windows with sh", "OpenSSH_for_Windows_9.5", `{"error":"x"}`},
+		// ssh -v names the local client first, which on a Windows laptop is
+		// OpenSSH_for_Windows too, then each host's software, a jump host's
+		// before the target's.
+		const local = "OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2"
+		const remote = "debug1: Remote protocol version 2.0, remote software version "
+		for _, tc := range []struct{ name, banner, out string }{
+			{"POSIX", local + "\n" + remote + "OpenSSH_9.6", ""},
+			{"POSIX behind a Windows jump host", local + "\n" + remote + "OpenSSH_for_Windows_9.5\n" + remote + "OpenSSH_9.6", ""},
+			{"Windows with sh", local + "\n" + remote + "OpenSSH_for_Windows_9.5", `{"error":"x"}`},
 		} {
 			home := shortDir(t)
 			path := fakeSSHWith(t, shell, home, `verbose=
@@ -2481,7 +2490,7 @@ done
 shift
 printf '%s\n' "$*" >>`+shWord(filepath.Join(home, "ssh-cmds"))+`
 if [ -n "$verbose" ]; then
-	echo 'debug1: Remote protocol version 2.0, remote software version `+tc.software+`' >&2
+	printf '%s\n' `+shWord(tc.banner)+` >&2
 	exit 0
 fi
 cat >/dev/null
