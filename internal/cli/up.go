@@ -97,7 +97,7 @@ type bindEnv struct {
 // lookup it shares with the interface and doctor.
 func systemUp(lookup hosts.Lookup) upBackend {
 	return upBackend{
-		herdr:  systemHerdrCatchUp(runtime.GOOS),
+		herdr:  systemHerdrCatchUp(),
 		trust:  systemTrust(),
 		lookup: lookup,
 		ensureHosts: func(ctx context.Context, aliases []string) error {
