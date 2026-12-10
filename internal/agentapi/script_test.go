@@ -2246,7 +2246,8 @@ func shWord(s string) string {
 // answers sh -s as PowerShell 7 does, that sh is not recognized, or with
 // $FAKE_WIN_SH_ERR, as a Windows in another language does; asked -v, it
 // prints a POSIX client's line and a POSIX jump host's banner, then
-// announces OpenSSH_for_Windows on stderr, as Windows' sshd does. scp notes
+// announces OpenSSH_for_Windows, as Windows' sshd does, on stderr or in
+// the file -E names. scp notes
 // its arguments in home/scp-args and copies to hera's .nearhost, failing
 // while there is none; winMkdir makes it. For winRun, ssh notes the
 // arguments' word in home/win-b64 and runs run, with the word in $B64 and
@@ -2276,11 +2277,13 @@ fi
 cp "$1" `+shWord(ps1)+`
 `)
 	return fakeSSHWith(t, shell, home, `verbose=
+log=
 while [ $# -gt 0 ]; do
 	case $1 in
 	-o) shift 2 ;;
 	--) shift; break ;;
 	-v) verbose=1; shift ;;
+	-E) log=$2; shift 2 ;;
 	-*) shift ;;
 	*) break ;;
 	esac
@@ -2288,9 +2291,11 @@ done
 shift
 printf '%s\n' "$*" >>`+shWord(filepath.Join(home, "ssh-cmds"))+`
 if [ -n "$verbose" ]; then
-	echo 'OpenSSH_9.6p1, OpenSSL 3.0.13 30 Jan 2024' >&2
-	echo 'debug1: Remote protocol version 2.0, remote software version OpenSSH_9.6' >&2
-	echo 'debug1: Remote protocol version 2.0, remote software version OpenSSH_for_Windows_9.5' >&2
+	{
+		echo 'OpenSSH_9.6p1, OpenSSL 3.0.13 30 Jan 2024'
+		echo 'debug1: Remote protocol version 2.0, remote software version OpenSSH_9.6'
+		echo 'debug1: Remote protocol version 2.0, remote software version OpenSSH_for_Windows_9.5'
+	} >>"${log:-/dev/stderr}"
 fi
 if [ "$*" = 'sh -s' ]; then
 	cat >/dev/null
@@ -2518,11 +2523,13 @@ func TestScriptOnAHostWhoseShFailsStaysPOSIX(t *testing.T) {
 		} {
 			home := shortDir(t)
 			path := fakeSSHWith(t, shell, home, `verbose=
+log=
 while [ $# -gt 0 ]; do
 	case $1 in
 	-o) shift 2 ;;
 	--) shift; break ;;
 	-v) verbose=1; shift ;;
+	-E) log=$2; shift 2 ;;
 	-*) shift ;;
 	*) break ;;
 	esac
@@ -2530,7 +2537,7 @@ done
 shift
 printf '%s\n' "$*" >>`+shWord(filepath.Join(home, "ssh-cmds"))+`
 if [ -n "$verbose" ]; then
-	printf '%s\n' `+shWord(tc.banner)+` >&2
+	printf '%s\n' `+shWord(tc.banner)+` >>"${log:-/dev/stderr}"
 	exit 0
 fi
 cat >/dev/null

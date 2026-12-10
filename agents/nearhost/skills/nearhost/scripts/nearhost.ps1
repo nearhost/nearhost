@@ -1116,14 +1116,32 @@ function Invoke-Windows([string]$Ssh, [string]$OnHost, [string[]]$Arguments) {
 # nearhost.sh. ssh -v names this machine's own client first, which on
 # Windows is OpenSSH_for_Windows too, then each host's software as
 # "remote software version", a jump host's before the target's: only the
-# last of those is OnHost's.
+# last of those is OnHost's. The log goes to a file with -E: Windows' ssh,
+# started with its stderr a pipe, may never exit once -v writes there. A
+# host that does not answer within 15 seconds says nothing.
 function Test-WindowsBanner([string]$Ssh, [string]$OnHost) {
+	$text = ''
+	$log = ''
 	try {
-		$run = Wait-Native (Start-Native $Ssh "-v -o BatchMode=yes -o ConnectTimeout=5 -- $OnHost exit" ([byte[]]@()))
+		$log = [IO.Path]::GetTempFileName()
+		$run = Start-Native $Ssh "-v -E `"$log`" -o BatchMode=yes -o ConnectTimeout=5 -- $OnHost exit" ([byte[]]@())
+		if (-not $run.Process.WaitForExit(15000)) {
+			try {
+				$run.Process.Kill()
+			} catch {
+				$null = $_
+			}
+			return $false
+		}
+		$text = [IO.File]::ReadAllText($log)
 	} catch {
 		return $false
+	} finally {
+		if ($log) {
+			Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
+		}
 	}
-	$found = [regex]::Matches([string]$run.Err, 'remote software version (\S+)')
+	$found = [regex]::Matches($text, 'remote software version (\S+)')
 	if ($found.Count -eq 0) {
 		return $false
 	}
