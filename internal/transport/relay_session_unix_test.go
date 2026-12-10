@@ -130,15 +130,17 @@ func TestWindowsServerRelayReportsATakenPort(t *testing.T) {
 	if f := s.Forwards(); len(f) != 0 {
 		t.Fatalf("Forwards = %v after a failure", f)
 	}
-	if n := strings.Count(readLog(t, log), "-O cancel -L "); n != 2 {
-		t.Fatalf("%d cancels, want 2:\n%s", n, readLog(t, log))
+	// Each forward is cancelled before it is made, and again once the
+	// relay failed.
+	if n := strings.Count(readLog(t, log), "-O cancel -L "); n != 4 {
+		t.Fatalf("%d cancels, want 4:\n%s", n, readLog(t, log))
 	}
 }
 
 // A relay made for a master whose relays have been closed is not kept.
 func TestARelayForAClosedMasterIsNotKept(t *testing.T) {
 	remote := ipv6App(t)
-	s, _ := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
+	s, log := newFakeSession(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
 	connected(t, s)
 	s.closeRelays() // as the master's end does, without fwdMu
 	local := freePort(t)
@@ -146,4 +148,13 @@ func TestARelayForAClosedMasterIsNotKept(t *testing.T) {
 		t.Fatal("AddForward kept a relay for a closed master")
 	}
 	wantRefused(t, local)
+	// Its forwards are cancelled before their sockets go, so the master
+	// keeps none listening at a socket that is gone.
+	l := readLog(t, log)
+	for _, leg := range relayLegs(s, local, remote) {
+		cancel := strings.Replace(leg, "-O forward", "-O cancel", 1)
+		if strings.LastIndex(l, cancel) < strings.Index(l, leg) {
+			t.Fatalf("no %q after the forward in:\n%s", cancel, l)
+		}
+	}
 }

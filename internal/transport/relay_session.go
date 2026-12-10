@@ -51,10 +51,14 @@ func (s *Session) applyForward(ctx context.Context, local, remote int) error {
 	for family := range 2 {
 		sr.paths[family] = filepath.Join(dir, strconv.Itoa(local)+"."+strconv.Itoa(4+2*family))
 		sr.specs[family] = sr.paths[family] + ":" + relayTarget(family, remote)
-		// One a master that has gone left behind would refuse the bind.
+		// A forward the master still has for the spec, from a pass whose
+		// relay was not kept, would make it answer "found existing
+		// forwarding" while its socket is gone: it is cancelled first. A
+		// socket a master that has gone left behind would refuse the bind.
+		s.controlSpec(ctx, "cancel", sr.specs[family])
 		os.Remove(sr.paths[family])
 		if err := s.controlSpec(ctx, "forward", sr.specs[family]); err != nil {
-			s.cancelLegs(ctx, sr, family)
+			s.cancelLegs(ctx, sr, family, false)
 			return fmt.Errorf("forward %s: %w", relaySpec(local, remote), err)
 		}
 	}
@@ -62,7 +66,7 @@ func (s *Session) applyForward(ctx context.Context, local, remote int) error {
 		s.Logf("%s: "+format, append([]any{s.Name}, args...)...)
 	})
 	if err != nil {
-		s.cancelLegs(ctx, sr, 2)
+		s.cancelLegs(ctx, sr, 2, false)
 		return fmt.Errorf("forward %s: %w", relaySpec(local, remote), err)
 	}
 	sr.r = r
@@ -76,7 +80,9 @@ func (s *Session) applyForward(ctx context.Context, local, remote int) error {
 	s.mu.Unlock()
 	if gone {
 		r.close()
-		sr.removeSockets()
+		// Most likely the master has gone, and the cancels fail; if it has
+		// not, its forwards are not left listening at sockets now gone.
+		s.cancelLegs(ctx, sr, 2, true)
 		return fmt.Errorf("forward %s: the connection to the server ended", relaySpec(local, remote))
 	}
 	s.Logf("%s: forward %s via %s and %s", s.Name, relaySpec(local, remote), sr.paths[relayIPv4], sr.paths[relayIPv6])
@@ -102,12 +108,12 @@ func (sr *sessionRelay) removeSockets() {
 	}
 }
 
-// cancelLegs cancels the first n of sr's forwards on the master and removes
-// the sockets. A cancel that fails is logged: the forward goes with the
-// master in any case.
-func (s *Session) cancelLegs(ctx context.Context, sr *sessionRelay, n int) {
+// cancelLegs cancels the first n of sr's forwards on the master, then
+// removes the sockets. A cancel that fails is logged unless quiet: the
+// forward goes with the master in any case.
+func (s *Session) cancelLegs(ctx context.Context, sr *sessionRelay, n int, quiet bool) {
 	for family := range n {
-		if err := s.controlSpec(ctx, "cancel", sr.specs[family]); err != nil {
+		if err := s.controlSpec(ctx, "cancel", sr.specs[family]); err != nil && !quiet {
 			s.Logf("%s: %v", s.Name, err)
 		}
 	}
@@ -117,7 +123,7 @@ func (s *Session) cancelLegs(ctx context.Context, sr *sessionRelay, n int) {
 // cancelRelay closes sr and cancels its forwards.
 func (s *Session) cancelRelay(ctx context.Context, sr *sessionRelay) {
 	sr.r.close()
-	s.cancelLegs(ctx, sr, 2)
+	s.cancelLegs(ctx, sr, 2, false)
 	s.Logf("%s: cancel %s", s.Name, relaySpec(sr.r.local, sr.r.remote))
 }
 

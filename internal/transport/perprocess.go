@@ -64,6 +64,9 @@ type perProcess struct {
 	// listen is netbind.Listen, for the check that a forward's local port is
 	// free before its ssh starts. Tests replace it.
 	listen func(network, address string) (net.Listener, error)
+	// freePort is FreePort, for the ports of a relay's forwards. Tests
+	// replace it.
+	freePort func() (int, error)
 
 	// winKnown is whether windows says if the server of the link being
 	// made, or up, runs Windows; both are reset for each link.
@@ -82,6 +85,7 @@ func newPerProcess(c Config) *perProcess {
 		forwards:    map[string]*perProcessForward{},
 		launchSlots: make(chan struct{}, maxForwardLaunches),
 		listen:      netbind.Listen,
+		freePort:    FreePort,
 	}
 	p.init(c.Name, c.Host)
 	p.clock = c.Clock.withDefaults()

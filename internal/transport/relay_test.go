@@ -354,3 +354,41 @@ func TestRelayCloseEndsItsConnections(t *testing.T) {
 		t.Fatal("still listening")
 	}
 }
+
+// A client that leaves having said nothing, as a browser's spare
+// connection does, has the app close after it: that is not the app
+// failing. The relay keeps the address it learned, tries nothing else,
+// and logs nothing.
+func TestRelayIgnoresAClientThatSaidNothing(t *testing.T) {
+	fake := &fakeLegs{addrs: [2]string{"", echoApp(t)}}
+	r, book := newTestRelay(t, fake, time.Second)
+	if got := ask(t, r, "learn"); got != "echo: learn\n" {
+		t.Fatalf("got %q", got)
+	}
+	empty := func() string {
+		fake.set("", fake.addrs[1])
+		c := relayConn(t, r)
+		c.(*net.TCPConn).CloseWrite()
+		wantClosed(t, c)
+		return fake.dials()
+	}
+	if got := empty(); got != "::1" {
+		t.Fatalf("an empty client dialed %s, want ::1", got)
+	}
+	fake.set("", fake.addrs[1])
+	if got := ask(t, r, "real"); got != "echo: real\n" {
+		t.Fatalf("got %q", got)
+	}
+	if got := fake.dials(); got != "::1" {
+		t.Fatalf("the real request dialed %s, want ::1 alone", got)
+	}
+	// Before it has learned, 127.0.0.1's close can come before the
+	// client's: ::1 is then tried too, and closes after the client.
+	r.learned.Store(relayUnknown)
+	if got := empty(); got != "127.0.0.1" && got != "127.0.0.1 ::1" {
+		t.Fatalf("an empty client dialed %s before the relay learned", got)
+	}
+	if b := book.String(); b != "" {
+		t.Fatalf("logged:\n%s", b)
+	}
+}

@@ -236,3 +236,44 @@ func TestPerProcessPOSIXServerForwardKeepsTheLocalForward(t *testing.T) {
 		t.Fatalf("want the -L alone in:\n%s", readLog(t, p.log))
 	}
 }
+
+// Picked ports that come out the same every time fail the launch, rather
+// than launch nothing and say it worked.
+func TestPerProcessRelayNeedsTwoPorts(t *testing.T) {
+	p := newTestPerProcess(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
+	same := freePort(t)
+	p.freePort = func() (int, error) { return same, nil }
+	f := &perProcessForward{local: freePort(t), remote: 80, relayed: true}
+	defer p.closeRelay(f)
+	proc, up, err := p.launchForward(t.Context(), f)
+	if err == nil || proc != nil || up != ([2]int{}) {
+		t.Fatalf("launchForward = %v, %v, %v; want an error", proc, up, err)
+	}
+}
+
+// A relay whose port is taken when the link comes up is retried, and says
+// its port is refused, as a -L whose bind failed does; once the port is
+// free it listens and answers.
+func TestPerProcessRelayRetriesATakenPort(t *testing.T) {
+	remote := ipv6App(t)
+	p := newTestPerProcess(t, "FAKE_SSH_SOFTWARE=OpenSSH_for_Windows_9.5")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := ln.Addr().(*net.TCPAddr).Port
+	if err := p.AddForward(t.Context(), local, remote); err != nil {
+		t.Fatal(err)
+	}
+	p.Start()
+	waitPerProcessConnected(t, p)
+	if st, fs := p.ForwardStates(); len(fs) != 1 || fs[0].Applied || !fs[0].Retrying || !fs[0].PortRefused {
+		t.Fatalf("with the port taken, ForwardStates = %s", forwardStatesString(st, fs))
+	}
+	ln.Close()
+	waitFor(t, 5*time.Second, func() bool {
+		_, fs := p.ForwardStates()
+		return len(fs) == 1 && fs[0].Applied
+	}, "the relay once its port is free")
+	wantEcho(t, local, "free")
+}

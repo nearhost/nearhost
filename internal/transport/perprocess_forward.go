@@ -40,6 +40,10 @@ type perProcessForward struct {
 	// up; nil and zero otherwise.
 	relay *relay
 	up    [2]int
+	// relayed is whether f is carried by a relay, as the server of the
+	// link runs Windows. Its launch makes the relay if it has none, so one
+	// whose port is taken is retried as a -L whose bind failed is.
+	relayed bool
 }
 
 // AddForward records a desired -L forward and, while connected, starts the
@@ -72,16 +76,10 @@ func (p *perProcess) AddForward(ctx context.Context, localPort, remotePort int) 
 	if !connected {
 		return nil
 	}
-	if p.serverWindows(ctx) {
-		if err := p.listenRelay(f); err != nil {
-			if !existed {
-				p.mu.Lock()
-				delete(p.forwards, key)
-				p.mu.Unlock()
-			}
-			return err
-		}
-	}
+	windows := p.serverWindows(ctx)
+	p.mu.Lock()
+	f.relayed = windows
+	p.mu.Unlock()
 	first := p.superviseLocked(linkCtx, f, false)
 	var err error
 	select {
@@ -226,22 +224,16 @@ func (p *perProcess) markConnected(linkCtx context.Context) bool {
 	todo := p.sortedForwardsLocked()
 	p.mu.Unlock()
 	windows := len(todo) > 0 && p.serverWindows(linkCtx)
+	p.mu.Lock()
+	for _, f := range todo {
+		f.relayed = windows
+	}
+	p.mu.Unlock()
 	firsts := make([]<-chan error, len(todo))
 	for i, f := range todo {
-		if windows {
-			if err := p.listenRelay(f); err != nil {
-				if linkCtx.Err() == nil {
-					p.Logf("%s: reapply failed: %v", p.Name, err)
-				}
-				continue
-			}
-		}
 		firsts[i] = p.superviseLocked(linkCtx, f, true)
 	}
 	for i := range todo {
-		if firsts[i] == nil {
-			continue
-		}
 		if err := <-firsts[i]; err != nil {
 			if linkCtx.Err() == nil {
 				p.Logf("%s: reapply failed: %v", p.Name, err)
@@ -486,21 +478,27 @@ func (p *perProcess) checkLocalPort(local int) error {
 // failure to bind f's local port is a *portRefusedError.
 func (p *perProcess) launchForward(ctx context.Context, f *perProcessForward) (*sshProc, [2]int, error) {
 	p.mu.Lock()
-	relayed := f.relay != nil
+	relayed, listening := f.relayed, f.relay != nil
 	p.mu.Unlock()
 	if !relayed {
 		proc, err := p.launchListener(ctx, []int{f.local}, "-L", forwardSpec(f.local, f.remote))
 		return proc, [2]int{}, err
 	}
+	if !listening {
+		if err := p.listenRelay(f); err != nil {
+			return nil, [2]int{}, err // a *portRefusedError for f's own port
+		}
+	}
 	// The ports are picked here, and one may be taken before ssh binds it:
 	// it is tried once more with others. It is no fault of f's own port.
-	var err error
+	err := errors.New("no two free loopback ports for the relay's forwards")
 	for range 2 {
 		var up [2]int
 		var specs []string
 		for family := range 2 {
-			if up[family], err = FreePort(); err != nil {
-				return nil, [2]int{}, err
+			var perr error
+			if up[family], perr = p.freePort(); perr != nil {
+				return nil, [2]int{}, perr
 			}
 			specs = append(specs, "-L", fmt.Sprintf("127.0.0.1:%d:%s", up[family], relayTarget(family, f.remote)))
 		}
@@ -595,7 +593,7 @@ func (p *perProcess) serverWindows(ctx context.Context) bool {
 func (p *perProcess) specOf(f *perProcessForward) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if f.relay != nil {
+	if f.relayed {
 		return relaySpec(f.local, f.remote)
 	}
 	return forwardSpec(f.local, f.remote)

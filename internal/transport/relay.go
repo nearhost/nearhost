@@ -356,6 +356,12 @@ func (r *relay) pick(client net.Conn, cr *clientReader) (up net.Conn, pending <-
 					return c, writing
 				}
 				r.drop(c)
+				if inDone && !stay && len(said) == 0 {
+					// The client left having said nothing, as a browser's
+					// spare connection does, and the app closed after it:
+					// that says nothing of the app.
+					return nil, nil
+				}
 				if learned != relayUnknown {
 					// The address that answered no longer does: the client
 					// is told, and the next connection tries both again.
