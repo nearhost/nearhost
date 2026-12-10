@@ -435,8 +435,12 @@ func (p *perProcess) connect(ctx context.Context, withAgent bool) (end linkEnd, 
 	defer func() {
 		p.mu.Lock()
 		p.link, p.linkStderr = nil, nil
+		written := p.agentAddr != ""
 		p.agentPath, p.agentAddr = "", "" // the server drops it with the link
 		p.mu.Unlock()
+		if written {
+			p.removeAgentAddr(ag.addrPath)
+		}
 	}()
 
 	// The link has connectTimeout to get ready. With the agent socket to
@@ -551,10 +555,13 @@ func (p *perProcess) linkUp(ctx context.Context, link *sshProc, remote string) b
 }
 
 // agentLink is the agent forward of the link about to launch: -R
-// remote:local. On a Windows server remote is a port the server picks, and
-// addrPath the file in ~/.nearhost its address goes in.
+// remote:local. On a Windows server remote is a port the server picks,
+// addrPath the file in ~/.nearhost its address goes in, and token what
+// goes beside it.
 type agentLink struct {
 	remote, local, addrPath string
+	// token is written beside addrPath with the address.
+	token string
 }
 
 // readyAgent readies the agent socket on the server for the link about to
@@ -607,15 +614,23 @@ func (p *perProcess) readyLoopback(ctx context.Context, f AgentForward) agentLin
 		p.setLoopbackErr(fmt.Errorf("listen for agents on a loopback port: %w", err), AgentNotReady)
 		return agentLink{}
 	}
-	addrPath, err := prepareAddrWith(ctx, p.OpenSFTP, p.Name, f.Name, token)
+	addrPath, err := prepareAddrWith(ctx, p.OpenSFTP, p.Name, f)
 	if ctx.Err() != nil {
+		return agentLink{}
+	}
+	if errors.Is(err, ErrThisMachine) {
+		p.mu.Lock()
+		p.agentPath, p.agentErr, p.agentProblem, p.agentAddr = "", "", AgentOK, ""
+		p.agentLoopback = false
+		p.mu.Unlock()
+		p.Logf("%s: agents here reach nearhost on this machine's own socket", p.Name)
 		return agentLink{}
 	}
 	if err != nil {
 		p.setLoopbackErr(err, AgentNotReady)
 		return agentLink{}
 	}
-	return agentLink{remote: loopbackListen, local: local, addrPath: addrPath}
+	return agentLink{remote: loopbackListen, local: local, addrPath: addrPath, token: token}
 }
 
 // agentAddrReady writes the address of the port a Windows server picked
@@ -627,7 +642,7 @@ func (p *perProcess) agentAddrReady(ctx context.Context, ag agentLink, port int)
 		return ""
 	}
 	addr := "127.0.0.1:" + strconv.Itoa(port)
-	if err := writeAddrWith(ctx, p.OpenSFTP, ag.addrPath, addr); err != nil {
+	if err := writeAddrWith(ctx, p.OpenSFTP, ag.addrPath, addr, ag.token); err != nil {
 		if ctx.Err() == nil {
 			p.setLoopbackErr(err, AgentNotReady)
 		}
@@ -637,6 +652,24 @@ func (p *perProcess) agentAddrReady(ctx context.Context, ag agentLink, port int)
 	p.agentPath, p.agentErr, p.agentProblem, p.agentAddr = ag.addrPath, "", AgentOK, addr
 	p.mu.Unlock()
 	return addr + ", written in " + ag.addrPath
+}
+
+// removeAgentAddrWait bounds removeAgentAddr, so a server that cannot be
+// reached holds up a stop or the next connect only that long.
+const removeAgentAddrWait = 5 * time.Second
+
+// removeAgentAddr removes the .addr, and the .token beside it, that the
+// link that has just ended left on a Windows server, so no agent sends the
+// token to a port that is now nobody's, or another account's. It is best
+// effort, over a connection of its own: the link has gone, and with a
+// server that cannot be reached the next connect replaces both files
+// anyway, and the token they held is refused from then on.
+func (p *perProcess) removeAgentAddr(addrPath string) {
+	ctx, cancel := context.WithTimeout(context.Background(), removeAgentAddrWait)
+	defer cancel()
+	if err := removeAddrWith(ctx, p.OpenSFTP, addrPath); err != nil {
+		p.Logf("%s: %v", p.Name, err)
+	}
 }
 
 // setAgentErr notes and logs why agents on the server cannot reach

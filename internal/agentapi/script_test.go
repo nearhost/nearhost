@@ -800,6 +800,89 @@ func TestScriptCloseAsksWindowsSocketsInGitBash(t *testing.T) {
 	}
 }
 
+// gitBashBin is a directory with a uname that says os, a curl that logs its
+// arguments and any body it reads on stdin before it runs the real curl,
+// and, when cygpath is set, a cygpath that puts C: before a path, as Git
+// Bash's turns /c/Users/x into C:/Users/x.
+func gitBashBin(t *testing.T, os_ string, cygpath bool) (dir, log string) {
+	t.Helper()
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip("curl is not installed")
+	}
+	dir = shortDir(t)
+	log = filepath.Join(dir, "curl.log")
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("uname", "echo "+os_+"\n")
+	write("curl", `printf '%s\n' "$*" >> "`+log+`"
+case " $* " in
+*" @- "*)
+	body=$(cat)
+	printf '%s\n' "$body" >> "`+log+`"
+	printf '%s' "$body" | exec "`+curl+`" "$@"
+	;;
+esac
+exec "`+curl+`" "$@"
+`)
+	if cygpath {
+		write("cygpath", `[ "$1" = -m ] || exit 1
+printf 'C:%s\n' "$2"
+`)
+	}
+	return dir, log
+}
+
+// Git Bash on a Windows server sees C:\Users\x as /c/Users/x, which the
+// core does not take: status, propose and open send C:/Users/x instead.
+// Elsewhere, and in Git Bash without cygpath or pwd -W, paths go as they are.
+func TestScriptSendsWindowsPathsFromGitBash(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fakes a Git Bash with sh")
+	}
+	for _, tc := range []struct {
+		uname   string
+		cygpath bool
+		drive   string
+	}{{"MINGW64_NT-10.0", true, "C:"}, {"MSYS_NT-10.0", true, "C:"}, {"MINGW64_NT-10.0", false, ""}, {"Linux", true, ""}} {
+		t.Run(fmt.Sprintf("%s cygpath=%v", tc.uname, tc.cygpath), func(t *testing.T) {
+			home := shortDir(t)
+			docScript(t, home, config.LocalServer, true)
+			bin, log := gitBashBin(t, tc.uname, tc.cygpath)
+			env := append([]string{"PATH=" + bin + ":/usr/bin:/bin"}, claudeEnv...)
+			app := filepath.Join(home, "app")
+			real := filepath.Join(realDir(t, home), "app")
+			doc := docFile(t, app, "plan.md")
+			ceiling := "GIT_CEILING_DIRECTORIES=" + filepath.Dir(realDir(t, home))
+
+			shScript.run(t, home, env, "status", app)
+			shScript.run(t, home, env, "propose", app)
+			shScript.run(t, home, append([]string{ceiling}, env...), "open", doc)
+			data, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(data)
+			for _, want := range []string{
+				"path=" + tc.drive + app + " ",
+				"real=" + tc.drive + real + " ",
+				`{"path":"` + tc.drive + app + `","real":"` + tc.drive + real + `"`,
+				`{"path":"` + tc.drive + real + `/plan.md","root":"` + tc.drive + real + `"`,
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("curl log lacks %q:\n%s", want, got)
+				}
+			}
+			if tc.drive == "" && strings.Contains(got, "C:") {
+				t.Errorf("curl log has a drive:\n%s", got)
+			}
+		})
+	}
+}
+
 func TestScriptFollowsAPassthroughToItsCore(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell scriptShell) {
 		home := shortDir(t)
@@ -877,6 +960,46 @@ func TestScriptClosesASessionOnEveryCore(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(dir, "s1")); !os.IsNotExist(err) {
 			t.Fatalf("marker left: %v", err)
+		}
+	})
+}
+
+// A marker whose new version cannot be written stays as it was: it is
+// replaced only by a version that was written whole, never emptied, and
+// what it holds is tried again.
+func TestScriptCloseKeepsTheMarkerWhenItCannotRewriteIt(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		recordingSocket(t, home, "aaaaaa", http.StatusNoContent)
+		recordingSocket(t, home, "bbbbbb", http.StatusBadGateway)
+		dir := filepath.Join(home, ".local", "state", "nearhost", "sessions")
+		os.MkdirAll(dir, 0o700)
+		marker := filepath.Join(dir, "s1")
+		want := sockPath(home, "aaaaaa") + "\n" + sockPath(home, "bbbbbb") + "\n"
+		os.WriteFile(marker, []byte(want), 0o600)
+		// The new version's place is taken by a folder that is not empty.
+		if err := os.MkdirAll(filepath.Join(marker+".new", "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if r := shell.run(t, home, nil, "passthrough-close", "--session", "s1"); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		if got, err := os.ReadFile(marker); err != nil || string(got) != want {
+			t.Fatalf("the marker holds %q (%v), want it as it was, %q", got, err, want)
+		}
+		if _, err := os.Stat(marker + ".lock"); !os.IsNotExist(err) {
+			t.Fatalf("the lock was left: %v", err)
+		}
+		// With the way clear, the closed line goes and the other stays.
+		os.RemoveAll(marker + ".new")
+		if r := shell.run(t, home, nil, "passthrough-close", "--session", "s1"); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		if got, err := os.ReadFile(marker); err != nil || string(got) != sockPath(home, "bbbbbb")+"\n" {
+			t.Fatalf("the marker holds %q (%v), want only bbbbbb's line", got, err)
+		}
+		if _, err := os.Stat(marker + ".new"); !os.IsNotExist(err) {
+			t.Fatalf("the new version was left: %v", err)
 		}
 	})
 }
@@ -2203,7 +2326,11 @@ func shWord(s string) string {
 // fakeWindowsHost puts in home/bin an ssh and an scp that answer as those
 // of a Windows host, hera, whose default shell has no sh, sharing home as
 // its home folder. ssh notes each command it is given in home/ssh-cmds and
-// answers sh -s as PowerShell 7 does, that sh is not recognized. scp notes
+// answers sh -s as PowerShell 7 does, that sh is not recognized, or with
+// $FAKE_WIN_SH_ERR, as a Windows in another language does; asked -v, it
+// prints a POSIX client's line and a POSIX jump host's banner, then
+// announces OpenSSH_for_Windows, as Windows' sshd does, on stderr or in
+// the file -E names. scp notes
 // its arguments in home/scp-args and copies to hera's .nearhost, failing
 // while there is none; winMkdir makes it. For winRun, ssh notes the
 // arguments' word in home/win-b64 and runs run, with the word in $B64 and
@@ -2232,20 +2359,34 @@ if [ ! -d `+shWord(dir)+` ]; then
 fi
 cp "$1" `+shWord(ps1)+`
 `)
-	return fakeSSHWith(t, shell, home, `while [ $# -gt 0 ]; do
+	return fakeSSHWith(t, shell, home, `verbose=
+log=
+while [ $# -gt 0 ]; do
 	case $1 in
 	-o) shift 2 ;;
 	--) shift; break ;;
+	-v) verbose=1; shift ;;
+	-E) log=$2; shift 2 ;;
 	-*) shift ;;
 	*) break ;;
 	esac
 done
 shift
 printf '%s\n' "$*" >>`+shWord(filepath.Join(home, "ssh-cmds"))+`
+if [ -n "$verbose" ]; then
+	{
+		echo 'OpenSSH_9.6p1, OpenSSL 3.0.13 30 Jan 2024'
+		echo 'debug1: Remote protocol version 2.0, remote software version OpenSSH_9.6'
+		echo 'debug1: Remote protocol version 2.0, remote software version OpenSSH_for_Windows_9.5'
+	} >>"${log:-/dev/stderr}"
+fi
 if [ "$*" = 'sh -s' ]; then
 	cat >/dev/null
-	echo "sh: The term 'sh' is not recognized as a name of a cmdlet, function, script file, or executable program." >&2
+	echo "${FAKE_WIN_SH_ERR:-sh: The term 'sh' is not recognized as a name of a cmdlet, function, script file, or executable program.}" >&2
 	exit 1
+fi
+if [ "$*" = exit ]; then
+	exit 0
 fi
 if [ "$*" = `+shWord(winMkdir)+` ]; then
 	mkdir -p `+shWord(dir)+`
@@ -2426,6 +2567,86 @@ func TestScriptOnAWindowsHostSendsArgumentsWhole(t *testing.T) {
 	})
 }
 
+// A Windows host in another language says sh is not recognized in its own
+// words: --on knows it by the banner its sshd gives, OpenSSH_for_Windows,
+// and runs nearhost.ps1 there all the same.
+func TestScriptOnALocalisedWindowsHostKnowsItByTheBanner(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		heraHome(t, home)
+		env := append([]string{
+			fakeWindowsHost(t, shell, home, `echo '{"state":"open"}'; echo nearhost-exit:0`),
+			"FAKE_WIN_SH_ERR=sh : Der Begriff \"sh\" wurde nicht als Name eines Cmdlet, einer Funktion, einer Skriptdatei oder eines ausfuehrbaren Programms erkannt.",
+		}, claudeEnv...)
+		r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera")
+		if r.code != 0 || r.stdout != "{\"state\":\"open\"}\n" || strings.Contains(r.stderr, "Begriff") {
+			t.Fatalf("passthrough --on a German hera: %+v", r)
+		}
+		if got := winArgs(t, home); !slices.Equal(got[2:], []string{"passthrough", "3000"}) {
+			t.Fatalf("hera was sent %q", got)
+		}
+	})
+}
+
+// A POSIX host whose sh -s fails in words --on does not know is not taken
+// for Windows: its banner says so. Nor is a Windows host whose sh, as Git
+// for Windows' is, ran the script, which printed what it found: the
+// failure and its output are the script's, and pass through.
+func TestScriptOnAHostWhoseShFailsStaysPOSIX(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		// ssh -v names the local client first, which on a Windows laptop is
+		// OpenSSH_for_Windows too, then each host's software, a jump host's
+		// before the target's.
+		const local = "OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2"
+		const remote = "debug1: Remote protocol version 2.0, remote software version "
+		for _, tc := range []struct{ name, banner, out string }{
+			{"POSIX", local + "\n" + remote + "OpenSSH_9.6", ""},
+			{"POSIX behind a Windows jump host", local + "\n" + remote + "OpenSSH_for_Windows_9.5\n" + remote + "OpenSSH_9.6", ""},
+			{"Windows with sh", local + "\n" + remote + "OpenSSH_for_Windows_9.5", `{"error":"x"}`},
+		} {
+			home := shortDir(t)
+			path := fakeSSHWith(t, shell, home, `verbose=
+log=
+while [ $# -gt 0 ]; do
+	case $1 in
+	-o) shift 2 ;;
+	--) shift; break ;;
+	-v) verbose=1; shift ;;
+	-E) log=$2; shift 2 ;;
+	-*) shift ;;
+	*) break ;;
+	esac
+done
+shift
+printf '%s\n' "$*" >>`+shWord(filepath.Join(home, "ssh-cmds"))+`
+if [ -n "$verbose" ]; then
+	printf '%s\n' `+shWord(tc.banner)+` >>"${log:-/dev/stderr}"
+	exit 0
+fi
+cat >/dev/null
+[ -z `+shWord(tc.out)+` ] || echo `+shWord(tc.out)+`
+echo 'sh: kaputt' >&2
+exit 1
+`)
+			r := shell.run(t, home, append([]string{path}, claudeEnv...), "passthrough", "3000", "--on", "hera")
+			want := ""
+			if tc.out != "" {
+				want = tc.out + "\n"
+			}
+			if r.code != 1 || r.stdout != want || !strings.Contains(r.stderr, "sh: kaputt") {
+				t.Fatalf("%s: %+v", tc.name, r)
+			}
+			cmds, _ := os.ReadFile(filepath.Join(home, "ssh-cmds"))
+			if strings.Contains(string(cmds), "powershell") {
+				t.Fatalf("%s: ran nearhost.ps1:\n%s", tc.name, cmds)
+			}
+			if _, err := os.Stat(filepath.Join(home, "scp-args")); err == nil {
+				t.Fatalf("%s: copied nearhost.ps1", tc.name)
+			}
+		}
+	})
+}
+
 // A session marker's ssh-win line names a Windows host: its close goes
 // straight to nearhost.ps1 there, and counts only with nearhost-exit:0.
 func TestScriptClosesAWindowsOnSession(t *testing.T) {
@@ -2441,6 +2662,7 @@ func TestScriptClosesAWindowsOnSession(t *testing.T) {
 			if r.code != 0 || r.stdout != "" || r.stderr != "" {
 				t.Fatalf("%s: %+v", tc.run, r)
 			}
+			waitClosers(t, marker)
 			if cmds, err := os.ReadFile(filepath.Join(home, "ssh-cmds")); err != nil || !strings.HasPrefix(string(cmds), winRun(t)+" ") || strings.Count(string(cmds), "\n") != 1 {
 				t.Fatalf("%s: ssh ran %q: %v", tc.run, cmds, err)
 			}
@@ -2470,10 +2692,134 @@ func TestScriptClosesAWindowsOnSession(t *testing.T) {
 		if r := shell.run(t, home, env, "passthrough-close", "--session", "s1"); r.code != 0 || r.stdout != "" || r.stderr != "" {
 			t.Fatalf("close: %+v", r)
 		}
+		waitClosers(t, filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1"))
 		if len(p.closed()) != 1 {
 			t.Fatalf("closed %v", p.closed())
 		}
 		if _, err := os.Stat(filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1")); !os.IsNotExist(err) {
+			t.Fatalf("marker stayed: %v", err)
+		}
+	})
+}
+
+// waitClosers waits for the closers in the background that a session's
+// end handed marker's Windows lines to: each holds a claim beside the
+// marker until it ends.
+func waitClosers(t *testing.T, marker string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		claims, _ := filepath.Glob(marker + ".closing-*")
+		if len(claims) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the closers in the background did not end: %v", claims)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// hookBudget is how long a test lets shell's passthrough-close --session
+// take: the SessionEnd hook's 2.5 s for sh, and under the 4 s a slow close
+// takes for PowerShell, whose start alone takes most of 2.5 s on a cold
+// Windows machine.
+func hookBudget(shell scriptShell) time.Duration {
+	if shell.name == "sh" {
+		return 2500 * time.Millisecond
+	}
+	return 3500 * time.Millisecond
+}
+
+// A Windows host's close takes longer than the SessionEnd hook's budget:
+// the hook hands it to a closer in the background and returns at once,
+// and the closer finishes after the hook has gone, removing the line from
+// the marker once the host confirms it.
+func TestScriptClosesAWindowsOnSessionInTheBackground(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		done := filepath.Join(home, "win-closed")
+		run := `sleep 4; : >` + shWord(done) + `; echo nearhost-exit:0`
+		env := []string{fakeWindowsHost(t, shell, home, run), "CLAUDE_CODE_SESSION_ID=s1"}
+		line := "ssh-win " + psID(t) + " " + fakeSSHPath(filepath.Join(home, "bin")) + " hera"
+		marker := writeMarker(t, home, "s1", line)
+		start := time.Now()
+		r := shell.run(t, home, env, "passthrough-close", "--session", "s1")
+		took := time.Since(start)
+		if r.code != 0 || r.stdout != "" || r.stderr != "" {
+			t.Fatalf("%+v", r)
+		}
+		// The hook returns before the close it handed off: sh within its
+		// budget, PowerShell, whose start alone may take most of it, at
+		// least before the 4 s close is done.
+		if budget := hookBudget(shell); took > budget {
+			t.Fatalf("the hook took %s, past %s", took, budget)
+		}
+		if _, err := os.Stat(done); err == nil {
+			t.Fatal("the hook waited for the close")
+		}
+		if data, err := os.ReadFile(marker); err != nil || string(data) != line+"\n" {
+			t.Fatalf("the marker while the close runs: %q %v", data, err)
+		}
+		waitClosers(t, marker)
+		if _, err := os.Stat(done); err != nil {
+			t.Fatalf("the close did not finish: %v", err)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("the marker stayed after the close: %v", err)
+		}
+		// A second end while a close is claimed hands nothing off again.
+		writeMarker(t, home, "s1", line)
+		if err := os.Mkdir(marker+".closing-"+psID(t)+"-hera", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(filepath.Join(home, "ssh-cmds"))
+		if r := shell.run(t, home, env, "passthrough-close", "--session", "s1"); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		time.Sleep(500 * time.Millisecond)
+		if _, err := os.Stat(filepath.Join(home, "ssh-cmds")); err == nil {
+			t.Fatal("a claimed line was closed again")
+		}
+		if data, err := os.ReadFile(marker); err != nil || string(data) != line+"\n" {
+			t.Fatalf("the claimed line left the marker: %q %v", data, err)
+		}
+
+		// With nearhost.ps1 on the host, Nearhost sees the DELETE after the
+		// hook has returned.
+		ps := realPS1(t)
+		home = shortDir(t)
+		_, p, g, _ := passScript(t, home, "mini", false)
+		g.tokens[[2]string{"mini", "claude-code"}] = "tok-x"
+		storeToken(t, home, "claude-code", "tok-x")
+		// The fake host shares this home, so the hook's own close of every
+		// Nearhost here reaches the fake one too: the host's close is seen
+		// by the file it leaves once nearhost.ps1 there has run.
+		slow, ran := filepath.Join(home, "slow"), filepath.Join(home, "win-ran")
+		env = append([]string{fakeWindowsHost(t, shell, home, `if [ -f `+shWord(slow)+` ]; then sleep 4; fi; `+ps+`; rc=$?; [ ! -f `+shWord(slow)+` ] || : >`+shWord(ran)+`; exit $rc`)}, claudeEnv...)
+		if r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera"); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		os.WriteFile(slow, nil, 0o600)
+		start = time.Now()
+		if r := shell.run(t, home, env, "passthrough-close", "--session", "s1"); r.code != 0 || r.stdout != "" || r.stderr != "" {
+			t.Fatalf("close: %+v", r)
+		}
+		if took, budget := time.Since(start), hookBudget(shell); took > budget {
+			t.Fatalf("the hook took %s, past %s", took, budget)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Fatal("the host's close ran before the hook returned")
+		}
+		marker = filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1")
+		waitClosers(t, marker)
+		if _, err := os.Stat(ran); err != nil {
+			t.Fatalf("the host's close did not run: %v", err)
+		}
+		if len(p.closed()) != 1 {
+			t.Fatalf("closed %v", p.closed())
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Fatalf("marker stayed: %v", err)
 		}
 	})

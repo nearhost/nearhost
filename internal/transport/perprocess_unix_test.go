@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -80,4 +81,79 @@ func TestPerProcessARefusedLoopbackForwardAdvisesAllowTcpForwarding(t *testing.T
 	waitPerProcessConnected(t, p)
 	waitFor(t, 5*time.Second, func() bool { return p.Health().AgentErr != "" }, "the refusal")
 	wantTCPAdvice(t, p.Health())
+}
+
+// Stopping a per-process link to a Windows server removes the .addr and
+// the .token it left in ~/.nearhost, over a connection of its own, so no
+// agent sends the token to a port that is soon nobody's, or another
+// account's.
+func TestPerProcessStopRemovesTheAddr(t *testing.T) {
+	home, env := windowsServer(t)
+	p := newTestPerProcess(t, env...)
+	withLoopback(p)
+	p.Start()
+	waitPerProcessConnected(t, p)
+	waitFor(t, 5*time.Second, func() bool { return p.Health().AgentAddr != "" }, "the loopback forward")
+	addr := filepath.Join(home, AgentDir, "k3f9q2.addr")
+	token := filepath.Join(home, AgentDir, "k3f9q2.token")
+	wantFile(t, addr, "127.0.0.1:50885\n")
+	p.Stop()
+	for _, f := range []string{addr, token} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("%s is still there after Stop: %v", f, err)
+		}
+	}
+}
+
+// A per-process link to a Windows server that drops has its .addr removed
+// before the next connect is readied: no agent tries the port meanwhile.
+func TestPerProcessDroppedLinkRemovesTheAddr(t *testing.T) {
+	home, env := windowsServer(t)
+	p := newTestPerProcess(t, env...)
+	second := make(chan struct{})
+	release := make(chan struct{})
+	var n atomic.Int32
+	p.SetAgentForward(AgentForward{Name: "k3f9q2.sock", Local: "/run/nh/agent-mini.sock", Loopback: func() (string, string, error) {
+		if n.Add(1) == 2 {
+			close(second)
+			<-release
+		}
+		return loopbackLocal, "tok3n", nil
+	}})
+	defer close(release)
+	p.Start()
+	waitPerProcessConnected(t, p)
+	waitFor(t, 5*time.Second, func() bool { return p.Health().AgentAddr != "" }, "the loopback forward")
+	addr := filepath.Join(home, AgentDir, "k3f9q2.addr")
+	wantFile(t, addr, "127.0.0.1:50885\n")
+	p.drop(t, p.linkPid())
+	select {
+	case <-second:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no reconnect after the drop")
+	}
+	if _, err := os.Stat(addr); !os.IsNotExist(err) {
+		t.Fatalf("the .addr is still there after the link dropped: %v", err)
+	}
+}
+
+// A per-process link to a Windows server that is this machine carries no
+// agent forward, and leaves no .addr beside this machine's own socket.
+func TestPerProcessWindowsServerThatIsThisMachineIsNotForwardedTo(t *testing.T) {
+	home, env := windowsServer(t)
+	p := newTestPerProcess(t, env...)
+	logs := logged(p)
+	withOwnLoopback(p, home)
+	p.Start()
+	waitPerProcessConnected(t, p)
+	if !strings.Contains(logs(), "agents here reach nearhost on this machine's own socket") {
+		t.Fatalf("no this-machine notice in:\n%s", logs())
+	}
+	if strings.Contains(readLog(t, p.log), " -R 127.0.0.1:0:") {
+		t.Fatalf("forwarded a loopback port to this machine:\n%s", readLog(t, p.log))
+	}
+	if h := p.Health(); h.AgentAddr != "" || h.AgentErr != "" || h.AgentPath != "" {
+		t.Fatalf("health %+v", h)
+	}
+	wantNoLoopbackFiles(t, home)
 }

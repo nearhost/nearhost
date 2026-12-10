@@ -1393,7 +1393,8 @@ func TestProjectsTakeTheLaptopsDrivePathsOnWindows(t *testing.T) {
 		"local": {{Name: "app", Path: `C:\proj`, URL: "https://app.test"}},
 		"leto":  {{Name: "srv", Path: "/srv/app", URL: "https://srv.test"}},
 	}})
-	s.SetReviewer(&fakeReviewer{})
+	r := &fakeReviewer{}
+	s.SetReviewer(r)
 	dir := shortDir(t)
 	local, leto := filepath.Join(dir, "local.sock"), filepath.Join(dir, "leto.sock")
 	for origin, sock := range map[string]string{"local": local, "leto": leto} {
@@ -1417,6 +1418,13 @@ func TestProjectsTakeTheLaptopsDrivePathsOnWindows(t *testing.T) {
 	// no project.
 	if st, out := call(t, leto, "GET", "/v1/projects?path="+url.QueryEscape(`C:\srv\app`), ""); st != 404 {
 		t.Errorf("a server's drive path: %d %v", st, out)
+	}
+	// And proposed there, it is proposed in that form, not the laptop's.
+	if st, out := call(t, leto, "POST", "/v1/proposals", `{"path": "C:\\srv\\app"}`); st != 202 {
+		t.Fatalf("a server's drive path proposed: %d %v", st, out)
+	}
+	if seen := r.all(); len(seen) != 1 || seen[0].Origin != "leto" || seen[0].Path != "/C:/srv/app" {
+		t.Errorf("proposed %+v, want leto's /C:/srv/app", seen)
 	}
 }
 
@@ -1558,5 +1566,50 @@ func TestHelloNamesTheMachine(t *testing.T) {
 	}
 	if out := helloWith(t, Options{}); out["machine"] != "this machine" {
 		t.Errorf("machine %v", out["machine"])
+	}
+}
+
+// A Windows server's port is the forward's only while it is up: once it
+// drops, another account there can bind it and catch the token the skill
+// sends. Each connect renews the token, so one caught while the server was
+// away is refused after the reconnect.
+func TestRenewLoopbackRefusesTheOldToken(t *testing.T) {
+	s, _, _, _, _ := newServer(t, false)
+	addr, old, err := s.ListenLoopback("leto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, otherToken, err := s.ListenLoopback("hera")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr2, renewed, err := s.RenewLoopback("leto")
+	if err != nil || addr2 != addr || renewed == old || len(renewed) != 64 {
+		t.Fatalf("renewed: %q %q %v, first %q %q", addr2, renewed, err, addr, old)
+	}
+	if status, _ := loopbackGet(t, addr, old, "GET", "/v1", ""); status != http.StatusUnauthorized {
+		t.Fatalf("the old token after a renewal: %d", status)
+	}
+	if status, out := loopbackGet(t, addr, renewed, "GET", "/v1", ""); status != http.StatusOK || out["origin"] != "leto" {
+		t.Fatalf("the new token: %d %v", status, out)
+	}
+	// Each origin has its own listener and token: hera's is untouched.
+	if status, _ := loopbackGet(t, other, otherToken, "GET", "/v1", ""); status != http.StatusOK {
+		t.Fatalf("hera's token after leto's renewal: %d", status)
+	}
+	// ListenLoopback hands out the current token, not the first.
+	if _, cur, _ := s.ListenLoopback("leto"); cur != renewed {
+		t.Fatalf("ListenLoopback after a renewal: %q, want %q", cur, renewed)
+	}
+}
+
+func TestRenewLoopbackListensForANewOrigin(t *testing.T) {
+	s, _, _, _, _ := newServer(t, false)
+	addr, token, err := s.RenewLoopback("leto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := loopbackGet(t, addr, token, "GET", "/v1", ""); status != http.StatusOK {
+		t.Fatalf("a first renewal: %d", status)
 	}
 }

@@ -250,7 +250,8 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 // forward to ~/.nearhost/<id>.sock there. A server that turns out to run
 // Windows, whose sshd forwards no socket, is forwarded a port instead, and
 // reaches the API on a loopback port here, where only requests with the
-// token are served: Loopback listens there.
+// token are served: Loopback listens there, with a fresh token each
+// connect.
 func (a *agents) forward(server string) (transport.AgentForward, bool) {
 	local, token, err := a.listenAgent(server)
 	if err != nil {
@@ -260,7 +261,7 @@ func (a *agents) forward(server string) (transport.AgentForward, bool) {
 		a.notice(ev)
 		return transport.AgentForward{}, false
 	}
-	loopback := func() (string, string, error) { return a.api.ListenLoopback(server) }
+	loopback := func() (string, string, error) { return a.api.RenewLoopback(server) }
 	return transport.AgentForward{Name: a.id + ".sock", Local: local, Token: token, Own: a.sock, Loopback: loopback}, true
 }
 

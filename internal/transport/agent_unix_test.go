@@ -482,6 +482,9 @@ func TestCancelRemovesTheAddr(t *testing.T) {
 	if _, err := os.Stat(addr); !os.IsNotExist(err) {
 		t.Fatalf("the .addr is still there: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(home, AgentDir, "k3f9q2.token")); !os.IsNotExist(err) {
+		t.Fatalf("the .token is still there: %v", err)
+	}
 	if !strings.Contains(readLog(t, log), "-O cancel -R 127.0.0.1:0:"+loopbackLocal+" -- mini") {
 		t.Fatalf("Stop did not cancel the forward by port 0:\n%s", readLog(t, log))
 	}
@@ -514,4 +517,94 @@ func wantTCPAdvice(t *testing.T, h Health) {
 	if h.AgentProblem != AgentRefused || h.AgentReport == nil || len(h.AgentReport.Fix) != 1 || h.AgentReport.Fix[0].Text != want {
 		t.Fatalf("health %+v, report %+v", h, h.AgentReport)
 	}
+}
+
+// stoppingCtx is a context that says it has ended but never closes Done:
+// the contexts derived from it carry on, so a pass given it finishes its
+// work and only then finds, as a stop that came meanwhile would have it,
+// that it is stopping.
+type stoppingCtx struct{ context.Context }
+
+func (stoppingCtx) Err() error { return context.Canceled }
+
+// A stop that comes while the loopback forward's .addr is being written
+// leaves it recorded, so the stop that follows removes it.
+func TestAStopDuringApplyLoopbackStillRemovesTheAddr(t *testing.T) {
+	home, env := windowsServer(t)
+	s, _ := newFakeSession(t, env...)
+	withLoopback(s)
+	s.Start()
+	waitFor(t, 5*time.Second, func() bool { return s.Health().AgentAddr != "" }, "the loopback forward")
+	addr := filepath.Join(home, AgentDir, "k3f9q2.addr")
+	// As if the pass had just begun: nothing recorded, the file not yet
+	// written.
+	s.mu.Lock()
+	f := *s.agent
+	s.agentPath, s.agentAddr, s.agentLocal = "", "", ""
+	s.mu.Unlock()
+	os.Remove(addr)
+	s.applyLoopback(stoppingCtx{context.Background()}, f)
+	wantFile(t, addr, "127.0.0.1:50885\n")
+	s.Stop()
+	if _, err := os.Stat(addr); !os.IsNotExist(err) {
+		t.Fatalf("the .addr is still there after a stop during the pass: %v", err)
+	}
+}
+
+// withOwnLoopback is withLoopback for a forward whose own socket is in
+// home's ~/.nearhost: a server serving home is this machine.
+func withOwnLoopback(s interface{ SetAgentForward(AgentForward) }, home string) *atomic.Int32 {
+	var n atomic.Int32
+	// The server names its home by its real path, as sftp-server -d
+	// resolves it: a temp folder under a link is not.
+	if real, err := filepath.EvalSymlinks(home); err == nil {
+		home = real
+	}
+	own := filepath.Join(home, AgentDir, "k3f9q2.sock")
+	os.MkdirAll(filepath.Dir(own), 0o700)
+	s.SetAgentForward(AgentForward{Name: "k3f9q2.sock", Local: "/run/nh/agent-mini.sock", Own: own, Loopback: func() (string, string, error) {
+		n.Add(1)
+		return loopbackLocal, "tok3n", nil
+	}})
+	return &n
+}
+
+// wantNoLoopbackFiles checks that nothing was left in home's ~/.nearhost
+// for a server that is this machine.
+func wantNoLoopbackFiles(t *testing.T, home string) {
+	t.Helper()
+	for _, name := range []string{"k3f9q2.addr", "k3f9q2.token"} {
+		if _, err := os.Stat(filepath.Join(home, AgentDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s was written on this machine: %v", name, err)
+		}
+	}
+}
+
+// A Windows laptop that adds itself as a server is that server: its agents
+// reach Nearhost on this machine's own socket, and no .addr is left beside
+// it for the skill to find the same core at twice.
+func TestAWindowsServerThatIsThisMachineIsNotForwardedTo(t *testing.T) {
+	home, env := windowsServer(t)
+	s, log := newFakeSession(t, env...)
+	var mu sync.Mutex
+	var logs strings.Builder
+	s.Logf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		fmt.Fprintf(&logs, format+"\n", args...)
+	}
+	withOwnLoopback(s, home)
+	s.Start()
+	waitFor(t, 5*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(logs.String(), "agents here reach nearhost on this machine's own socket")
+	}, "the this-machine notice")
+	if strings.Contains(readLog(t, log), "-O forward -R 127.0.0.1:0:") {
+		t.Fatalf("forwarded a loopback port to this machine:\n%s", readLog(t, log))
+	}
+	if h := s.Health(); h.AgentAddr != "" || h.AgentErr != "" || h.AgentPath != "" {
+		t.Fatalf("health %+v", h)
+	}
+	wantNoLoopbackFiles(t, home)
 }

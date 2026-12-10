@@ -172,7 +172,7 @@ no_nearhost() {
 		# Nearhost forwards its socket only while it holds a connection to
 		# the server, which it makes when one of the server's projects starts
 		# or when the user connects it.
-		die 2 "No Nearhost reaches this server. On your laptop, start nearhost there and connect this server: $(connect_steps "${host:-<server>}") If this server is not in Nearhost yet, run this on the laptop instead: nearhost add --server ${host:-<server>} ${TARGET:-$PWD}"
+		die 2 "No Nearhost reaches this server. On your laptop, start nearhost there and connect this server: $(connect_steps "${host:-<server>}") If this server is not in Nearhost yet, run this on the laptop instead: nearhost add --server ${host:-<server>} ${TARGET:-$(native "$PWD")}"
 	fi
 	if command -v nearhost >/dev/null 2>&1; then
 		die 2 "Nearhost is not running on this machine. Run: nearhost add <path>, then start nearhost to serve it."
@@ -181,7 +181,7 @@ no_nearhost() {
 	# other way, such as a remote session of its own, or a machine without
 	# Nearhost. The script cannot tell which, so it says both.
 	host=$(hostname 2>/dev/null | cut -d. -f1)
-	die 2 "No Nearhost reaches this machine. If you reach it from a laptop that runs Nearhost, connect it there: start nearhost, $(connect_steps "${host:-<server>}") Then ask again. If ${host:-this machine} is not in Nearhost yet, run this on the laptop: nearhost add --server ${host:-<server>} ${TARGET:-$PWD}. To serve projects on this machine itself, install Nearhost here: https://nearhost.dev/docs/"
+	die 2 "No Nearhost reaches this machine. If you reach it from a laptop that runs Nearhost, connect it there: start nearhost, $(connect_steps "${host:-<server>}") Then ask again. If ${host:-this machine} is not in Nearhost yet, run this on the laptop: nearhost add --server ${host:-<server>} ${TARGET:-$(native "$PWD")}. To serve projects on this machine itself, install Nearhost here: https://nearhost.dev/docs/"
 }
 
 # connect_steps says how to connect the server called $1 in Nearhost: from
@@ -445,6 +445,35 @@ resolved() {
 	(cd "$1" 2>/dev/null && pwd -P)
 }
 
+# native PATH prints the absolute PATH as Nearhost knows it. Git Bash on
+# Windows sees C:\Users\x as /c/Users/x, which the core does not take, so
+# there it goes as C:/Users/x: from cygpath, or Git Bash's pwd -W. Elsewhere,
+# and when neither can say, PATH goes as it is.
+native() {
+	case $(uname -s 2>/dev/null) in
+	MINGW* | MSYS* | CYGWIN*) ;;
+	*)
+		printf '%s' "$1"
+		return
+		;;
+	esac
+	case $1 in
+	/*) ;;
+	*)
+		printf '%s' "$1"
+		return
+		;;
+	esac
+	np=""
+	if command -v cygpath >/dev/null 2>&1; then
+		np=$(cygpath -m "$1" 2>/dev/null) || np=""
+	fi
+	if [ -z "$np" ]; then
+		np=$( (cd "$1" 2>/dev/null && pwd -W) 2>/dev/null) || np=""
+	fi
+	printf '%s' "${np:-$1}"
+}
+
 # quote STRING prints STRING as a JSON string. awk reads it from the
 # environment, which leaves backslashes as they are, and escapes it a
 # character at a time: awks disagree on backslashes in gsub's replacement,
@@ -618,8 +647,14 @@ run_on() {
 	# what the command did; both are passed on. A Windows host's shell, cmd
 	# or PowerShell, says sh is not recognized: the subshell then exits
 	# with win_host, a status neither nearhost.sh nor sh gives, and says
-	# nothing.
+	# nothing. A Windows in another language says it in other words: a
+	# failure whose words are not those exits with maybe_win, and leaves
+	# its status and stderr after on_mark, at the end of its output, for
+	# the check below, which needs to see whether the command printed
+	# anything.
 	win_host=125
+	maybe_win=124
+	on_mark=nearhost-on-status:
 	rc=0
 	out=$(
 		rc=0
@@ -632,10 +667,36 @@ run_on() {
 			case $err in
 			(*"is not recognized"*) exit "$win_host" ;;
 			esac
+			printf '\n%s%s\n%s' "$on_mark" "$rc" "$err"
+			exit "$maybe_win"
 		fi
 		[ -n "$err" ] && printf '%s\n' "$err" >&2
 		exit "$rc"
 	) || rc=$?
+	if [ "$rc" -eq "$maybe_win" ]; then
+		nl='
+'
+		rest=${out##*"$on_mark"}
+		out=${out%"$on_mark"*}
+		while :; do
+			case $out in
+			*"$nl") out=${out%"$nl"} ;;
+			*) break ;;
+			esac
+		done
+		rc=${rest%%"$nl"*}
+		err=""
+		case $rest in
+		*"$nl"*) err=${rest#*"$nl"} ;;
+		esac
+		# sh failed and printed nothing: Windows' sshd says it is Windows,
+		# in any language. Only a failure pays for asking.
+		if [ -z "$out" ] && windows_banner "$ssh" "$host"; then
+			rc=$win_host
+		else
+			[ -n "$err" ] && printf '%s\n' "$err" >&2
+		fi
+	fi
 	target="ssh $ssh $host"
 	if [ "$rc" -eq "$win_host" ]; then
 		run_windows "$ssh" "$host" "$@"
@@ -655,6 +716,21 @@ run_on() {
 		esac
 	fi
 	exit "$rc"
+}
+
+# windows_banner SSH HOST succeeds when HOST's sshd announces Windows'
+# OpenSSH, OpenSSH_for_Windows, in the banner ssh -v shows: the same in
+# every language Windows speaks. ssh -v names this machine's own client
+# first, OpenSSH_for_Windows on a Windows laptop, and then each host's
+# software as "remote software version", a jump host's before the
+# target's: only the last of those is HOST's.
+windows_banner() {
+	wb=$("$1" -v -o BatchMode=yes -o ConnectTimeout=5 -- "$2" exit </dev/null 2>&1) || :
+	wb=$(printf '%s\n' "$wb" | sed -n 's/.*remote software version //p' | sed -n '$p')
+	case $wb in
+	OpenSSH_for_Windows*) return 0 ;;
+	esac
+	return 1
 }
 
 # win_word ARGS... prints ARGS joined by NUL in base64url without padding:
@@ -979,16 +1055,145 @@ close_ssh() {
 	[ "$last" = nearhost-exit:0 ]
 }
 
+# parse_target LINE sets T_BIN, T_HOST and T_WIN from a marker's ssh or
+# ssh-win LINE: the ssh to run, the host, and for ssh-win the id of the
+# copy of nearhost.ps1 that opened it ("" for ssh). It fails for a line
+# that names no target to close over ssh.
+parse_target() {
+	T_WIN=""
+	case $1 in
+	"ssh-win "*)
+		pt_rest=${1#ssh-win }
+		T_WIN=${pt_rest%% *}
+		pt_rest=${pt_rest#* }
+		plain_id "$T_WIN" || return 1
+		;;
+	"ssh "*) pt_rest=${1#ssh } ;;
+	*) return 1 ;;
+	esac
+	T_HOST=${pt_rest##* }
+	T_BIN=${pt_rest% *}
+	[ "$T_BIN" != "$pt_rest" ] && good_host "$T_HOST" || return 1
+	# An absolute path, or on Windows, where Git Bash runs the hook, one
+	# with a drive letter as nearhost.ps1 writes it.
+	case $T_BIN in
+	/* | [A-Za-z]:[\\/]*) ;;
+	*) return 1 ;;
+	esac
+}
+
+# stale_dir DIR succeeds when DIR was made over two minutes ago: a claim or
+# lock left by a close that was killed.
+stale_dir() {
+	[ -n "$(find "$1" -prune -mmin +2 2>/dev/null)" ]
+}
+
+# claim_close MARKER succeeds when it claims the close of the ssh-win line
+# parse_target just read, in MARKER, for a closer in the background: the
+# directory MARKER.closing-<id>-<host>, which the closer removes when it
+# ends. A claim another closer holds fails, so no line is closed twice at
+# once, unless it is stale. nearhost.ps1 claims the same way.
+claim_close() {
+	cc_dir="$1.closing-$T_WIN-$T_HOST"
+	mkdir "$cc_dir" 2>/dev/null && return 0
+	stale_dir "$cc_dir" || return 1
+	rmdir "$cc_dir" 2>/dev/null
+	mkdir "$cc_dir" 2>/dev/null
+}
+
+# lock_marker MARKER takes MARKER.lock, which every rewrite of a marker
+# holds, waiting up to about two seconds, and breaking a stale one.
+lock_marker() {
+	lm_n=0
+	while ! mkdir "$1.lock" 2>/dev/null; do
+		lm_n=$((lm_n + 1))
+		if [ "$lm_n" -ge 20 ]; then
+			stale_dir "$1.lock" || return 1
+			rmdir "$1.lock" 2>/dev/null
+			lm_n=0
+			continue
+		fi
+		sleep 0.1 2>/dev/null || lm_n=20
+	done
+}
+
+# drop_lines MARKER DONE removes from MARKER, under its lock, the lines in
+# DONE, one per line, and removes MARKER once it is empty. It reads MARKER
+# afresh, so a line a closer in the background removed meanwhile stays
+# removed. Without the lock it changes nothing: what stays is tried again.
+drop_lines() {
+	[ -n "$2" ] || return 0
+	[ -f "$1" ] || return 0
+	lock_marker "$1" || return 0
+	dl_nl='
+'
+	dl_keep=""
+	while IFS= read -r dl_line || [ -n "$dl_line" ]; do
+		case "$dl_nl$2$dl_nl" in
+		*"$dl_nl$dl_line$dl_nl"*) continue ;;
+		esac
+		dl_keep="$dl_keep$dl_line$dl_nl"
+	done <"$1"
+	if [ -n "$dl_keep" ]; then
+		private_file "$1.new" "${dl_keep%?}" && mv -f "$1.new" "$1"
+	else
+		rm -f "$1"
+	fi
+	rmdir "$1.lock" 2>/dev/null
+}
+
+# close_detached SESSION LINE runs this script's passthrough-close --win in
+# the background, detached from the hook: in a session of its own where
+# setsid is, and immune to hangups, so the hook's end or its timeout leave
+# it to finish. A Windows host's close takes longer than the hook has.
+close_detached() {
+	if command -v setsid >/dev/null 2>&1; then
+		nohup setsid sh "$0" passthrough-close --win "$1" "$2" </dev/null >/dev/null 2>&1 &
+	elif command -v nohup >/dev/null 2>&1; then
+		nohup sh "$0" passthrough-close --win "$1" "$2" </dev/null >/dev/null 2>&1 &
+	else
+		(
+			trap '' HUP
+			exec sh "$0" passthrough-close --win "$1" "$2"
+		) </dev/null >/dev/null 2>&1 &
+	fi
+}
+
+# close_win SESSION LINE closes SESSION's passthroughs at LINE, a marker's
+# ssh-win line that close_session claimed, and removes LINE from the
+# marker once the Windows host confirms it, then gives up the claim. A
+# close that fails leaves LINE for the next try.
+close_win() {
+	cw_marker="$(state_dir)/sessions/$1"
+	parse_target "$2" && [ -n "$T_WIN" ] || return 0
+	cw_claim="$cw_marker.closing-$T_WIN-$T_HOST"
+	if close_ssh "$T_BIN" "$T_HOST" "$1" "$T_WIN"; then
+		drop_lines "$cw_marker" "$2"
+	fi
+	rmdir "$cw_claim" 2>/dev/null
+}
+
 # close_session SESSION closes SESSION's passthroughs at every target in its
 # marker at once, cutting off what has not finished after 2.5 seconds, and
-# keeps in the marker only the targets that did not close.
+# keeps in the marker only the targets that did not close. A Windows
+# host's close takes longer than that: it is claimed, left in the marker,
+# and handed to a closer in the background once the marker is written,
+# which removes it when the host confirms the close. So it is never lost,
+# as it leaves the marker only once closed, nor closed twice at once, as a
+# claimed line is not handed off again.
 close_session() {
 	marker="$(state_dir)/sessions/$1"
 	[ -f "$marker" ] || return 0
-	# plan holds a word per line of the marker: the pid closing it, or - for
-	# a line that names no target and is dropped.
+	# plan holds a word per line of the marker: the pid closing it, - for a
+	# line that names no target and is dropped, or w for a Windows host's,
+	# kept for its closer. read holds the lines in the same order, as they
+	# were read: the marker itself may change meanwhile, as a closer in the
+	# background removes its line.
 	plan=""
+	read=""
 	running=""
+	wins=""
+	# shellcheck disable=SC2094 # claim_close makes a directory beside the marker, and writes nothing to it.
 	while IFS= read -r line || [ -n "$line" ]; do
 		job=-
 		case $line in
@@ -996,38 +1201,34 @@ close_session() {
 			(close_socket "$line" "$1") </dev/null >/dev/null 2>&1 &
 			job=$!
 			;;
-		"ssh "* | "ssh-win "*)
-			win=""
-			case $line in
-			"ssh-win "*)
-				# The id of the copy of nearhost.ps1 that opened it.
-				rest=${line#ssh-win }
-				win=${rest%% *}
-				rest=${rest#* }
-				plain_id "$win" || rest=""
-				;;
-			*) rest=${line#ssh } ;;
-			esac
-			host=${rest##* }
-			bin=${rest% *}
-			if [ "$bin" != "$rest" ] && good_host "$host"; then
-				# An absolute path, or on Windows, where Git Bash runs the
-				# hook, one with a drive letter as nearhost.ps1 writes it.
-				case $bin in
-				/* | [A-Za-z]:[\\/]*)
-					if [ -f "$0" ] && [ -r "$0" ]; then
-						(close_ssh "$bin" "$host" "$1" "$win") </dev/null >/dev/null 2>&1 &
-					else
-						(exit 1) &
-					fi
-					job=$!
-					;;
-				esac
+		"ssh-win "*)
+			if parse_target "$line"; then
+				# Kept: the closer in the background removes it.
+				job=w
+				if claim_close "$marker"; then
+					wins="$wins$line
+"
+				fi
+			fi
+			;;
+		"ssh "*)
+			if parse_target "$line"; then
+				if [ -f "$0" ] && [ -r "$0" ]; then
+					(close_ssh "$T_BIN" "$T_HOST" "$1") </dev/null >/dev/null 2>&1 &
+				else
+					(exit 1) &
+				fi
+				job=$!
 			fi
 			;;
 		esac
 		plan="$plan $job"
-		[ "$job" = - ] || running="$running $job"
+		read="$read$line
+"
+		case $job in
+		- | w) ;;
+		*) running="$running $job" ;;
+		esac
 	done <"$marker"
 	# Every other Nearhost that answers here is told too, as a passthrough
 	# the marker missed may be on any. Their answers change nothing kept.
@@ -1061,18 +1262,24 @@ close_session() {
 		) </dev/null >/dev/null 2>&1 &
 		watchdog=$!
 	fi
-	keep=""
+	cs_sid=$1
+	done=""
 	# shellcheck disable=SC2086 # plan is a list of words.
 	set -- $plan
 	while IFS= read -r line || [ -n "$line" ]; do
 		[ $# -gt 0 ] || break
 		job=$1
 		shift
-		[ "$job" = - ] && continue
-		wait "$job" && continue
-		keep="$keep$line
+		case $job in
+		w) continue ;;
+		-) ;;
+		*) wait "$job" || continue ;;
+		esac
+		done="$done$line
 "
-	done <"$marker"
+	done <<EOF
+$read
+EOF
 	for job in $extra; do
 		wait "$job"
 	done
@@ -1081,11 +1288,12 @@ close_session() {
 		# dash reports a watchdog ended before its trap was set.
 		wait "$watchdog" 2>/dev/null
 	fi
-	if [ -n "$keep" ]; then
-		private_file "$marker" "${keep%?}"
-	else
-		rm -f "$marker"
-	fi
+	drop_lines "$marker" "${done%?}"
+	# Handed off only now: the marker is written, and each closer rewrites
+	# it under its lock.
+	printf '%s' "$wins" | while IFS= read -r line; do
+		close_detached "$cs_sid" "$line"
+	done
 }
 
 # pass_find finds Nearhost and checks that it has passthroughs. PORT is the
@@ -1242,7 +1450,7 @@ status)
 		call "$SOCK" 10 http://nearhost/v1/projects || die 2 "Nearhost stopped answering."
 	else
 		dir=$(absolute "${1:-.}") || exit 1
-		call "$SOCK" 10 -G --data-urlencode "path=$dir" --data-urlencode "real=$(resolved "$dir")" http://nearhost/v1/projects ||
+		call "$SOCK" 10 -G --data-urlencode "path=$(native "$dir")" --data-urlencode "real=$(native "$(resolved "$dir")")" http://nearhost/v1/projects ||
 			die 2 "Nearhost stopped answering."
 	fi
 	printf '%s\n' "$BODY"
@@ -1272,9 +1480,11 @@ propose)
 	'' | *[!0-9]*) die 1 "--web must be a port number, not $web" ;;
 	esac
 	dir=$(absolute "${1:-.}") || exit 1
+	real=$(native "$(resolved "$dir")")
+	dir=$(native "$dir")
 	TARGET=$dir
 	find_socket
-	body="{\"path\":$(quote "$dir"),\"real\":$(quote "$(resolved "$dir")"),\"web\":$web"
+	body="{\"path\":$(quote "$dir"),\"real\":$(quote "$real"),\"web\":$web"
 	[ -n "$name" ] && body="$body,\"name\":$(quote "$name")"
 	call "$SOCK" 10 -X POST -H 'Content-Type: application/json' --data-binary "$body}" http://nearhost/v1/proposals ||
 		die 2 "Nearhost stopped answering."
@@ -1298,20 +1508,24 @@ wait)
 	;;
 doctor)
 	dir=$(absolute "${1:-.}") || exit 1
+	real=$(native "$(resolved "$dir")")
+	dir=$(native "$dir")
 	TARGET=$dir
 	find_socket
 	need doctor
-	call "$SOCK" 60 -G --data-urlencode "path=$dir" --data-urlencode "real=$(resolved "$dir")" http://nearhost/v1/doctor ||
+	call "$SOCK" 60 -G --data-urlencode "path=$dir" --data-urlencode "real=$real" http://nearhost/v1/doctor ||
 		die 2 "Nearhost stopped answering."
 	printf '%s\n' "$BODY"
 	[ "$STATUS" = 200 ] || exit 1
 	;;
 reload)
 	dir=$(absolute "${1:-.}") || exit 1
+	real=$(native "$(resolved "$dir")")
+	dir=$(native "$dir")
 	TARGET=$dir
 	find_socket
 	need reload
-	call "$SOCK" 60 -X POST -H 'Content-Type: application/json' --data-binary "{\"path\":$(quote "$dir"),\"real\":$(quote "$(resolved "$dir")")}" http://nearhost/v1/projects/reload ||
+	call "$SOCK" 60 -X POST -H 'Content-Type: application/json' --data-binary "{\"path\":$(quote "$dir"),\"real\":$(quote "$real")}" http://nearhost/v1/projects/reload ||
 		die 2 "Nearhost stopped answering."
 	# 200 is either applied or declined: the user already refused this change.
 	if [ "$STATUS" = 200 ] && [ "$(field state "$BODY")" = declined ]; then
@@ -1444,6 +1658,13 @@ passthrough-close)
 	# This runs when a session ends, wherever that was: it must stay quiet,
 	# quick and successful.
 	SOFT=1
+	if [ "${1:-}" = --win ]; then
+		# The closer close_session hands a Windows host's line to, in the
+		# background.
+		[ -z "$REMOTE" ] && [ $# -eq 3 ] && plain_word "$2" || exit 0
+		close_win "$2" "$3"
+		exit 0
+	fi
 	if [ "${1:-}" = --session ]; then
 		sid=${2:-}
 		plain_word "$sid" || exit 0
@@ -1510,10 +1731,11 @@ open)
 	[ -f "$file" ] || die 1 "$file is not a file here."
 	# The folder is resolved, as git reports the root that way.
 	fdir=$(cd "$(dirname "$file")" && pwd -P) || die 1 "$file is not a file here."
-	DOC="$fdir/$(basename "$file")"
+	DOC="$(native "$fdir")/$(basename "$file")"
 	DOCUMENT=$DOC
 	ROOT=$(git -C "$fdir" rev-parse --show-toplevel 2>/dev/null) || ROOT=""
 	[ -n "$ROOT" ] || ROOT=$fdir
+	ROOT=$(native "$ROOT")
 	doc_find
 	doc_post
 	held_back document

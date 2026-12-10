@@ -1010,6 +1010,21 @@ function ConvertTo-WinWord([string[]]$Words) {
 	return $b64.TrimEnd('=').Replace('+', '-').Replace('/', '_')
 }
 
+# ConvertFrom-WinWord gives the words ConvertTo-WinWord joined into Word,
+# or none when Word is not such a word.
+function ConvertFrom-WinWord([string]$Word) {
+	if ($Word -cnotmatch '^[A-Za-z0-9_-]+\z') {
+		return @()
+	}
+	$Word = $Word.Replace('-', '+').Replace('_', '/')
+	$Word += '=' * ((4 - $Word.Length % 4) % 4)
+	try {
+		return $Utf8.GetString([Convert]::FromBase64String($Word)).Split([char]0)
+	} catch {
+		return @()
+	}
+}
+
 # Get-WinCommand gives the command that runs this script's Arguments on a
 # Windows host for --on, from the copy Copy-ToWindows made in .nearhost
 # there, named by its Id, with the requester and session from here:
@@ -1096,6 +1111,43 @@ function Invoke-Windows([string]$Ssh, [string]$OnHost, [string[]]$Arguments) {
 	return @{ Code = [int]$m.Groups[1].Value; Out = $out; Err = $err; Id = $id }
 }
 
+# Test-WindowsBanner says whether OnHost's sshd announces Windows' OpenSSH,
+# OpenSSH_for_Windows, in the banner ssh -v shows: windows_banner in
+# nearhost.sh. ssh -v names this machine's own client first, which on
+# Windows is OpenSSH_for_Windows too, then each host's software as
+# "remote software version", a jump host's before the target's: only the
+# last of those is OnHost's. The log goes to a file with -E: Windows' ssh,
+# started with its stderr a pipe, may never exit once -v writes there. A
+# host that does not answer within 15 seconds says nothing.
+function Test-WindowsBanner([string]$Ssh, [string]$OnHost) {
+	$text = ''
+	$log = ''
+	try {
+		$log = [IO.Path]::GetTempFileName()
+		$run = Invoke-Native $Ssh "-v -E `"$log`" -o BatchMode=yes -o ConnectTimeout=5 -- $OnHost exit" ([byte[]]@())
+		if (-not $run.Process.WaitForExit(15000)) {
+			try {
+				$run.Process.Kill()
+			} catch {
+				$null = $_
+			}
+			return $false
+		}
+		$text = [IO.File]::ReadAllText($log)
+	} catch {
+		return $false
+	} finally {
+		if ($log) {
+			Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
+		}
+	}
+	$found = [regex]::Matches($text, 'remote software version (\S+)')
+	if ($found.Count -eq 0) {
+		return $false
+	}
+	return $found[$found.Count - 1].Groups[1].Value.StartsWith('OpenSSH_for_Windows')
+}
+
 # Invoke-On runs nearhost.sh's Arguments on OnHost over SSH, with the
 # requester and session from here, and exits with its status: run_on in
 # nearhost.sh. Its output passes through, but for an SSH failure, which
@@ -1127,7 +1179,14 @@ function Invoke-On([string]$OnHost, [string[]]$Arguments) {
 		Exit-Script 2 "SSH could not reach ${OnHost}: $first"
 	}
 	$target = "ssh $ssh $OnHost"
-	if ($rc -ne 0 -and $err.Contains('is not recognized')) {
+	# A Windows in another language says sh is not recognized in its own
+	# words: a failure that printed nothing asks the host's banner, which
+	# says Windows in every language. Only a failure pays for asking.
+	$windows = $false
+	if ($rc -ne 0) {
+		$windows = $err.Contains('is not recognized') -or (-not $out -and (Test-WindowsBanner $ssh $OnHost))
+	}
+	if ($windows) {
 		$run = Invoke-Windows -Ssh $ssh -OnHost $OnHost -Arguments $Arguments
 		$out = $run.Out
 		$err = $run.Err
@@ -1199,10 +1258,220 @@ function Close-Socket([string]$Sock, [string]$Id) {
 	return (Invoke-Api -Sock $Sock -Limit 1 -Arguments @('-X', 'DELETE', "http://nearhost/v1/passthroughs?session=$Id")) -and $script:Status -eq '204'
 }
 
+# Get-MarkerTarget gives the ssh, host and, for ssh-win, the copy's id of
+# a marker's ssh or ssh-win Line, or $null for a line that names no target
+# to close over ssh: parse_target in nearhost.sh.
+function Get-MarkerTarget([string]$Line) {
+	$copyId = ''
+	if ($Line.StartsWith('ssh-win ')) {
+		# The id of the copy of this script that opened it.
+		$rest = $Line.Substring(8)
+		$at = $rest.IndexOf(' ')
+		if ($at -lt 0) {
+			return $null
+		}
+		$copyId = $rest.Substring(0, $at)
+		$rest = $rest.Substring($at + 1)
+		if (-not (Test-WinId $copyId)) {
+			return $null
+		}
+	} elseif ($Line.StartsWith('ssh ')) {
+		$rest = $Line.Substring(4)
+	} else {
+		return $null
+	}
+	$at = $rest.LastIndexOf(' ')
+	if ($at -lt 0) {
+		return $null
+	}
+	$bin = $rest.Substring(0, $at)
+	$onHost = $rest.Substring($at + 1)
+	if (-not (Test-OnHost $onHost) -or -not (Test-AbsolutePath $bin)) {
+		return $null
+	}
+	return @{ Bin = $bin; Host = $onHost; Win = $copyId }
+}
+
+# Test-StaleDirectory says whether the directory at Path was made over two
+# minutes ago: a claim or lock left by a close that was killed.
+function Test-StaleDirectory([string]$Path) {
+	try {
+		return ([IO.Directory]::GetCreationTimeUtc($Path) -lt [DateTime]::UtcNow.AddMinutes(-2))
+	} catch {
+		return $false
+	}
+}
+
+# Initialize-OnlyDirectory makes the directory at Path, and gives $false when it
+# is there already or cannot be made: claims and locks are taken by making
+# them.
+function Initialize-OnlyDirectory([string]$Path) {
+	try {
+		$null = New-Item -ItemType Directory -Path $Path -ErrorAction Stop
+		return $true
+	} catch {
+		return $false
+	}
+}
+
+# Get-ClaimPath gives the claim of a Windows host's close of Target, from
+# Get-MarkerTarget, beside Marker: claim_close in nearhost.sh.
+function Get-ClaimPath([string]$Marker, $Target) {
+	return "$Marker.closing-$($Target.Win)-$($Target.Host)"
+}
+
+# Request-Close claims the close of Target beside Marker for a closer in the
+# background, and gives $false when another closer holds it, unless that
+# claim is stale: claim_close in nearhost.sh.
+function Request-Close([string]$Marker, $Target) {
+	$claim = Get-ClaimPath $Marker $Target
+	if (Initialize-OnlyDirectory $claim) {
+		return $true
+	}
+	if (-not (Test-StaleDirectory $claim)) {
+		return $false
+	}
+	Remove-Item -LiteralPath $claim -Force -ErrorAction SilentlyContinue
+	return (Initialize-OnlyDirectory $claim)
+}
+
+# Lock-Marker takes Marker.lock, which every rewrite of a marker holds,
+# waiting up to about two seconds, and breaking a stale one: lock_marker
+# in nearhost.sh.
+function Lock-Marker([string]$Marker) {
+	$lock = "$Marker.lock"
+	for ($n = 0; -not (Initialize-OnlyDirectory $lock); $n++) {
+		if ($n -ge 20) {
+			if (-not (Test-StaleDirectory $lock)) {
+				return $false
+			}
+			Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue
+			$n = 0
+			continue
+		}
+		Start-Sleep -Milliseconds 100
+	}
+	return $true
+}
+
+# Clear-MarkerLine removes from Marker, under its lock, the lines in Done,
+# and removes Marker once it is empty. It reads Marker afresh, so a line a
+# closer in the background removed meanwhile stays removed. Without the
+# lock it changes nothing: what stays is tried again. drop_lines in
+# nearhost.sh.
+function Clear-MarkerLine([string]$Marker, [string[]]$Done) {
+	if ($Done.Count -eq 0 -or -not (Test-Path -LiteralPath $Marker -PathType Leaf)) {
+		return
+	}
+	if (-not (Lock-Marker $Marker)) {
+		return
+	}
+	try {
+		$lines = Read-Marker $Marker
+		$left = @($lines | Where-Object { $Done -cnotcontains $_ })
+		if ($left.Count -gt 0) {
+			# Write-PrivateFile says nothing of a failure, and may leave an
+			# empty file: the marker is replaced only by a new version that
+			# was written whole, so it is never emptied.
+			$text = ($left -join "`n") + "`n"
+			$new = "$Marker.new"
+			Write-PrivateFile $new ($left -join "`n")
+			$whole = $false
+			try {
+				$whole = (Test-Path -LiteralPath $new -PathType Leaf) -and ([IO.File]::ReadAllText($new) -ceq $text)
+			} catch {
+				$null = $_
+			}
+			if ($whole) {
+				# [NullString]: a $null string argument reaches .NET as "".
+				[IO.File]::Replace($new, $Marker, [NullString]::Value)
+			} elseif (Test-Path -LiteralPath $new -PathType Leaf) {
+				Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+			}
+		} else {
+			Remove-Item -LiteralPath $Marker -Force -ErrorAction SilentlyContinue
+		}
+	} catch {
+		$null = $_
+	} finally {
+		Remove-Item -LiteralPath "$Marker.lock" -Force -ErrorAction SilentlyContinue
+	}
+}
+
+# Invoke-DetachedClose runs this script's passthrough-close --win-b64 for
+# session Id's Windows host Line in the background, detached from this
+# run, so the hook's end or its timeout leave it to finish: close_detached
+# in nearhost.sh. The session and line cross as one word, as they do to a
+# Windows host. On Windows it starts as a new hidden process, as the shell
+# would; elsewhere in a session of its own where setsid is, with nothing
+# of this run's input or output.
+function Invoke-DetachedClose([string]$Id, [string]$Line) {
+	$exe = (Get-Process -Id $PID).Path
+	$word = ConvertTo-WinWord @($Id, $Line)
+	$psi = New-Object System.Diagnostics.ProcessStartInfo
+	$scriptArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSCommandPath`" passthrough-close --win-b64 $word"
+	if ($OnWindows) {
+		$psi.FileName = $exe
+		$psi.Arguments = $scriptArgs
+		$psi.UseShellExecute = $true
+		$psi.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+	} else {
+		$setsid = Get-Command setsid -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+		if ($setsid) {
+			$psi.FileName = $setsid.Source
+			$psi.Arguments = "`"$exe`" $scriptArgs"
+		} else {
+			$psi.FileName = $exe
+			$psi.Arguments = $scriptArgs
+		}
+		$psi.UseShellExecute = $false
+		$psi.RedirectStandardInput = $true
+		$psi.RedirectStandardOutput = $true
+		$psi.RedirectStandardError = $true
+	}
+	try {
+		$p = [Diagnostics.Process]::Start($psi)
+		if (-not $OnWindows) {
+			$p.StandardInput.Close()
+		}
+		$p.Dispose()
+	} catch {
+		$null = $_
+	}
+}
+
+# Close-Win closes session Id's passthroughs at Line, a marker's ssh-win
+# line that Close-Session claimed, and removes Line from the marker once
+# the Windows host confirms it, then gives up the claim. A close that
+# fails leaves Line for the next try: close_win in nearhost.sh.
+function Close-Win([string]$Id, [string]$Line) {
+	$target = Get-MarkerTarget $Line
+	if ($null -eq $target -or -not $target.Win) {
+		return
+	}
+	$marker = Get-SessionMarker $Id
+	try {
+		$run = Wait-Native (Invoke-SSH -Ssh $target.Bin -OnHost $target.Host -Timeout 2 -Data ([byte[]]@()) -Command (Get-WinCommand $target.Win @('passthrough-close', '--session', $Id)))
+		$last = @(([string]$run.Out).Replace("`r", '').TrimEnd("`n").Split([char]10))[-1]
+		if ($last -ceq 'nearhost-exit:0') {
+			Clear-MarkerLine $marker @($Line)
+		}
+	} catch {
+		$null = $_
+	} finally {
+		Remove-Item -LiteralPath (Get-ClaimPath $marker $target) -Force -ErrorAction SilentlyContinue
+	}
+}
+
 # Close-Session closes session Id's passthroughs at every target in its
 # marker, the ssh ones at once, cutting off what has not finished after 2.5
 # seconds, and keeps in the marker only the targets that did not close:
-# close_session in nearhost.sh.
+# close_session in nearhost.sh. A Windows host's close takes longer than
+# that: it is claimed, left in the marker, and handed to a closer in the
+# background once the marker is written, which removes it when the host
+# confirms the close. So it is never lost, as it leaves the marker only
+# once closed, nor closed twice at once, as a claimed line is not handed
+# off again.
 function Close-Session([string]$Id) {
 	$marker = Get-SessionMarker $Id
 	if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
@@ -1217,51 +1486,27 @@ function Close-Session([string]$Id) {
 	# keep holds, for each line, whether it stays: $null for one that names
 	# no target and is dropped, or the run closing it over ssh.
 	$keep = New-Object object[] $lines.Count
+	$wins = @()
 	$data = $null
 	for ($i = 0; $i -lt $lines.Count; $i++) {
 		$line = $lines[$i]
-		# An ssh-win line names a Windows host, where this script, which the
-		# passthrough's --on copied there, closes them.
-		$win = $line.StartsWith('ssh-win ')
-		$copyId = ''
-		if ($win) {
-			# The id of the copy of this script that opened it.
-			$rest = $line.Substring(8)
-			$at = $rest.IndexOf(' ')
-			if ($at -lt 0) {
-				continue
-			}
-			$copyId = $rest.Substring(0, $at)
-			$rest = $rest.Substring($at + 1)
-			if (-not (Test-WinId $copyId)) {
-				continue
-			}
-		} elseif ($line.StartsWith('ssh ')) {
-			$rest = $line.Substring(4)
-		} else {
-			continue
-		}
-		$at = $rest.LastIndexOf(' ')
-		if ($at -lt 0) {
-			continue
-		}
-		$bin = $rest.Substring(0, $at)
-		$onHost = $rest.Substring($at + 1)
-		if (-not (Test-OnHost $onHost) -or -not (Test-AbsolutePath $bin)) {
+		$target = Get-MarkerTarget $line
+		if ($null -eq $target) {
 			continue
 		}
 		$keep[$i] = $true
-		try {
-			if ($win) {
-				$run = Invoke-SSH -Ssh $bin -OnHost $onHost -Timeout 2 -Data ([byte[]]@()) -Command (Get-WinCommand $copyId @('passthrough-close', '--session', $Id))
-			} else {
-				if ($null -eq $data) {
-					$data = Get-RemoteInput @('passthrough-close', '--session', $Id)
-				}
-				$run = Invoke-SSH -Ssh $bin -OnHost $onHost -Timeout 2 -Data $data
+		if ($target.Win) {
+			# Kept: the closer in the background removes it.
+			if (Request-Close $marker $target) {
+				$wins += $line
 			}
-			$run.Win = $win
-			$keep[$i] = $run
+			continue
+		}
+		try {
+			if ($null -eq $data) {
+				$data = Get-RemoteInput @('passthrough-close', '--session', $Id)
+			}
+			$keep[$i] = Invoke-SSH -Ssh $target.Bin -OnHost $target.Host -Timeout 2 -Data $data
 		} catch {
 			$null = $_
 		}
@@ -1284,14 +1529,7 @@ function Close-Session([string]$Id) {
 		}
 		$ms = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
 		if ($run.Process.WaitForExit($ms)) {
-			if ($run.Win) {
-				# A Windows host's sshd gives the status as 0 or 1: the
-				# script's last line gives it.
-				$last = @(([string]$run.Out.Result).Replace("`r", '').TrimEnd("`n").Split([char]10))[-1]
-				$keep[$i] = $last -cne 'nearhost-exit:0'
-			} else {
-				$keep[$i] = $run.Process.ExitCode -ne 0
-			}
+			$keep[$i] = $run.Process.ExitCode -ne 0
 		} else {
 			try {
 				$run.Process.Kill()
@@ -1301,16 +1539,17 @@ function Close-Session([string]$Id) {
 			$keep[$i] = $true
 		}
 	}
-	$left = @()
+	$done = @()
 	for ($i = 0; $i -lt $lines.Count; $i++) {
-		if ($keep[$i] -eq $true) {
-			$left += $lines[$i]
+		if ($keep[$i] -ne $true) {
+			$done += $lines[$i]
 		}
 	}
-	if ($left.Count -gt 0) {
-		Write-PrivateFile $marker ($left -join "`n")
-	} else {
-		Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+	Clear-MarkerLine $marker $done
+	# Handed off only now: the marker is written, and each closer rewrites
+	# it under its lock.
+	foreach ($w in $wins) {
+		Invoke-DetachedClose $Id $w
 	}
 }
 
@@ -1450,16 +1689,7 @@ if ($argv.Count -gt 0 -and [string]$argv[0] -ceq '--remote') {
 	if ($argv.Count -eq 3 -and [string]$argv[1] -ceq '--args-b64') {
 		$word = [string]$argv[2]
 	}
-	$words = @()
-	if ($word -cmatch '^[A-Za-z0-9_-]+\z') {
-		$word = $word.Replace('-', '+').Replace('_', '/')
-		$word += '=' * ((4 - $word.Length % 4) % 4)
-		try {
-			$words = $Utf8.GetString([Convert]::FromBase64String($word)).Split([char]0)
-		} catch {
-			$words = @()
-		}
-	}
+	$words = @(ConvertFrom-WinWord $word)
 	if ($words.Count -lt 2) {
 		Exit-Script 1 '--remote needs --args-b64 with the requester, the session and the arguments'
 	}
@@ -1760,6 +1990,18 @@ switch -CaseSensitive ($cmd) {
 		# This runs when a session ends, wherever that was: it must stay quiet,
 		# quick and successful.
 		$script:Soft = $true
+		if ($first -ceq '--win-b64' -and -not $script:Remote) {
+			# The closer Close-Session hands a Windows host's line to, in the
+			# background: the session and the line, as one word.
+			$words = @()
+			if ($argv.Count -eq 2) {
+				$words = @(ConvertFrom-WinWord ([string]$argv[1]))
+			}
+			if ($words.Count -eq 2 -and (Test-PlainWord $words[0])) {
+				Close-Win $words[0] $words[1]
+			}
+			Complete-Script 0
+		}
 		if ($first -ceq '--session') {
 			$sid = ''
 			if ($argv.Count -gt 1) {

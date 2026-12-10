@@ -238,3 +238,83 @@ func TestPrepareAgentDirRemovesATokenWhenNoneIsGiven(t *testing.T) {
 		t.Fatalf("another install's token went: %v", err)
 	}
 }
+
+// A Windows laptop names its own socket C:\Users\…, and its SFTP server
+// the same file /C:/Users/…, in any case: they are the one socket. A POSIX
+// path keeps its case.
+func TestSameAgentSocket(t *testing.T) {
+	for _, c := range []struct {
+		remote, own string
+		want        bool
+	}{
+		{"/C:/Users/ecs/.nearhost/k3f9q2.sock", `C:\Users\ecs\.nearhost\k3f9q2.sock`, true},
+		{"/C:/Users/ecs/.nearhost/k3f9q2.sock", `c:\users\ECS\.nearhost\k3f9q2.sock`, true},
+		{"/C:/Users/ecs/.nearhost/k3f9q2.sock", `D:\Users\ecs\.nearhost\k3f9q2.sock`, false},
+		{"/C:/Users/ecs/.nearhost/k3f9q2.sock", `C:\Users\ecs2\.nearhost\k3f9q2.sock`, false},
+		{"/home/dev/.nearhost/k3f9q2.sock", "/home/dev/.nearhost/k3f9q2.sock", true},
+		{"/home/dev/.nearhost/k3f9q2.sock", "/home/Dev/.nearhost/k3f9q2.sock", false},
+		{"/home/dev/.nearhost/k3f9q2.sock", "", false},
+	} {
+		if got := sameAgentSocket(c.remote, c.own); got != c.want {
+			t.Errorf("sameAgentSocket(%q, %q) = %v, want %v", c.remote, c.own, got, c.want)
+		}
+	}
+}
+
+// PrepareAgentAddr, like PrepareAgentDir, finds a server that is this
+// machine by the probe beside its own socket, and then writes nothing.
+func TestPrepareAgentAddrLeavesThisMachineAlone(t *testing.T) {
+	client, home := inProcessSFTP(t)
+	home = filepath.ToSlash(home)
+	own := path.Join(home, AgentDir, "k3f9q2.sock")
+	os.MkdirAll(filepath.Dir(own), 0o700)
+	os.WriteFile(filepath.Join(home, AgentDir, ".probe-1"), nil, 0o600)
+	if _, err := PrepareAgentAddr(client, home, "k3f9q2.sock", own, ".probe-1"); !errors.Is(err, ErrThisMachine) {
+		t.Fatalf("got %v, want ErrThisMachine", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, AgentDir, "k3f9q2.token")); !os.IsNotExist(err) {
+		t.Fatalf("a token was written on this machine: %v", err)
+	}
+	// Another machine with its home at the same path does not see the
+	// probe, and is readied.
+	if p, err := PrepareAgentAddr(client, home, "k3f9q2.sock", own, ".probe-2"); err != nil || p != path.Join(home, AgentDir, "k3f9q2.addr") {
+		t.Fatalf("another machine: %q %v", p, err)
+	}
+}
+
+// A connect removes the last connect's .addr and .token before anything
+// else, and the new token is written only with the new address, just
+// before it: a fresh token never sits beside a stale address, whose port
+// may be another account's, and a new address never lacks its token.
+func TestAgentAddrAndTokenAreWrittenTogether(t *testing.T) {
+	client, home := inProcessSFTP(t)
+	home = filepath.ToSlash(home)
+	dir := filepath.Join(home, AgentDir)
+	os.MkdirAll(dir, 0o700)
+	addr, token := filepath.Join(dir, "k3f9q2.addr"), filepath.Join(dir, "k3f9q2.token")
+	os.WriteFile(addr, []byte("127.0.0.1:1\n"), 0o600)
+	os.WriteFile(token, []byte("X-Nearhost-Token: old\n"), 0o600)
+	p, err := PrepareAgentAddr(client, home, "k3f9q2.sock", "", "")
+	if err != nil || p != path.Join(home, AgentDir, "k3f9q2.addr") {
+		t.Fatalf("%q %v", p, err)
+	}
+	for _, f := range []string{addr, token} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("%s is still there once the connect is readied: %v", f, err)
+		}
+	}
+	if err := WriteAgentAddr(client, p, "127.0.0.1:50885", "tok3n"); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.Stat(addr)
+	k, _ := os.Stat(token)
+	if a == nil || k == nil {
+		t.Fatalf("written: addr %v, token %v", a, k)
+	}
+	if b, _ := os.ReadFile(token); string(b) != "X-Nearhost-Token: tok3n\n" {
+		t.Fatalf("token %q", b)
+	}
+	if b, _ := os.ReadFile(addr); string(b) != "127.0.0.1:50885\n" {
+		t.Fatalf("addr %q", b)
+	}
+}
