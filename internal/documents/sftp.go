@@ -192,7 +192,10 @@ func (f sftpFS) compareOpened(file *sftp.File, p string) error {
 		return mapError("fstat", p, err)
 	}
 	// Windows' SFTP server gives an open file's permissions otherwise than
-	// the same file's by path, so on a drive only the type is compared.
+	// the same file's by path, so on a drive only the type is compared. On a
+	// drive a file replaced by another of the same type, size and
+	// modification time therefore goes unseen: SFTP gives no file identity
+	// to compare.
 	drive := remotepath.Drive(p) != ""
 	result := compareAttributes(opened, last, drive)
 	if result == errMoved {
@@ -205,7 +208,9 @@ func (f sftpFS) compareOpened(file *sftp.File, p string) error {
 		} else if err != nil {
 			return err
 		}
-		switch m := compareAttributes(d.info, info, drive); m {
+		// Both of a folder's attributes are read by path, which Windows'
+		// SFTP server gives alike: they are compared in full.
+		switch m := compareAttributes(d.info, info, false); m {
 		case errMoved:
 			return m
 		case errChanged:
