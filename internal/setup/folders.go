@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -118,10 +119,22 @@ func outsideHome(dir string) error {
 }
 
 // RemoteParent is the folder above dir on a server whose home folder is
-// home: "" at home, and at the top of the file system.
+// home: "" at home, and at the top of the file system. On a Windows server
+// the top is the drive's root (/C:/), above which its SFTP lists only drives.
 func RemoteParent(home, dir string) string {
 	if dir == home || dir == "/" || dir == "" {
 		return ""
+	}
+	if drive := remotepath.Drive(dir); drive != "" {
+		root := "/" + drive
+		dir = remotepath.ToSFTP(dir)
+		if dir == root {
+			return ""
+		}
+		if parent := path.Dir(dir); parent != root {
+			return parent
+		}
+		return root + "/"
 	}
 	return path.Dir(dir)
 }

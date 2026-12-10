@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,9 +12,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pkg/sftp"
+
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/testutil"
+	"github.com/nearhost/nearhost/internal/transport"
 )
 
 func TestLocalFiles(t *testing.T) {
@@ -231,5 +236,64 @@ func TestVisibleDirsStatsOnlyWhatItLists(t *testing.T) {
 	entries = append(entries, dirEntry{name: "zz", link: true})
 	if got, truncated = visibleDirs(entries, func(n string) bool { return n != "zz" }); len(got) != setup.FolderLimit || truncated {
 		t.Errorf("a link to a file past the limit: %d folders, truncated %v", len(got), truncated)
+	}
+}
+
+// windowsSFTP is a server's files over an in-memory SFTP server that names
+// its folders as a Windows server's does, starting in /C:/Users/ecs, which
+// holds proj.
+func windowsSFTP(t *testing.T) *sftpFiles {
+	t.Helper()
+	return memSFTP(t, "/C:/Users/ecs")
+}
+
+// memSFTP is a server's files over an in-memory SFTP server whose home, where
+// it starts, is home, which holds proj. Its paths are the same whatever
+// machine the test runs on.
+func memSFTP(t *testing.T, home string) *sftpFiles {
+	t.Helper()
+	serverReader, clientWriter := io.Pipe()
+	clientReader, serverWriter := io.Pipe()
+	server := sftp.NewRequestServer(struct {
+		io.Reader
+		io.WriteCloser
+	}{serverReader, serverWriter}, sftp.InMemHandler(), sftp.WithStartDirectory(home))
+	go server.Serve()
+	client, err := sftp.NewClientPipe(clientReader, clientWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		server.Close()
+		client.Close()
+	})
+	if err := client.MkdirAll(home + "/proj"); err != nil {
+		t.Fatal(err)
+	}
+	return &sftpFiles{client: &transport.SFTP{Client: client}, server: "hera", localHome: "/home/dev"}
+}
+
+func TestResolveExpandsTildeOnAWindowsHome(t *testing.T) {
+	f := windowsSFTP(t)
+	for _, p := range []string{`~\proj`, "~/proj", `C:\Users\ecs\proj`} {
+		if got, err := f.resolve(p); err != nil || got != "/C:/Users/ecs/proj" {
+			t.Errorf("resolve(%q) = %q, %v; want /C:/Users/ecs/proj", p, got, err)
+		}
+	}
+}
+
+// ~\proj on a server whose home is a POSIX path is refused as relative, as
+// it was before Windows servers: there a backslash is part of a name.
+// The home is fixed, not this machine's temp folder, which on Windows is on
+// a drive.
+func TestResolveRefusesTildeBackslashOnAPOSIXHome(t *testing.T) {
+	files := memSFTP(t, "/home/dev")
+	files.server = "mini"
+	if got, err := files.resolve("~/proj"); err != nil || got != "/home/dev/proj" {
+		t.Fatalf("resolve(~/proj) = %q, %v; want /home/dev/proj", got, err)
+	}
+	_, err := files.resolve(`~\proj`)
+	if m, ok := report.As(err); !ok || m.Code != report.AddRelativePath {
+		t.Errorf(`resolve(~\proj) = %v, want %s`, err, report.AddRelativePath)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/remotepath"
 )
 
 // Proposal is a project a coding agent asks to add. The interface opens the
@@ -22,6 +23,15 @@ type Proposal struct {
 	Web    int    // 0 when the agent did not say
 	// Expires is when the agent stops waiting for the answer.
 	Expires time.Time
+}
+
+// shownPath is the proposal's path as people read it: C:\Users\x for a
+// Windows server's /C:/Users/x.
+func (p Proposal) shownPath() string {
+	if p.Origin == config.LocalServer {
+		return p.Path
+	}
+	return remotepath.Display(p.Path)
 }
 
 // where names the proposal's machine in a sentence: "on mini", "on this
@@ -233,7 +243,7 @@ type proposing struct {
 
 // gotProposal queues a proposal and says it came.
 func (m *Model) gotProposal(p Proposal) tea.Cmd {
-	text := fmt.Sprintf("Agent %s wants to add %s", p.where(), clean(p.Path))
+	text := fmt.Sprintf("Agent %s wants to add %s", p.where(), clean(p.shownPath()))
 	m.logs.note(text + ".")
 	m.waiting = append(m.waiting, asked{prop: &p})
 	return m.notify(text)
@@ -277,7 +287,7 @@ func (m *Model) nextAsked() tea.Cmd {
 		}
 		p := *a.prop
 		if !m.now().Before(p.Expires) {
-			m.logs.note(fmt.Sprintf("The proposal to add %s %s expired before it was reviewed.", clean(p.Path), p.where()))
+			m.logs.note(fmt.Sprintf("The proposal to add %s %s expired before it was reviewed.", clean(p.shownPath()), p.where()))
 			continue
 		}
 		srv, ok := m.cfg.Server(p.Origin)
@@ -340,7 +350,7 @@ func (m *Model) endProposal() {
 		reason = pr.form.lastErr
 	}
 	m.b.DeclineProposal(pr.p.ID, reason)
-	m.logs.note(fmt.Sprintf("Declined the proposal to add %s %s.", clean(pr.p.Path), pr.p.where()))
+	m.logs.note(fmt.Sprintf("Declined the proposal to add %s %s.", clean(pr.p.shownPath()), pr.p.where()))
 }
 
 // proposalsWaiting is Home's line about requests waiting to be reviewed.
@@ -381,7 +391,7 @@ func (a asked) what() string {
 	case a.doc != nil:
 		return fmt.Sprintf("The request from %s to show %s", a.doc.who(), clean(a.doc.Doc))
 	}
-	return fmt.Sprintf("The proposal to add %s %s", clean(a.prop.Path), a.prop.where())
+	return fmt.Sprintf("The proposal to add %s %s", clean(a.prop.shownPath()), a.prop.where())
 }
 
 // requestEnded takes the end of the request id, which waits no longer: another

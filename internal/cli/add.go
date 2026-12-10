@@ -30,6 +30,7 @@ import (
 	"github.com/nearhost/nearhost/internal/hostname"
 	"github.com/nearhost/nearhost/internal/hosts"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
+	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/setup"
 )
@@ -295,7 +296,7 @@ func runAdd(cmd *cobra.Command, b addBackend, flags addFlags, args []string) err
 		return err
 	}
 	if opened != project.Path && !strings.HasPrefix(project.Path, "~") {
-		fmt.Fprintf(out, "Read %s as %s on %s, since the shell turned ~ into this machine's home.\n\n", printable(project.Path), printable(opened), printable(srv.Name))
+		fmt.Fprintf(out, "Read %s as %s on %s, since the shell turned ~ into this machine's home.\n\n", printable(project.ShownPath()), printable(config.Project{Server: srv.Name, Path: opened}.ShownPath()), printable(srv.Name))
 	}
 	project.Path = opened
 	// A name with characters a .test name can't hold, typed or from the
@@ -1044,21 +1045,30 @@ func newProject(cfg *config.Config, cfgPath string, srv config.Server, flags add
 			name = defaultName(srv, projectPath)
 		}
 	} else {
-		if !path.IsAbs(projectPath) && projectPath != "~" && !strings.HasPrefix(projectPath, "~/") {
+		// A Windows server's path, typed as C:\Users\x, is kept in the
+		// form its SFTP names it: /C:/Users/x.
+		projectPath = remotepath.ToSFTP(projectPath)
+		if _, home := remotepath.ExpandHome(projectPath, ""); !path.IsAbs(projectPath) && !home {
 			return config.Project{}, report.Errorf(report.AddRelativePath, "A project on a server needs its absolute path there, or one under ~/.").
 				Step("Add it with its path on the server:", "nearhost add /path/on/server --server "+shellQuote(srv.Name)).
 				With("path", projectPath)
 		}
-		projectPath = path.Clean(projectPath)
+		projectPath = remotepath.Clean(projectPath)
 		if name == "" {
-			name = defaultName(srv, projectPath)
+			// ~\proj is named after proj; resolving it refuses it on a
+			// server that is not a Windows one.
+			named := projectPath
+			if strings.HasPrefix(named, `~\`) {
+				named = strings.ReplaceAll(named, `\`, "/")
+			}
+			name = defaultName(srv, named)
 		}
 	}
 	var taken *setup.ProjectNameTakenError
 	switch err := setup.ProjectNameProblem(cfg, name); {
 	case errors.As(err, &taken):
 		return config.Project{}, report.Errorf(report.AddNameTaken, "A project called %q already exists.", name).
-			Because("It is %s on %s, in %s.", taken.Other.Path, taken.Other.Server, cfgPath).
+			Because("It is %s on %s, in %s.", taken.Other.ShownPath(), taken.Other.Server, cfgPath).
 			Step("Add this one under another name:", again("--name", "<name>")).
 			With("project", name).Wrap(err)
 	case err != nil && flags.name != "":
@@ -1067,7 +1077,7 @@ func newProject(cfg *config.Config, cfgPath string, srv config.Server, flags add
 			Step("Pass another name:", again("--name", "<name>")).
 			With("name", name).Wrap(err)
 	case err != nil:
-		return config.Project{}, report.Errorf(report.AddBadName, "Nearhost cannot name a project after %s.", projectPath).
+		return config.Project{}, report.Errorf(report.AddBadName, "Nearhost cannot name a project after %s.", config.Project{Server: srv.Name, Path: projectPath}.ShownPath()).
 			Because("%s.", upperFirst(err.Error())).
 			Step("Pass a name for it:", again("--name", "<name>")).
 			With("path", projectPath).Wrap(err)
@@ -1148,7 +1158,7 @@ func forceWeb(routes []config.Route, port int) []config.Route {
 // from a server and its labels from the project's files, or from a config
 // saved by a version that did not clean them, so all are made printable.
 func printRoutes(out io.Writer, p config.Project, composeUnread bool) error {
-	name, server, dir := printable(p.Name), printable(p.Server), printable(p.Path)
+	name, server, dir := printable(p.Name), printable(p.Server), printable(p.ShownPath())
 	if len(p.Routes) == 0 && composeUnread {
 		_, err := fmt.Fprintf(out, "No port variables found in the .env files of %s (%s:%s).\n"+
 			"Its Compose file is read only when a preset asks for it with compose: ports.\n", name, server, dir)

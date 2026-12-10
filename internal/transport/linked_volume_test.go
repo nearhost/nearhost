@@ -177,3 +177,22 @@ func TestLinkedTargetKeepsCaseOnASlashWalk(t *testing.T) {
 		t.Errorf("linkedTarget = %v; want outside the project", err)
 	}
 }
+
+// A Windows server's SFTP names a drive /C:, and its names ignore case in
+// that form too; another drive is never inside the root.
+func TestWithinSFTPRootFoldsCaseOnADrive(t *testing.T) {
+	for _, tc := range []struct {
+		root, target string
+		want         bool
+	}{
+		{"/c:/proj", "/C:/Proj/.nearhostrc", true},
+		{"C:/proj", "/C:/PROJ/x", true},
+		{"/C:/proj", "/C:/proj2/x", false},
+		{"/C:/proj", "/D:/proj/x", false},
+		{"/proj", "/PROJ/x", false},
+	} {
+		if got := withinSFTPRoot(tc.root, tc.target); got != tc.want {
+			t.Errorf("withinSFTPRoot(%q, %q) = %v, want %v", tc.root, tc.target, got, tc.want)
+		}
+	}
+}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/discovery"
+	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/setup"
 	"github.com/nearhost/nearhost/internal/transport"
@@ -342,17 +343,32 @@ func (c sshClient) openServer(ctx context.Context, srv config.Server, then strin
 }
 
 // projectPathOn works out which directory on a server the path given to add
-// means. "~" and "~/..." are under the home directory there. An absolute path
-// under this machine's home that is not a directory on the server is taken
-// under the server's home instead, when that is one: the shell expanded an
-// unquoted ~ before add saw it. Otherwise the path is returned as given.
+// means. "~" and "~/..." are under the home directory there, and so is
+// "~\..." when that home is a Windows drive path; there both separators
+// work, while on a POSIX home a backslash stays part of a name and "~\..."
+// is errTildeBackslash. A Windows drive path is taken in the form the
+// server's SFTP uses (/C:/x). An
+// absolute path under this machine's home that is not a directory on the
+// server is taken under the server's home instead, when that is one: the
+// shell expanded an unquoted ~ before add saw it. Otherwise the path is
+// returned as given.
 func projectPathOn(given, localHome string, remoteHome func() (string, error), isDir func(string) bool) (string, error) {
-	if given == "~" || strings.HasPrefix(given, "~/") {
+	if _, ok := remotepath.ExpandHome(given, ""); ok {
 		home, err := remoteHome()
 		if err != nil {
 			return "", err
 		}
+		if remotepath.Drive(home) != "" {
+			expanded, _ := remotepath.ExpandHome(given, home)
+			return expanded, nil
+		}
+		if strings.HasPrefix(given, `~\`) {
+			return "", errTildeBackslash
+		}
 		return path.Join(home, given[1:]), nil
+	}
+	if remotepath.Drive(given) != "" {
+		return remotepath.ToSFTP(given), nil
 	}
 	rel, under := strings.CutPrefix(given, strings.TrimSuffix(localHome, "/")+"/")
 	if localHome == "" || !under || isDir(given) {
@@ -378,3 +394,7 @@ func endWithContext(ctx context.Context, end func() error) func() error {
 		return once()
 	}
 }
+
+// errTildeBackslash is projectPathOn's answer to ~\x on a server whose home
+// is a POSIX path, where a backslash is part of a name and not a separator.
+var errTildeBackslash = errors.New(`~\ is the home folder only on a Windows server`)

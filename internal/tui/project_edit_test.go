@@ -448,3 +448,31 @@ func TestConfirmShowsTheRoutesAsSaved(t *testing.T) {
 		t.Errorf("confirm shows:\n%s", screen)
 	}
 }
+
+// A project on a Windows server is edited at its path as Windows shows it,
+// and saved at the path stored.
+func TestEditProjectShowsAWindowsPath(t *testing.T) {
+	cfg := &config.Config{
+		Servers: []config.Server{{Name: "hera", SSHHost: "hera"}},
+		Projects: []config.Project{{Name: "proj", Server: "hera", Path: "/C:/Users/ecs/proj", Alias: "proj.test", Enabled: true,
+			Routes: []config.Route{{Port: 80, Role: config.RoleWeb, Label: "web"}}}},
+	}
+	f := newFake(t, cfg)
+	f.forms.files = &fakeFiles{home: "/C:/Users/ecs", dirs: map[string]bool{"/C:/Users/ecs/proj": true}, drafts: map[string]Draft{
+		"/C:/Users/ecs/proj": {Routes: []config.Route{{Port: 80, Role: config.RoleWeb, Label: "web"}}},
+	}}
+	form, _ := newProjectEditForm(f, cfg, cfg.Projects[0], newWorker())
+	if form.path.value != `C:\Users\ecs\proj` || form.resolved != "/C:/Users/ecs/proj" {
+		t.Errorf("path field %q, resolved %q", form.path.value, form.resolved)
+	}
+	m := sized(f)
+	m.selectRow(rowKey(rowProject, "proj"))
+	settle(m, press(m, "e"))
+	wantScreen(t, m, "Edit proj · routes", `path      C:\Users\ecs\proj`)
+	press(m, "enter")            // routes
+	settle(m, press(m, "enter")) // name
+	settle(m, press(m, "enter")) // confirm
+	if p, ok := f.cfg.Project("proj"); !ok || p.Path != "/C:/Users/ecs/proj" {
+		t.Errorf("saved %+v %v, want path /C:/Users/ecs/proj", p, ok)
+	}
+}

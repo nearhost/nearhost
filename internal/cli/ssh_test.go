@@ -272,6 +272,20 @@ func TestProjectPathOn(t *testing.T) {
 			t.Errorf("projectPathOn(%q, %q) = %q, %v; want %q", c.given, c.localHome, got, err, c.want)
 		}
 	}
+	// On a POSIX home a backslash is part of a name, and ~\ is not the home.
+	if got, err := projectPathOn(`~/a\b`, "/Users/dev", home, isDir); err != nil || got != `/home/dev/a\b` {
+		t.Errorf(`projectPathOn(~/a\b) = %q, %v; want /home/dev/a\b`, got, err)
+	}
+	if got, err := projectPathOn(`~\code`, "/Users/dev", home, isDir); !errors.Is(err, errTildeBackslash) {
+		t.Errorf(`projectPathOn(~\code) = %q, %v; want errTildeBackslash`, got, err)
+	}
+	// On a Windows home both separators are.
+	winHome := func() (string, error) { return "/C:/Users/ecs", nil }
+	for _, given := range []string{`~\code\blog`, `~/code\blog`, "~/code/blog"} {
+		if got, err := projectPathOn(given, "/Users/dev", winHome, isDir); err != nil || got != "/C:/Users/ecs/code/blog" {
+			t.Errorf("projectPathOn(%q) on a Windows home = %q, %v", given, got, err)
+		}
+	}
 	if _, err := projectPathOn("~/code", "/Users/dev", func() (string, error) { return "", errors.New("no realpath") }, isDir); err == nil || !strings.Contains(err.Error(), "no realpath") {
 		t.Errorf("a home that cannot be found gave %v", err)
 	}
@@ -309,8 +323,10 @@ func TestAddRemoteResolvesPathsUnderTheServerHome(t *testing.T) {
 			if real := serverDir(t, project); !ok || p.Path != real {
 				t.Fatalf("project = %+v %v, want path %s", p, ok, real)
 			}
-			wantContains(t, out, "Routes found for blog (mini:"+p.Path+"):")
-			if note := "Read " + given + " as " + p.Path + " on mini"; (name == "expanded") != strings.Contains(out, note) {
+			// On Windows the temp folder is on a drive, which add shows as
+			// C:\...
+			wantContains(t, out, "Routes found for blog (mini:"+p.ShownPath()+"):")
+			if note := "Read " + given + " as " + p.ShownPath() + " on mini"; (name == "expanded") != strings.Contains(out, note) {
 				t.Errorf("note %q shown wrongly:\n%s", note, out)
 			}
 		})
