@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/nearhost/nearhost/compare/v0.20.0...v0.21.0) (2026-12-10)
+
+
+### Features
+
+* **herdr:** the Herdr panel on Windows ([#811](https://github.com/nearhost/nearhost/issues/811)) ([073b8b0](https://github.com/nearhost/nearhost/commit/073b8b0714e791d5094c3d95574d298e13b57800))
+
 ## [0.20.0](https://github.com/nearhost/nearhost/compare/v0.19.0...v0.20.0) (2026-12-10)
 
 
