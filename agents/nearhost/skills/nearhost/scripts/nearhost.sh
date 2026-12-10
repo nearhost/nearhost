@@ -1,7 +1,9 @@
 #!/bin/sh
 # nearhost.sh is how the nearhost skill talks to Nearhost: the agent API on
 # ~/.nearhost/<id>.sock, which Nearhost serves on the laptop it runs on and
-# forwards to each server it is connected to. It needs only sh and curl.
+# forwards to each server it is connected to. On a Windows server, whose
+# sshd forwards no socket, it forwards a loopback port instead, named in
+# ~/.nearhost/<id>.addr. It needs only sh and curl.
 #
 #   nearhost.sh socket                                  find Nearhost
 #   nearhost.sh use <socket>                            use that Nearhost for this session
@@ -102,16 +104,46 @@ text_field() {
 # timeout, which a socket that is there but slow gives. A Nearhost on Windows answers only requests
 # with its token, which it leaves beside the socket as a header line: curl
 # reads it from the file, so the token never shows on a command line.
+# SOCKET may be an address file, as on a Windows server, which names a port
+# on 127.0.0.1: the calls go there in place of http://nearhost/, never
+# through a proxy, which would be given the token.
 call() {
 	sock=$1
 	limit=$2
 	shift 2
-	headers=${sock%.sock}.token
+	CURL_RC=0
+	case $sock in
+	*.addr)
+		headers=${sock%.addr}.token
+		call_addr=""
+		{ IFS= read -r call_addr <"$sock"; } 2>/dev/null || [ -n "$call_addr" ] || return 1
+		call_addr=$(printf '%s' "$call_addr" | tr -d '\r')
+		# Only a loopback port: the token goes nowhere else.
+		case $call_addr in
+		127.0.0.1:[0-9]*) ;;
+		*) return 1 ;;
+		esac
+		case ${call_addr#127.0.0.1:} in
+		*[!0-9]*) return 1 ;;
+		esac
+		for call_arg do
+			shift
+			case $call_arg in
+			http://nearhost/*) call_arg="http://$call_addr/${call_arg#http://nearhost/}" ;;
+			esac
+			set -- "$@" "$call_arg"
+		done
+		set -- --noproxy '*' "$@"
+		;;
+	*)
+		headers=${sock%.sock}.token
+		set -- --unix-socket "$sock" "$@"
+		;;
+	esac
 	if [ -r "$headers" ]; then
 		set -- -H "@$headers" "$@"
 	fi
-	CURL_RC=0
-	out=$(curl -sS --unix-socket "$sock" --max-time "$limit" -w '\n%{http_code}' "$@" 2>/dev/null) || {
+	out=$(curl -sS --max-time "$limit" -w '\n%{http_code}' "$@" 2>/dev/null) || {
 		CURL_RC=$?
 		return 1
 	}
@@ -124,7 +156,13 @@ no_nearhost() {
 	# A session's close run by --on: with no Nearhost here, its passthroughs
 	# ended with that Nearhost's connection, so there is nothing to close.
 	[ -n "${NONE_OK:-}" ] && exit 0
-	if [ -n "${SSH_CONNECTION:-}" ]; then
+	# An address file is left only on a Windows server, whose agents may
+	# run without ssh, as through Herdr: it is a server all the same.
+	server=""
+	for nn_a in "$HOME"/.nearhost/*.addr; do
+		[ -f "$nn_a" ] && server=1 && break
+	done
+	if [ -n "${SSH_CONNECTION:-}" ] || [ -n "$server" ]; then
 		host=$(hostname 2>/dev/null | cut -d. -f1)
 		if [ -n "${PASSPORT:-}" ]; then
 			die 2 "Nearhost isn't connected to this server. On your laptop, select ${host:-<server>} in Nearhost and press c, then ask again. Or forward it yourself: ssh -N -L $PASSPORT:localhost:$PASSPORT ${host:-<server>}"
@@ -282,8 +320,8 @@ find_socket() {
 			sock_1=$SOCK hello_1=$HELLO
 			ORDER=1
 			n=1
-			for s in "$HOME"/.nearhost/*.sock; do
-				[ -S "$s" ] || continue
+			for s in "$HOME"/.nearhost/*.sock "$HOME"/.nearhost/*.addr; do
+				is_core "$s" || continue
 				[ "$s" = "$SOCK" ] && continue
 				call "$s" 2 http://nearhost/v1 && [ "$STATUS" = 200 ] || continue
 				n=$((n + 1))
@@ -304,9 +342,10 @@ find_socket() {
 		# machine lacks. It is the one to report only when no other
 		# socket answers.
 		denied=""
-		for s in "$HOME"/.nearhost/*.sock; do
-			[ -S "$s" ] || continue
-			# Sockets that do not answer are left by runs that have ended.
+		for s in "$HOME"/.nearhost/*.sock "$HOME"/.nearhost/*.addr; do
+			is_core "$s" || continue
+			# Sockets that do not answer are left by runs that have ended,
+			# as are address files whose port nothing answers on.
 			call "$s" 2 http://nearhost/v1 || continue
 			if [ "$STATUS" = 401 ]; then
 				denied=$BODY
@@ -708,15 +747,33 @@ is_socket() {
 	esac
 }
 
+# is_core PATH succeeds when PATH is a Nearhost to call: a socket, or an
+# address file, as a Windows server has.
+is_core() {
+	case $1 in
+	*.addr) [ -f "$1" ] ;;
+	*) [ -S "$1" ] ;;
+	esac
+}
+
+# may_close PATH succeeds when PATH may be a Nearhost to close a session's
+# passthroughs on: an address file, or a socket as is_socket sees one.
+may_close() {
+	case $1 in
+	*.addr) [ -f "$1" ] ;;
+	*) is_socket "$1" ;;
+	esac
+}
+
 # close_socket SOCK SESSION closes SESSION's passthroughs on the Nearhost at
 # SOCK, and fails unless that Nearhost confirms it. A socket that is gone
 # succeeds: that Nearhost is not running, and its passthroughs ended with it.
 # One from a drive letter, as nearhost.ps1 writes it on Windows, is only
 # looked for: Git Bash, which runs the hook there, sees a Windows socket as
-# a plain file.
+# a plain file. An address file, as on a Windows server, is one too.
 close_socket() {
 	case $1 in
-	[A-Za-z]:[\\/]*) [ -e "$1" ] || return 0 ;;
+	*.addr | [A-Za-z]:[\\/]*) [ -e "$1" ] || return 0 ;;
 	*) is_socket "$1" || return 0 ;;
 	esac
 	command -v curl >/dev/null 2>&1 || return 1
@@ -735,12 +792,12 @@ close_all() {
 	if [ -n "${NEARHOST_SOCKET:-}" ]; then
 		set -- "$1" "$NEARHOST_SOCKET"
 	else
-		set -- "$1" "$HOME"/.nearhost/*.sock
+		set -- "$1" "$HOME"/.nearhost/*.sock "$HOME"/.nearhost/*.addr
 	fi
 	ca_sid=$1
 	shift
 	for ca_s in "$@"; do
-		is_socket "$ca_s" || continue
+		may_close "$ca_s" || continue
 		if ! call "$ca_s" 1 -X DELETE "http://nearhost/v1/passthroughs?session=$ca_sid"; then
 			[ "$CURL_RC" = 28 ] && ca_rc=1
 			continue
@@ -829,8 +886,8 @@ close_session() {
 	# Every other Nearhost that answers here is told too, as a passthrough
 	# the marker missed may be on any. Their answers change nothing kept.
 	extra=""
-	for s in "$HOME"/.nearhost/*.sock; do
-		is_socket "$s" || continue
+	for s in "$HOME"/.nearhost/*.sock "$HOME"/.nearhost/*.addr; do
+		may_close "$s" || continue
 		grep -Fqx -- "$s" "$marker" 2>/dev/null && continue
 		(close_socket "$s" "$1") </dev/null >/dev/null 2>&1 &
 		extra="$extra $!"
