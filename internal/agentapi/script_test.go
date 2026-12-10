@@ -800,6 +800,89 @@ func TestScriptCloseAsksWindowsSocketsInGitBash(t *testing.T) {
 	}
 }
 
+// gitBashBin is a directory with a uname that says os, a curl that logs its
+// arguments and any body it reads on stdin before it runs the real curl,
+// and, when cygpath is set, a cygpath that puts C: before a path, as Git
+// Bash's turns /c/Users/x into C:/Users/x.
+func gitBashBin(t *testing.T, os_ string, cygpath bool) (dir, log string) {
+	t.Helper()
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip("curl is not installed")
+	}
+	dir = shortDir(t)
+	log = filepath.Join(dir, "curl.log")
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("uname", "echo "+os_+"\n")
+	write("curl", `printf '%s\n' "$*" >> "`+log+`"
+case " $* " in
+*" @- "*)
+	body=$(cat)
+	printf '%s\n' "$body" >> "`+log+`"
+	printf '%s' "$body" | exec "`+curl+`" "$@"
+	;;
+esac
+exec "`+curl+`" "$@"
+`)
+	if cygpath {
+		write("cygpath", `[ "$1" = -m ] || exit 1
+printf 'C:%s\n' "$2"
+`)
+	}
+	return dir, log
+}
+
+// Git Bash on a Windows server sees C:\Users\x as /c/Users/x, which the
+// core does not take: status, propose and open send C:/Users/x instead.
+// Elsewhere, and in Git Bash without cygpath or pwd -W, paths go as they are.
+func TestScriptSendsWindowsPathsFromGitBash(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fakes a Git Bash with sh")
+	}
+	for _, tc := range []struct {
+		uname   string
+		cygpath bool
+		drive   string
+	}{{"MINGW64_NT-10.0", true, "C:"}, {"MSYS_NT-10.0", true, "C:"}, {"MINGW64_NT-10.0", false, ""}, {"Linux", true, ""}} {
+		t.Run(fmt.Sprintf("%s cygpath=%v", tc.uname, tc.cygpath), func(t *testing.T) {
+			home := shortDir(t)
+			docScript(t, home, config.LocalServer, true)
+			bin, log := gitBashBin(t, tc.uname, tc.cygpath)
+			env := append([]string{"PATH=" + bin + ":/usr/bin:/bin"}, claudeEnv...)
+			app := filepath.Join(home, "app")
+			real := filepath.Join(realDir(t, home), "app")
+			doc := docFile(t, app, "plan.md")
+			ceiling := "GIT_CEILING_DIRECTORIES=" + filepath.Dir(realDir(t, home))
+
+			shScript.run(t, home, env, "status", app)
+			shScript.run(t, home, env, "propose", app)
+			shScript.run(t, home, append([]string{ceiling}, env...), "open", doc)
+			data, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(data)
+			for _, want := range []string{
+				"path=" + tc.drive + app + " ",
+				"real=" + tc.drive + real + " ",
+				`{"path":"` + tc.drive + app + `","real":"` + tc.drive + real + `"`,
+				`{"path":"` + tc.drive + real + `/plan.md","root":"` + tc.drive + real + `"`,
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("curl log lacks %q:\n%s", want, got)
+				}
+			}
+			if tc.drive == "" && strings.Contains(got, "C:") {
+				t.Errorf("curl log has a drive:\n%s", got)
+			}
+		})
+	}
+}
+
 func TestScriptFollowsAPassthroughToItsCore(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell scriptShell) {
 		home := shortDir(t)

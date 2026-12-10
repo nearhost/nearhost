@@ -172,7 +172,7 @@ no_nearhost() {
 		# Nearhost forwards its socket only while it holds a connection to
 		# the server, which it makes when one of the server's projects starts
 		# or when the user connects it.
-		die 2 "No Nearhost reaches this server. On your laptop, start nearhost there and connect this server: $(connect_steps "${host:-<server>}") If this server is not in Nearhost yet, run this on the laptop instead: nearhost add --server ${host:-<server>} ${TARGET:-$PWD}"
+		die 2 "No Nearhost reaches this server. On your laptop, start nearhost there and connect this server: $(connect_steps "${host:-<server>}") If this server is not in Nearhost yet, run this on the laptop instead: nearhost add --server ${host:-<server>} ${TARGET:-$(native "$PWD")}"
 	fi
 	if command -v nearhost >/dev/null 2>&1; then
 		die 2 "Nearhost is not running on this machine. Run: nearhost add <path>, then start nearhost to serve it."
@@ -181,7 +181,7 @@ no_nearhost() {
 	# other way, such as a remote session of its own, or a machine without
 	# Nearhost. The script cannot tell which, so it says both.
 	host=$(hostname 2>/dev/null | cut -d. -f1)
-	die 2 "No Nearhost reaches this machine. If you reach it from a laptop that runs Nearhost, connect it there: start nearhost, $(connect_steps "${host:-<server>}") Then ask again. If ${host:-this machine} is not in Nearhost yet, run this on the laptop: nearhost add --server ${host:-<server>} ${TARGET:-$PWD}. To serve projects on this machine itself, install Nearhost here: https://nearhost.dev/docs/"
+	die 2 "No Nearhost reaches this machine. If you reach it from a laptop that runs Nearhost, connect it there: start nearhost, $(connect_steps "${host:-<server>}") Then ask again. If ${host:-this machine} is not in Nearhost yet, run this on the laptop: nearhost add --server ${host:-<server>} ${TARGET:-$(native "$PWD")}. To serve projects on this machine itself, install Nearhost here: https://nearhost.dev/docs/"
 }
 
 # connect_steps says how to connect the server called $1 in Nearhost: from
@@ -443,6 +443,35 @@ absolute() {
 # resolved. The project may be in Nearhost's config either way.
 resolved() {
 	(cd "$1" 2>/dev/null && pwd -P)
+}
+
+# native PATH prints the absolute PATH as Nearhost knows it. Git Bash on
+# Windows sees C:\Users\x as /c/Users/x, which the core does not take, so
+# there it goes as C:/Users/x: from cygpath, or Git Bash's pwd -W. Elsewhere,
+# and when neither can say, PATH goes as it is.
+native() {
+	case $(uname -s 2>/dev/null) in
+	MINGW* | MSYS* | CYGWIN*) ;;
+	*)
+		printf '%s' "$1"
+		return
+		;;
+	esac
+	case $1 in
+	/*) ;;
+	*)
+		printf '%s' "$1"
+		return
+		;;
+	esac
+	np=""
+	if command -v cygpath >/dev/null 2>&1; then
+		np=$(cygpath -m "$1" 2>/dev/null) || np=""
+	fi
+	if [ -z "$np" ]; then
+		np=$( (cd "$1" 2>/dev/null && pwd -W) 2>/dev/null) || np=""
+	fi
+	printf '%s' "${np:-$1}"
 }
 
 # quote STRING prints STRING as a JSON string. awk reads it from the
@@ -1421,7 +1450,7 @@ status)
 		call "$SOCK" 10 http://nearhost/v1/projects || die 2 "Nearhost stopped answering."
 	else
 		dir=$(absolute "${1:-.}") || exit 1
-		call "$SOCK" 10 -G --data-urlencode "path=$dir" --data-urlencode "real=$(resolved "$dir")" http://nearhost/v1/projects ||
+		call "$SOCK" 10 -G --data-urlencode "path=$(native "$dir")" --data-urlencode "real=$(native "$(resolved "$dir")")" http://nearhost/v1/projects ||
 			die 2 "Nearhost stopped answering."
 	fi
 	printf '%s\n' "$BODY"
@@ -1451,9 +1480,11 @@ propose)
 	'' | *[!0-9]*) die 1 "--web must be a port number, not $web" ;;
 	esac
 	dir=$(absolute "${1:-.}") || exit 1
+	real=$(native "$(resolved "$dir")")
+	dir=$(native "$dir")
 	TARGET=$dir
 	find_socket
-	body="{\"path\":$(quote "$dir"),\"real\":$(quote "$(resolved "$dir")"),\"web\":$web"
+	body="{\"path\":$(quote "$dir"),\"real\":$(quote "$real"),\"web\":$web"
 	[ -n "$name" ] && body="$body,\"name\":$(quote "$name")"
 	call "$SOCK" 10 -X POST -H 'Content-Type: application/json' --data-binary "$body}" http://nearhost/v1/proposals ||
 		die 2 "Nearhost stopped answering."
@@ -1477,20 +1508,24 @@ wait)
 	;;
 doctor)
 	dir=$(absolute "${1:-.}") || exit 1
+	real=$(native "$(resolved "$dir")")
+	dir=$(native "$dir")
 	TARGET=$dir
 	find_socket
 	need doctor
-	call "$SOCK" 60 -G --data-urlencode "path=$dir" --data-urlencode "real=$(resolved "$dir")" http://nearhost/v1/doctor ||
+	call "$SOCK" 60 -G --data-urlencode "path=$dir" --data-urlencode "real=$real" http://nearhost/v1/doctor ||
 		die 2 "Nearhost stopped answering."
 	printf '%s\n' "$BODY"
 	[ "$STATUS" = 200 ] || exit 1
 	;;
 reload)
 	dir=$(absolute "${1:-.}") || exit 1
+	real=$(native "$(resolved "$dir")")
+	dir=$(native "$dir")
 	TARGET=$dir
 	find_socket
 	need reload
-	call "$SOCK" 60 -X POST -H 'Content-Type: application/json' --data-binary "{\"path\":$(quote "$dir"),\"real\":$(quote "$(resolved "$dir")")}" http://nearhost/v1/projects/reload ||
+	call "$SOCK" 60 -X POST -H 'Content-Type: application/json' --data-binary "{\"path\":$(quote "$dir"),\"real\":$(quote "$real")}" http://nearhost/v1/projects/reload ||
 		die 2 "Nearhost stopped answering."
 	# 200 is either applied or declined: the user already refused this change.
 	if [ "$STATUS" = 200 ] && [ "$(field state "$BODY")" = declined ]; then
@@ -1696,10 +1731,11 @@ open)
 	[ -f "$file" ] || die 1 "$file is not a file here."
 	# The folder is resolved, as git reports the root that way.
 	fdir=$(cd "$(dirname "$file")" && pwd -P) || die 1 "$file is not a file here."
-	DOC="$fdir/$(basename "$file")"
+	DOC="$(native "$fdir")/$(basename "$file")"
 	DOCUMENT=$DOC
 	ROOT=$(git -C "$fdir" rev-parse --show-toplevel 2>/dev/null) || ROOT=""
 	[ -n "$ROOT" ] || ROOT=$fdir
+	ROOT=$(native "$ROOT")
 	doc_find
 	doc_post
 	held_back document
