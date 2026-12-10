@@ -881,6 +881,46 @@ func TestScriptClosesASessionOnEveryCore(t *testing.T) {
 	})
 }
 
+// A marker whose new version cannot be written stays as it was: it is
+// replaced only by a version that was written whole, never emptied, and
+// what it holds is tried again.
+func TestScriptCloseKeepsTheMarkerWhenItCannotRewriteIt(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		recordingSocket(t, home, "aaaaaa", http.StatusNoContent)
+		recordingSocket(t, home, "bbbbbb", http.StatusBadGateway)
+		dir := filepath.Join(home, ".local", "state", "nearhost", "sessions")
+		os.MkdirAll(dir, 0o700)
+		marker := filepath.Join(dir, "s1")
+		want := sockPath(home, "aaaaaa") + "\n" + sockPath(home, "bbbbbb") + "\n"
+		os.WriteFile(marker, []byte(want), 0o600)
+		// The new version's place is taken by a folder that is not empty.
+		if err := os.MkdirAll(filepath.Join(marker+".new", "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if r := shell.run(t, home, nil, "passthrough-close", "--session", "s1"); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		if got, err := os.ReadFile(marker); err != nil || string(got) != want {
+			t.Fatalf("the marker holds %q (%v), want it as it was, %q", got, err, want)
+		}
+		if _, err := os.Stat(marker + ".lock"); !os.IsNotExist(err) {
+			t.Fatalf("the lock was left: %v", err)
+		}
+		// With the way clear, the closed line goes and the other stays.
+		os.RemoveAll(marker + ".new")
+		if r := shell.run(t, home, nil, "passthrough-close", "--session", "s1"); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		if got, err := os.ReadFile(marker); err != nil || string(got) != sockPath(home, "bbbbbb")+"\n" {
+			t.Fatalf("the marker holds %q (%v), want only bbbbbb's line", got, err)
+		}
+		if _, err := os.Stat(marker + ".new"); !os.IsNotExist(err) {
+			t.Fatalf("the new version was left: %v", err)
+		}
+	})
+}
+
 // Run by --on, the close of a session goes to every Nearhost on the host,
 // and fails, to be tried again, unless each that answers accepts it.
 func TestScriptOnClosesASessionOnEveryCore(t *testing.T) {

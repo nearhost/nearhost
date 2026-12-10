@@ -1352,8 +1352,24 @@ function Remove-MarkerLine([string]$Marker, [string[]]$Done) {
 		$lines = Read-Marker $Marker
 		$left = @($lines | Where-Object { $Done -cnotcontains $_ })
 		if ($left.Count -gt 0) {
-			Write-PrivateFile "$Marker.new" ($left -join "`n")
-			Move-Item -LiteralPath "$Marker.new" -Destination $Marker -Force
+			# Write-PrivateFile says nothing of a failure, and may leave an
+			# empty file: the marker is replaced only by a new version that
+			# was written whole, so it is never emptied.
+			$text = ($left -join "`n") + "`n"
+			$new = "$Marker.new"
+			Write-PrivateFile $new ($left -join "`n")
+			$whole = $false
+			try {
+				$whole = (Test-Path -LiteralPath $new -PathType Leaf) -and ([IO.File]::ReadAllText($new) -ceq $text)
+			} catch {
+				$null = $_
+			}
+			if ($whole) {
+				# [NullString]: a $null string argument reaches .NET as "".
+				[IO.File]::Replace($new, $Marker, [NullString]::Value)
+			} elseif (Test-Path -LiteralPath $new -PathType Leaf) {
+				Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+			}
 		} else {
 			Remove-Item -LiteralPath $Marker -Force -ErrorAction SilentlyContinue
 		}
