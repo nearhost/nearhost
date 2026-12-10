@@ -1124,7 +1124,7 @@ function Test-WindowsBanner([string]$Ssh, [string]$OnHost) {
 	$log = ''
 	try {
 		$log = [IO.Path]::GetTempFileName()
-		$run = Start-Native $Ssh "-v -E `"$log`" -o BatchMode=yes -o ConnectTimeout=5 -- $OnHost exit" ([byte[]]@())
+		$run = Invoke-Native $Ssh "-v -E `"$log`" -o BatchMode=yes -o ConnectTimeout=5 -- $OnHost exit" ([byte[]]@())
 		if (-not $run.Process.WaitForExit(15000)) {
 			try {
 				$run.Process.Kill()
@@ -1302,10 +1302,10 @@ function Test-StaleDirectory([string]$Path) {
 	}
 }
 
-# New-OnlyDirectory makes the directory at Path, and gives $false when it
+# Initialize-OnlyDirectory makes the directory at Path, and gives $false when it
 # is there already or cannot be made: claims and locks are taken by making
 # them.
-function New-OnlyDirectory([string]$Path) {
+function Initialize-OnlyDirectory([string]$Path) {
 	try {
 		$null = New-Item -ItemType Directory -Path $Path -ErrorAction Stop
 		return $true
@@ -1325,14 +1325,14 @@ function Get-ClaimPath([string]$Marker, $Target) {
 # claim is stale: claim_close in nearhost.sh.
 function Request-Close([string]$Marker, $Target) {
 	$claim = Get-ClaimPath $Marker $Target
-	if (New-OnlyDirectory $claim) {
+	if (Initialize-OnlyDirectory $claim) {
 		return $true
 	}
 	if (-not (Test-StaleDirectory $claim)) {
 		return $false
 	}
 	Remove-Item -LiteralPath $claim -Force -ErrorAction SilentlyContinue
-	return (New-OnlyDirectory $claim)
+	return (Initialize-OnlyDirectory $claim)
 }
 
 # Lock-Marker takes Marker.lock, which every rewrite of a marker holds,
@@ -1340,7 +1340,7 @@ function Request-Close([string]$Marker, $Target) {
 # in nearhost.sh.
 function Lock-Marker([string]$Marker) {
 	$lock = "$Marker.lock"
-	for ($n = 0; -not (New-OnlyDirectory $lock); $n++) {
+	for ($n = 0; -not (Initialize-OnlyDirectory $lock); $n++) {
 		if ($n -ge 20) {
 			if (-not (Test-StaleDirectory $lock)) {
 				return $false
@@ -1354,12 +1354,12 @@ function Lock-Marker([string]$Marker) {
 	return $true
 }
 
-# Remove-MarkerLine removes from Marker, under its lock, the lines in Done,
+# Clear-MarkerLine removes from Marker, under its lock, the lines in Done,
 # and removes Marker once it is empty. It reads Marker afresh, so a line a
 # closer in the background removed meanwhile stays removed. Without the
 # lock it changes nothing: what stays is tried again. drop_lines in
 # nearhost.sh.
-function Remove-MarkerLine([string]$Marker, [string[]]$Done) {
+function Clear-MarkerLine([string]$Marker, [string[]]$Done) {
 	if ($Done.Count -eq 0 -or -not (Test-Path -LiteralPath $Marker -PathType Leaf)) {
 		return
 	}
@@ -1398,14 +1398,14 @@ function Remove-MarkerLine([string]$Marker, [string[]]$Done) {
 	}
 }
 
-# Start-DetachedClose runs this script's passthrough-close --win-b64 for
+# Invoke-DetachedClose runs this script's passthrough-close --win-b64 for
 # session Id's Windows host Line in the background, detached from this
 # run, so the hook's end or its timeout leave it to finish: close_detached
 # in nearhost.sh. The session and line cross as one word, as they do to a
 # Windows host. On Windows it starts as a new hidden process, as the shell
 # would; elsewhere in a session of its own where setsid is, with nothing
 # of this run's input or output.
-function Start-DetachedClose([string]$Id, [string]$Line) {
+function Invoke-DetachedClose([string]$Id, [string]$Line) {
 	$exe = (Get-Process -Id $PID).Path
 	$word = ConvertTo-WinWord @($Id, $Line)
 	$psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -1454,7 +1454,7 @@ function Close-Win([string]$Id, [string]$Line) {
 		$run = Wait-Native (Invoke-SSH -Ssh $target.Bin -OnHost $target.Host -Timeout 2 -Data ([byte[]]@()) -Command (Get-WinCommand $target.Win @('passthrough-close', '--session', $Id)))
 		$last = @(([string]$run.Out).Replace("`r", '').TrimEnd("`n").Split([char]10))[-1]
 		if ($last -ceq 'nearhost-exit:0') {
-			Remove-MarkerLine $marker @($Line)
+			Clear-MarkerLine $marker @($Line)
 		}
 	} catch {
 		$null = $_
@@ -1545,11 +1545,11 @@ function Close-Session([string]$Id) {
 			$done += $lines[$i]
 		}
 	}
-	Remove-MarkerLine $marker $done
+	Clear-MarkerLine $marker $done
 	# Handed off only now: the marker is written, and each closer rewrites
 	# it under its lock.
 	foreach ($w in $wins) {
-		Start-DetachedClose $Id $w
+		Invoke-DetachedClose $Id $w
 	}
 }
 
@@ -2000,7 +2000,7 @@ switch -CaseSensitive ($cmd) {
 			if ($words.Count -eq 2 -and (Test-PlainWord $words[0])) {
 				Close-Win $words[0] $words[1]
 			}
-			Stop-Script 0
+			Complete-Script 0
 		}
 		if ($first -ceq '--session') {
 			$sid = ''
