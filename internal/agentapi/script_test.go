@@ -2523,6 +2523,7 @@ func TestScriptClosesAWindowsOnSession(t *testing.T) {
 			if r.code != 0 || r.stdout != "" || r.stderr != "" {
 				t.Fatalf("%s: %+v", tc.run, r)
 			}
+			waitClosers(t, marker)
 			if cmds, err := os.ReadFile(filepath.Join(home, "ssh-cmds")); err != nil || !strings.HasPrefix(string(cmds), winRun(t)+" ") || strings.Count(string(cmds), "\n") != 1 {
 				t.Fatalf("%s: ssh ran %q: %v", tc.run, cmds, err)
 			}
@@ -2552,10 +2553,134 @@ func TestScriptClosesAWindowsOnSession(t *testing.T) {
 		if r := shell.run(t, home, env, "passthrough-close", "--session", "s1"); r.code != 0 || r.stdout != "" || r.stderr != "" {
 			t.Fatalf("close: %+v", r)
 		}
+		waitClosers(t, filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1"))
 		if len(p.closed()) != 1 {
 			t.Fatalf("closed %v", p.closed())
 		}
 		if _, err := os.Stat(filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1")); !os.IsNotExist(err) {
+			t.Fatalf("marker stayed: %v", err)
+		}
+	})
+}
+
+// waitClosers waits for the closers in the background that a session's
+// end handed marker's Windows lines to: each holds a claim beside the
+// marker until it ends.
+func waitClosers(t *testing.T, marker string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		claims, _ := filepath.Glob(marker + ".closing-*")
+		if len(claims) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the closers in the background did not end: %v", claims)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// hookBudget is how long a test lets shell's passthrough-close --session
+// take: the SessionEnd hook's 2.5 s for sh, and under the 4 s a slow close
+// takes for PowerShell, whose start alone takes most of 2.5 s on a cold
+// Windows machine.
+func hookBudget(shell scriptShell) time.Duration {
+	if shell.name == "sh" {
+		return 2500 * time.Millisecond
+	}
+	return 3500 * time.Millisecond
+}
+
+// A Windows host's close takes longer than the SessionEnd hook's budget:
+// the hook hands it to a closer in the background and returns at once,
+// and the closer finishes after the hook has gone, removing the line from
+// the marker once the host confirms it.
+func TestScriptClosesAWindowsOnSessionInTheBackground(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		done := filepath.Join(home, "win-closed")
+		run := `sleep 4; : >` + shWord(done) + `; echo nearhost-exit:0`
+		env := []string{fakeWindowsHost(t, shell, home, run), "CLAUDE_CODE_SESSION_ID=s1"}
+		line := "ssh-win " + psID(t) + " " + fakeSSHPath(filepath.Join(home, "bin")) + " hera"
+		marker := writeMarker(t, home, "s1", line)
+		start := time.Now()
+		r := shell.run(t, home, env, "passthrough-close", "--session", "s1")
+		took := time.Since(start)
+		if r.code != 0 || r.stdout != "" || r.stderr != "" {
+			t.Fatalf("%+v", r)
+		}
+		// The hook returns before the close it handed off: sh within its
+		// budget, PowerShell, whose start alone may take most of it, at
+		// least before the 4 s close is done.
+		if budget := hookBudget(shell); took > budget {
+			t.Fatalf("the hook took %s, past %s", took, budget)
+		}
+		if _, err := os.Stat(done); err == nil {
+			t.Fatal("the hook waited for the close")
+		}
+		if data, err := os.ReadFile(marker); err != nil || string(data) != line+"\n" {
+			t.Fatalf("the marker while the close runs: %q %v", data, err)
+		}
+		waitClosers(t, marker)
+		if _, err := os.Stat(done); err != nil {
+			t.Fatalf("the close did not finish: %v", err)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("the marker stayed after the close: %v", err)
+		}
+		// A second end while a close is claimed hands nothing off again.
+		writeMarker(t, home, "s1", line)
+		if err := os.Mkdir(marker+".closing-"+psID(t)+"-hera", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(filepath.Join(home, "ssh-cmds"))
+		if r := shell.run(t, home, env, "passthrough-close", "--session", "s1"); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		time.Sleep(500 * time.Millisecond)
+		if _, err := os.Stat(filepath.Join(home, "ssh-cmds")); err == nil {
+			t.Fatal("a claimed line was closed again")
+		}
+		if data, err := os.ReadFile(marker); err != nil || string(data) != line+"\n" {
+			t.Fatalf("the claimed line left the marker: %q %v", data, err)
+		}
+
+		// With nearhost.ps1 on the host, Nearhost sees the DELETE after the
+		// hook has returned.
+		ps := realPS1(t)
+		home = shortDir(t)
+		_, p, g, _ := passScript(t, home, "mini", false)
+		g.tokens[[2]string{"mini", "claude-code"}] = "tok-x"
+		storeToken(t, home, "claude-code", "tok-x")
+		// The fake host shares this home, so the hook's own close of every
+		// Nearhost here reaches the fake one too: the host's close is seen
+		// by the file it leaves once nearhost.ps1 there has run.
+		slow, ran := filepath.Join(home, "slow"), filepath.Join(home, "win-ran")
+		env = append([]string{fakeWindowsHost(t, shell, home, `if [ -f `+shWord(slow)+` ]; then sleep 4; fi; `+ps+`; rc=$?; [ ! -f `+shWord(slow)+` ] || : >`+shWord(ran)+`; exit $rc`)}, claudeEnv...)
+		if r := shell.run(t, home, env, "passthrough", "3000", "--on", "hera"); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		os.WriteFile(slow, nil, 0o600)
+		start = time.Now()
+		if r := shell.run(t, home, env, "passthrough-close", "--session", "s1"); r.code != 0 || r.stdout != "" || r.stderr != "" {
+			t.Fatalf("close: %+v", r)
+		}
+		if took, budget := time.Since(start), hookBudget(shell); took > budget {
+			t.Fatalf("the hook took %s, past %s", took, budget)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Fatal("the host's close ran before the hook returned")
+		}
+		marker = filepath.Join(home, ".local", "state", "nearhost", "sessions", "s1")
+		waitClosers(t, marker)
+		if _, err := os.Stat(ran); err != nil {
+			t.Fatalf("the host's close did not run: %v", err)
+		}
+		if len(p.closed()) != 1 {
+			t.Fatalf("closed %v", p.closed())
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Fatalf("marker stayed: %v", err)
 		}
 	})
