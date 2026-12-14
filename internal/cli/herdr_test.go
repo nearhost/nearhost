@@ -407,7 +407,8 @@ func TestStableExecutableRecordsOnlyAnExeOnWindows(t *testing.T) {
 // install alone, and an install from a normal copy still overwrites it.
 func TestRecordExecutableKeepsAGoodRecordForATransientRun(t *testing.T) {
 	x := newHerdrFixture(t)
-	good := filepath.Join(testutil.TempDir(t, "good"), "nearhost")
+	// .exe names, which Windows needs for a record to be kept, work everywhere.
+	good := filepath.Join(testutil.TempDir(t, "good"), "nearhost.exe")
 	if err := os.WriteFile(good, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +424,7 @@ func TestRecordExecutableKeepsAGoodRecordForATransientRun(t *testing.T) {
 	if got, _ := os.ReadFile(x.pathFile()); string(got) != good+"\n" {
 		t.Fatalf("a transient run changed the record: %q", got)
 	}
-	other := filepath.Join(filepath.Dir(good), "other")
+	other := filepath.Join(filepath.Dir(good), "other.exe")
 	if err := os.WriteFile(other, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
