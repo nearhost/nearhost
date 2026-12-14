@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.1](https://github.com/nearhost/nearhost/compare/v0.21.0...v0.21.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** Go 1.27.5 and golang.org/x/net 0.64.0 for security fixes ([#814](https://github.com/nearhost/nearhost/issues/814)) ([b061b04](https://github.com/nearhost/nearhost/commit/b061b0488230a60b75c76afe1bae87259e5381ad))
+* **herdr:** keep a good recorded path, and don't blame the panel when Herdr's check can't run ([#813](https://github.com/nearhost/nearhost/issues/813)) ([d150f47](https://github.com/nearhost/nearhost/commit/d150f479379d6f95c1ba35390ebc9ed54de794ac))
+
 ## [0.21.0](https://github.com/nearhost/nearhost/compare/v0.20.0...v0.21.0) (2026-12-10)
 
 
