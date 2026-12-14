@@ -37,7 +37,9 @@ type herdrBackend struct {
 	check func(dir string) (string, error)
 	// tmp is the temp folder that marks a recorded program as temporary;
 	// "" means the system's, less a root or home-wide one.
-	tmp   string
+	tmp string
+	// goos is the system whose rules judge the recorded path; "" means this one.
+	goos  string
 	panel herdrmod.Panel
 }
 
@@ -113,8 +115,8 @@ func transient(goos, path, tmp string) bool {
 	return under != "" && strings.HasPrefix(p, under+"/")
 }
 
-// slashed lowercases nothing on Unix; on Windows it also lowercases p and
-// turns its backslashes into slashes, then drops trailing slashes.
+// slashed is p with trailing slashes dropped. On Windows it is also lowercased
+// and its backslashes become slashes, so paths compare the way Windows does.
 func slashed(goos, p string) string {
 	if goos == "windows" {
 		p = strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
@@ -358,16 +360,19 @@ func nonBlankLines(s string) []string {
 // be recorded; otherwise it removes it, so the panel runs nearhost from PATH
 // rather than a copy that is gone or out of date.
 func (b herdrBackend) recordExecutable(home string) error {
+	if b.goos == "" {
+		b.goos = runtime.GOOS
+	}
 	if b.tmp == "" {
 		h, _ := os.UserHomeDir()
-		b.tmp = usableTemp(runtime.GOOS, os.TempDir(), h)
+		b.tmp = usableTemp(b.goos, os.TempDir(), h)
 	}
 	exe, err := b.executable()
 	if err != nil {
 		return err
 	}
 	if exe == "" {
-		if keepRecorded(runtime.GOOS, herdrmod.RecordedExecutable(home), b.tmp, os.Stat) {
+		if keepRecorded(b.goos, herdrmod.RecordedExecutable(home), b.tmp, os.Stat) {
 			return nil
 		}
 		return herdrmod.ForgetExecutable(home)
@@ -375,13 +380,13 @@ func (b herdrBackend) recordExecutable(home string) error {
 	return herdrmod.RecordExecutable(home, exe)
 }
 
-// keepRecorded reports whether the recorded program is still good: it exists,
+// keepRecorded reports whether the recorded program is still good: a file,
 // isn't a temporary copy, and on Windows is an .exe.
 func keepRecorded(goos, recorded, tmp string, stat func(string) (os.FileInfo, error)) bool {
 	if recorded == "" {
 		return false
 	}
-	if _, err := stat(recorded); err != nil {
+	if fi, err := stat(recorded); err != nil || !fi.Mode().IsRegular() {
 		return false
 	}
 	if transient(goos, recorded, tmp) {

@@ -453,7 +453,8 @@ func TestRecordExecutableForgetsARecordThatIsGone(t *testing.T) {
 }
 
 func TestKeepRecorded(t *testing.T) {
-	exists := func(string) (os.FileInfo, error) { return nil, nil }
+	exists := func(string) (os.FileInfo, error) { return fileInfo{}, nil }
+	dir := func(string) (os.FileInfo, error) { return fileInfo{dir: true}, nil }
 	missing := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
 	for _, c := range []struct {
 		name, goos, rec, tmp string
@@ -462,6 +463,8 @@ func TestKeepRecorded(t *testing.T) {
 	}{
 		{"good", "linux", "/usr/bin/nearhost", "/tmp", exists, true},
 		{"none", "linux", "", "/tmp", exists, false},
+		{"directory", "linux", "/usr/bin", "/tmp", dir, false},
+		{"mixed case under temp", "windows", `c:/USERS/u/AppData/Local/TEMP/nearhost.exe`, `C:\Users\u\AppData\Local\Temp`, exists, false},
 		{"missing", "linux", "/usr/bin/nearhost", "/tmp", missing, false},
 		{"itself transient", "linux", "/tmp/x/nearhost", "/tmp", exists, false},
 		{"npx", "linux", "/h/.npm/_npx/1/nearhost", "/tmp", exists, false},
@@ -517,5 +520,40 @@ func TestHerdrInstallDoesNotBlameThePanelForAHeadlessCheck(t *testing.T) {
 	}
 	if !strings.Contains(flat(out), "needs a desktop session") {
 		t.Fatalf("no note:\n%s", out)
+	}
+}
+
+type fileInfo struct {
+	os.FileInfo
+	dir bool
+}
+
+func (f fileInfo) Mode() os.FileMode {
+	if f.dir {
+		return os.ModeDir
+	}
+	return 0o644
+}
+
+// On Windows a pnpm .cmd shim isn't recorded, but it doesn't delete a good
+// .exe record either.
+func TestRecordExecutableOnWindowsKeepsAnExeForACmdRun(t *testing.T) {
+	x := newHerdrFixture(t)
+	exe := filepath.Join(testutil.TempDir(t, "win"), "nearhost.exe")
+	if err := os.WriteFile(exe, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	x.b.goos = "windows"
+	x.b.tmp = `Z:\no-such-tmp`
+	x.b.executable = func() (string, error) { return exe, nil }
+	if err := x.b.recordExecutable(x.home); err != nil {
+		t.Fatal(err)
+	}
+	x.b.executable = func() (string, error) { return "", nil }
+	if err := x.b.recordExecutable(x.home); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(x.pathFile()); string(got) != exe+"\n" {
+		t.Fatalf("the record changed: %q", got)
 	}
 }
