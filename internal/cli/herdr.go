@@ -35,6 +35,9 @@ type herdrBackend struct {
 	lookPath  func(string) (string, error)
 	// check runs herdr-app check on dir and returns what it printed.
 	check func(dir string) (string, error)
+	// tmp is the temp folder that marks a recorded program as temporary;
+	// "" means the system's, less a root or home-wide one.
+	tmp   string
 	panel herdrmod.Panel
 }
 
@@ -60,7 +63,8 @@ func systemHerdr() herdrBackend {
 // systemExecutable is the path of this nearhost for the panel to run, or ""
 // when there's none worth recording.
 func systemExecutable() (string, error) {
-	return stableExecutable(os.Executable, runtime.GOOS, os.Getenv, exec.LookPath, os.TempDir())
+	home, _ := os.UserHomeDir()
+	return stableExecutable(os.Executable, runtime.GOOS, os.Getenv, exec.LookPath, usableTemp(runtime.GOOS, os.TempDir(), home))
 }
 
 // stableExecutable is the nearhost that runs after an upgrade, given exe,
@@ -99,16 +103,46 @@ func stableExecutable(exe func() (string, error), goos string, getenv func(strin
 // last: in npx's cache, in a go run build folder, or under tmp, the system's
 // temp folder.
 func transient(goos, path, tmp string) bool {
-	slashed, under := path, tmp
+	p, under := path, slashed(goos, tmp)
 	if goos == "windows" {
-		slashed = strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
-		under = strings.ToLower(strings.ReplaceAll(tmp, `\`, "/"))
+		p = strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
 	}
-	if strings.Contains(slashed, "/_npx/") || strings.Contains(slashed, "/go-build") {
+	if strings.Contains(p, "/_npx/") || strings.Contains(p, "/go-build") {
 		return true
 	}
-	under = strings.TrimRight(under, "/")
-	return under != "" && strings.HasPrefix(slashed, under+"/")
+	return under != "" && strings.HasPrefix(p, under+"/")
+}
+
+// slashed lowercases nothing on Unix; on Windows it also lowercases p and
+// turns its backslashes into slashes, then drops trailing slashes.
+func slashed(goos, p string) string {
+	if goos == "windows" {
+		p = strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	}
+	return strings.TrimRight(p, "/")
+}
+
+// usableTemp is tmp, the system's temp folder, or "" when "under tmp" can't
+// tell a temporary copy from a real one: tmp is a filesystem root (/, C:\ or
+// the root of a \\server\share), or it is home or holds home, as when TMPDIR
+// is set to the home folder.
+func usableTemp(goos, tmp, home string) string {
+	t := slashed(goos, tmp)
+	if t == "" {
+		return ""
+	}
+	if goos == "windows" {
+		if len(t) == 2 && t[1] == ':' {
+			return ""
+		}
+		if rest, ok := strings.CutPrefix(t, "//"); ok && strings.Count(rest, "/") <= 1 {
+			return ""
+		}
+	}
+	if h := slashed(goos, home); h != "" && (h == t || strings.HasPrefix(h, t+"/")) {
+		return ""
+	}
+	return tmp
 }
 
 // winExt is path's extension by Windows rules, which also split at "/".
@@ -230,7 +264,11 @@ func runHerdrInstall(cmd *cobra.Command, b herdrBackend, force bool) error {
 	fmt.Fprintln(out, "Open it in Herdr from the command palette: Nearhost.")
 	fmt.Fprintf(out, "To keep it in a layout, see %s\n", herdrPanelURL)
 	if _, err := b.lookPath("herdr-app"); err == nil {
-		if printed, err := b.check(st.Dir); err != nil {
+		if printed, err := b.check(st.Dir); err != nil && strings.Contains(strings.ToLower(printed), "headless") {
+			// Herdr couldn't open a window, so the check never ran; the panel
+			// isn't at fault.
+			fmt.Fprintln(out, "Herdr's check of the panel needs a desktop session, so it was skipped.")
+		} else if err != nil {
 			w := report.Warnf(report.HerdrCheckFailed, "Herdr's check of the panel failed, so Herdr may not show it.").
 				Because("Herdr may be older than the panel expects; updating Herdr usually fixes it.")
 			if lines := nonBlankLines(printed); len(lines) > 0 {
@@ -315,17 +353,41 @@ func nonBlankLines(s string) []string {
 }
 
 // recordExecutable records this nearhost's path in home for the panel. When
-// there's no path worth recording, it removes an old one, so the panel runs
-// nearhost from PATH rather than a copy that may be gone or out of date.
+// this copy isn't worth recording (a one-off npx run, say), it leaves an old
+// record alone if that still points at a program that exists and would itself
+// be recorded; otherwise it removes it, so the panel runs nearhost from PATH
+// rather than a copy that is gone or out of date.
 func (b herdrBackend) recordExecutable(home string) error {
+	if b.tmp == "" {
+		h, _ := os.UserHomeDir()
+		b.tmp = usableTemp(runtime.GOOS, os.TempDir(), h)
+	}
 	exe, err := b.executable()
 	if err != nil {
 		return err
 	}
 	if exe == "" {
+		if keepRecorded(runtime.GOOS, herdrmod.RecordedExecutable(home), b.tmp, os.Stat) {
+			return nil
+		}
 		return herdrmod.ForgetExecutable(home)
 	}
 	return herdrmod.RecordExecutable(home, exe)
+}
+
+// keepRecorded reports whether the recorded program is still good: it exists,
+// isn't a temporary copy, and on Windows is an .exe.
+func keepRecorded(goos, recorded, tmp string, stat func(string) (os.FileInfo, error)) bool {
+	if recorded == "" {
+		return false
+	}
+	if _, err := stat(recorded); err != nil {
+		return false
+	}
+	if transient(goos, recorded, tmp) {
+		return false
+	}
+	return goos != "windows" || strings.EqualFold(winExt(recorded), ".exe")
 }
 
 // systemHerdrCatchUp returns what a core runs when it starts to bring an

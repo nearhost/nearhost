@@ -402,3 +402,120 @@ func TestStableExecutableRecordsOnlyAnExeOnWindows(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// A one-off run from a temporary copy leaves a good record from a real
+// install alone, and an install from a normal copy still overwrites it.
+func TestRecordExecutableKeepsAGoodRecordForATransientRun(t *testing.T) {
+	x := newHerdrFixture(t)
+	good := filepath.Join(testutil.TempDir(t, "good"), "nearhost")
+	if err := os.WriteFile(good, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	x.b.tmp = "/no-such-tmp"
+	x.b.executable = func() (string, error) { return good, nil }
+	if err := x.b.recordExecutable(x.home); err != nil {
+		t.Fatal(err)
+	}
+	x.b.executable = func() (string, error) { return "", nil }
+	if err := x.b.recordExecutable(x.home); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(x.pathFile()); string(got) != good+"\n" {
+		t.Fatalf("a transient run changed the record: %q", got)
+	}
+	other := filepath.Join(filepath.Dir(good), "other")
+	if err := os.WriteFile(other, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	x.b.executable = func() (string, error) { return other, nil }
+	if err := x.b.recordExecutable(x.home); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(x.pathFile()); string(got) != other+"\n" {
+		t.Fatalf("a normal run didn't overwrite: %q", got)
+	}
+}
+
+func TestRecordExecutableForgetsARecordThatIsGone(t *testing.T) {
+	x := newHerdrFixture(t)
+	x.b.tmp = "/no-such-tmp"
+	x.b.executable = func() (string, error) { return "/gone/nearhost", nil }
+	if err := x.b.recordExecutable(x.home); err != nil {
+		t.Fatal(err)
+	}
+	x.b.executable = func() (string, error) { return "", nil }
+	if err := x.b.recordExecutable(x.home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(x.pathFile()); !os.IsNotExist(err) {
+		t.Fatalf("the record of a missing program is still there: %v", err)
+	}
+}
+
+func TestKeepRecorded(t *testing.T) {
+	exists := func(string) (os.FileInfo, error) { return nil, nil }
+	missing := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	for _, c := range []struct {
+		name, goos, rec, tmp string
+		stat                 func(string) (os.FileInfo, error)
+		want                 bool
+	}{
+		{"good", "linux", "/usr/bin/nearhost", "/tmp", exists, true},
+		{"none", "linux", "", "/tmp", exists, false},
+		{"missing", "linux", "/usr/bin/nearhost", "/tmp", missing, false},
+		{"itself transient", "linux", "/tmp/x/nearhost", "/tmp", exists, false},
+		{"npx", "linux", "/h/.npm/_npx/1/nearhost", "/tmp", exists, false},
+		{"windows exe", "windows", `C:\Tools\nearhost.exe`, `C:\Temp`, exists, true},
+		{"windows cmd", "windows", `C:\Tools\nearhost.cmd`, `C:\Temp`, exists, false},
+	} {
+		if got := keepRecorded(c.goos, c.rec, c.tmp, c.stat); got != c.want {
+			t.Errorf("%s: got %v", c.name, got)
+		}
+	}
+}
+
+func TestUsableTemp(t *testing.T) {
+	for _, c := range []struct{ name, goos, tmp, home, want string }{
+		{"normal", "linux", "/tmp", "/home/u", "/tmp"},
+		{"root", "linux", "/", "/home/u", ""},
+		{"home itself", "linux", "/home/u", "/home/u", ""},
+		{"holds home", "linux", "/home", "/home/u", ""},
+		{"sibling prefix", "linux", "/home/u2", "/home/u", "/home/u2"},
+		{"empty", "linux", "", "/home/u", ""},
+		{"drive root", "windows", `C:\`, `C:\Users\u`, ""},
+		{"drive root bare", "windows", `c:`, `C:\Users\u`, ""},
+		{"unc root", "windows", `\\server\share`, `C:\Users\u`, ""},
+		{"unc root slash", "windows", `\\server\share\`, `C:\Users\u`, ""},
+		{"unc folder", "windows", `\\server\share\tmp`, `C:\Users\u`, `\\server\share\tmp`},
+		{"windows temp", "windows", `C:\Users\u\AppData\Local\Temp`, `C:\Users\u`, `C:\Users\u\AppData\Local\Temp`},
+		{"windows users", "windows", `C:\Users`, `c:\users\U`, ""},
+	} {
+		if got := usableTemp(c.goos, c.tmp, c.home); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	// A root temp folder no longer makes every path temporary.
+	if transient("windows", `C:\Tools\nearhost.exe`, usableTemp("windows", `C:\`, `C:\Users\u`)) {
+		t.Error("a path on C: is transient under a C:\\ temp folder")
+	}
+}
+
+// Herdr can't open a window over SSH on a machine with no desktop, so its
+// check never ran; that isn't a fault in the panel.
+func TestHerdrInstallDoesNotBlameThePanelForAHeadlessCheck(t *testing.T) {
+	x := newHerdrFixture(t)
+	x.b.lookPath = func(string) (string, error) { return "herdr-app", nil }
+	x.b.check = func(string) (string, error) {
+		return "Error: cannot open windows while Headless\n", errors.New("exit status 1")
+	}
+	out, err := x.run(t, "install")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if strings.Contains(out, "failed") || strings.Contains(out, "headless") {
+		t.Fatalf("blamed the panel:\n%s", out)
+	}
+	if !strings.Contains(flat(out), "needs a desktop session") {
+		t.Fatalf("no note:\n%s", out)
+	}
+}

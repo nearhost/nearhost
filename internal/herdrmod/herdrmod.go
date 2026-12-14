@@ -431,6 +431,16 @@ func RecordExecutable(herdrHome, exe string) error {
 	return writeFile(path, []byte(want), 0o600)
 }
 
+// RecordedExecutable is the path RecordExecutable wrote under herdrHome, or
+// "" when there is none.
+func RecordedExecutable(herdrHome string) string {
+	got, err := os.ReadFile(pathFile(herdrHome))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(got))
+}
+
 // ForgetExecutable removes the path RecordExecutable wrote under herdrHome,
 // if there is one.
 func ForgetExecutable(herdrHome string) error {
