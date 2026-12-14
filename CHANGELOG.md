@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.1](https://github.com/nearhost/nearhost/compare/v0.21.0...v0.21.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** Go 1.27.5 and golang.org/x/net 0.64.0 for security fixes ([#814](https://github.com/nearhost/nearhost/issues/814)) ([b061b04](https://github.com/nearhost/nearhost/commit/b061b0488230a60b75c76afe1bae87259e5381ad))
+
 ## [0.21.0](https://github.com/nearhost/nearhost/compare/v0.20.0...v0.21.0) (2026-12-10)
 
 
