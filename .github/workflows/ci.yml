@@ -47,7 +47,38 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      # GO-2026-6810 to -6813 are in go-jose v3, which has no fix. It comes in
+      # through caddy -> smallstep/certificates -> go.step.sm/crypto, whose
+      # JOSE parsing runs only in smallstep's provisioners and an ACME server,
+      # neither of which Nearhost runs. Drop these IDs once smallstep/certificates
+      # builds with a go.step.sm/crypto on go-jose v4. Any other finding fails.
+      - name: govulncheck
+        env:
+          ALLOWED: GO-2026-6810 GO-2026-6811 GO-2026-6812 GO-2026-6813
+        run: |
+          set +e
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./... > vuln.txt 2>&1
+          status=$?
+          set -e
+          cat vuln.txt
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          found=$(grep -oE '^Vulnerability #[0-9]+: GO-[0-9]+-[0-9]+' vuln.txt | awk '{print $3}')
+          if [ -z "$found" ]; then
+            echo "govulncheck failed without listing a vulnerability" >&2
+            exit "$status"
+          fi
+          bad=""
+          for id in $(printf '%s' "$found"); do
+            case " $ALLOWED " in
+              *" $id "*) ;;
+              *) bad="$bad $id" ;;
+            esac
+          done
+          if [ -n "$bad" ]; then
+            echo "Not allowed:$bad" >&2
+            exit 1
+          fi
+          echo "Only allowed findings: $(printf '%s' "$found" | tr '\n' ' ')"
 
   # The release config, checked without publishing anything: GoReleaser's own
   # check, then a snapshot of the archives with the Windows switch off and on.
