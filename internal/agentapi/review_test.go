@@ -367,7 +367,8 @@ func TestNetworkLinks(t *testing.T) {
 		if path == "/approve/" {
 			path += out["id"].(string)
 		}
-		if st != 202 || out["approve_url"] != network+path || out["network_approve_url"] != network+path || out["local_approve_url"] != page+path {
+		_, dup := out["network_approve_url"]
+		if st != 202 || out["approve_url"] != network+path || dup || out["local_approve_url"] != page+path {
 			t.Errorf("%s: %d %v", c[0], st, out)
 		}
 	}
@@ -391,7 +392,6 @@ func TestDocumentNetworkURL(t *testing.T) {
 		want := map[string]any{"state": "open", "url": "https://localhost:6327/d/tree/plan.md"}
 		if net != "" {
 			want["url"] = network + "/d/tree/plan.md"
-			want["network_url"] = network + "/d/tree/plan.md"
 			want["local_url"] = "https://localhost:6327/d/tree/plan.md"
 		}
 		for k, v := range want {
@@ -400,7 +400,7 @@ func TestDocumentNetworkURL(t *testing.T) {
 			}
 		}
 		_, local := out["local_url"]
-		if _, ok := out["network_url"]; net == "" && (ok || local) {
+		if _, ok := out["network_url"]; ok || (net == "" && local) {
 			t.Errorf("not networked, yet %v", out)
 		}
 	}
