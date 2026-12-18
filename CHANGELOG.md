@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.22.0](https://github.com/nearhost/nearhost/compare/v0.21.1...v0.22.0) (2026-12-18)
+
+
+### Features
+
+* give the network address first on a networked core ([#822](https://github.com/nearhost/nearhost/issues/822)) ([f2bcc9c](https://github.com/nearhost/nearhost/commit/f2bcc9c5ccf7474c9db939f76ce385de274e5400))
+* serve the web app's 0.3.0: Show opens the document in the reader ([#824](https://github.com/nearhost/nearhost/issues/824)) ([3c5f256](https://github.com/nearhost/nearhost/commit/3c5f256bbe1ecff9d1856f676c58b0f7cc9ec871))
+
 ## [0.21.1](https://github.com/nearhost/nearhost/compare/v0.21.0...v0.21.1) (2026-12-14)
 
 
