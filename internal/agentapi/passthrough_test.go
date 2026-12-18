@@ -596,6 +596,13 @@ func TestPassthroughCoveredByProject(t *testing.T) {
 	if st != 200 || out["state"] != "open" || out["via"] != "project" || out["url"] != "http://localhost:5173/" {
 		t.Fatalf("%d %v", st, out)
 	}
+	// A project's port has no network address here, so even a networked
+	// core gives the local one, alone.
+	e.s.opts.Networked = func() bool { return true }
+	st, out = e.ask(t, `{"port": 5173, "requester": "claude-code"}`)
+	if _, ok := out["local_url"]; st != 200 || ok || out["url"] != "http://localhost:5173/" {
+		t.Fatalf("networked: %d %v", st, out)
+	}
 	if len(e.r.prompts()) != 0 || len(e.p.opened()) != 0 {
 		t.Fatal("a project's port was prompted or opened")
 	}
@@ -1308,7 +1315,7 @@ func TestPassthroughReplyHasTheNetworkURL(t *testing.T) {
 	e.p.netURL = "https://3000-apollo.example.ts.net"
 	e.g.tokens[[2]string{"apollo", "claude-code"}] = "good"
 	st, out := e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
-	if st != 201 || out["network_url"] != e.p.netURL || out["url"] == nil {
+	if st != 201 || out["network_url"] != e.p.netURL || out["url"] != e.p.netURL || !isLocalURL(out["local_url"]) {
 		t.Fatalf("opened by token: %d %v", st, out)
 	}
 	// Asking again for the same port, after the name changed, gives the new one.
@@ -1319,7 +1326,7 @@ func TestPassthroughReplyHasTheNetworkURL(t *testing.T) {
 	}
 	e.p.mu.Unlock()
 	st, out = e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
-	if st != 200 || out["network_url"] != "https://renamed.example.ts.net" {
+	if st != 200 || out["network_url"] != "https://renamed.example.ts.net" || out["url"] != "https://renamed.example.ts.net" {
 		t.Fatalf("asked again: %d %v", st, out)
 	}
 	// Opened on a Yes, then read by GET.
@@ -1332,7 +1339,7 @@ func TestPassthroughReplyHasTheNetworkURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, out = call(t, e.remote, "GET", "/v1/passthroughs/"+id+"?wait=1", "")
-	if st != 200 || out["state"] != "open" || out["network_url"] != e.p.netURL {
+	if st != 200 || out["state"] != "open" || out["network_url"] != e.p.netURL || out["url"] != e.p.netURL || !isLocalURL(out["local_url"]) {
 		t.Fatalf("GET after yes: %d %v", st, out)
 	}
 }
@@ -1354,7 +1361,8 @@ func TestPassthroughReplyLosesTheNetworkURL(t *testing.T) {
 	}
 	e.p.mu.Unlock()
 	st, out = e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
-	if _, ok := out["network_url"]; st != 200 || ok || out["url"] == nil {
+	_, local := out["local_url"]
+	if _, ok := out["network_url"]; st != 200 || ok || local || !isLocalURL(out["url"]) {
 		t.Fatalf("asked again: %d %v", st, out)
 	}
 }
@@ -1366,8 +1374,10 @@ func TestPassthroughReplyWithoutNetworkURL(t *testing.T) {
 	if st != 201 || out["url"] == nil {
 		t.Fatalf("%d %v", st, out)
 	}
-	if _, ok := out["network_url"]; ok {
-		t.Fatalf("network_url on a core that is not networked: %v", out)
+	for _, k := range []string{"network_url", "local_url"} {
+		if _, ok := out[k]; ok {
+			t.Fatalf("%s on a core that is not networked: %v", k, out)
+		}
 	}
 	st, out = e.ask(t, `{"port": 3000, "requester": "claude-code", "token": "good"}`)
 	if _, ok := out["network_url"]; st != 200 || ok {
@@ -1409,8 +1419,8 @@ func TestLocalRequestForAForwardedPort(t *testing.T) {
 	e.p.mu.Unlock()
 	body := `{"port": 8790, "requester": "claude-code", "token": "tok"}`
 	st, out := call(t, e.local, "POST", "/v1/passthroughs", body)
-	if st != 200 || out["state"] != "open" || out["via"] != "passthrough" || out["url"] != "http://localhost:8790/" ||
-		out["network_url"] != "https://3000-apollo.example.ts.net" {
+	if st != 200 || out["state"] != "open" || out["via"] != "passthrough" || out["url"] != "https://3000-apollo.example.ts.net" ||
+		out["network_url"] != "https://3000-apollo.example.ts.net" || out["local_url"] != "http://localhost:8790/" {
 		t.Fatalf("%d %v", st, out)
 	}
 	for _, k := range []string{"id", "token"} {
@@ -1428,7 +1438,8 @@ func TestLocalRequestForAForwardedPort(t *testing.T) {
 	e.p.live["other-agent-id"] = p
 	e.p.mu.Unlock()
 	st, out = call(t, e.local, "POST", "/v1/passthroughs", body)
-	if _, ok := out["network_url"]; st != 200 || ok || out["via"] != "passthrough" {
+	_, local := out["local_url"]
+	if _, ok := out["network_url"]; st != 200 || ok || local || out["via"] != "passthrough" || out["url"] != "http://localhost:8790/" {
 		t.Fatalf("no name: %d %v", st, out)
 	}
 	// A port nobody forwards still opens its own.
@@ -1436,4 +1447,10 @@ func TestLocalRequestForAForwardedPort(t *testing.T) {
 	if st != 201 {
 		t.Fatalf("other port: %d", st)
 	}
+}
+
+// isLocalURL reports whether v is a passthrough's address on this machine.
+func isLocalURL(v any) bool {
+	s, _ := v.(string)
+	return strings.HasPrefix(s, "http://localhost:")
 }

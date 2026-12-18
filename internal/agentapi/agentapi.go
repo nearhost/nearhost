@@ -241,7 +241,8 @@ type Options struct {
 	// NetworkPageURL is the address of Nearhost's page on the network, such
 	// as https://nearhost.lab.example.dev, while the core is networked and
 	// serves it there, and otherwise "" or nil. Links to the page are given
-	// at it as well, for a paired device, which can't open PageURL's.
+	// at it first, for a paired device, which can't open PageURL's, with
+	// PageURL's in local_* keys.
 	NetworkPageURL func() string
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
@@ -430,13 +431,29 @@ func (s *Server) pageURL() pages {
 
 // withLink adds to out, the 202 for a request, the link to answer it on
 // Nearhost's page at page, as path under it, when there is a page: at
-// approve_url, and on a networked core at network_approve_url too.
+// approve_url, and on a networked core at network_approve_url too, with the
+// network address first as preferNetwork puts it.
 func withLink(out map[string]any, page pages, path string) map[string]any {
 	if page.local != "" {
 		out["approve_url"] = page.local + path
 	}
 	if page.network != "" {
 		out["network_approve_url"] = page.network + path
+	}
+	return preferNetwork(out)
+}
+
+// preferNetwork puts the network address first in out, a reply to an
+// agent: when out has network_approve_url or network_url, approve_url or
+// url becomes that address and the local one moves to local_approve_url or
+// local_url. A networked core is often read from another device, where only
+// the network address opens, and an agent passes on the main link. The
+// network_* keys stay for skills that read them. It returns out.
+func preferNetwork(out map[string]any) map[string]any {
+	for _, k := range [][2]string{{"approve_url", "network_approve_url"}, {"url", "network_url"}} {
+		if net, _ := out[k[1]].(string); net != "" {
+			out["local_"+k[0]], out[k[0]] = out[k[0]], net
+		}
 	}
 	return out
 }

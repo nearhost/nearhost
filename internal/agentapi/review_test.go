@@ -328,7 +328,8 @@ func TestApproveURL(t *testing.T) {
 	}
 
 	st, out = call(t, e.remote, "POST", "/v1/projects/reload", `{"path": "/srv/my app"}`)
-	if st != 202 || out["approve_url"] != page+"/change/my%20app" {
+	_, local := out["local_approve_url"]
+	if st != 202 || out["approve_url"] != page+"/change/my%20app" || local {
 		t.Fatalf("reload: %d %v", st, out)
 	}
 
@@ -366,7 +367,7 @@ func TestNetworkLinks(t *testing.T) {
 		if path == "/approve/" {
 			path += out["id"].(string)
 		}
-		if st != 202 || out["approve_url"] != page+path || out["network_approve_url"] != network+path {
+		if st != 202 || out["approve_url"] != network+path || out["network_approve_url"] != network+path || out["local_approve_url"] != page+path {
 			t.Errorf("%s: %d %v", c[0], st, out)
 		}
 	}
@@ -389,14 +390,17 @@ func TestDocumentNetworkURL(t *testing.T) {
 		st, out = call(t, e.remote, "GET", "/v1/documents/"+id+"?wait=0", "")
 		want := map[string]any{"state": "open", "url": "https://localhost:6327/d/tree/plan.md"}
 		if net != "" {
+			want["url"] = network + "/d/tree/plan.md"
 			want["network_url"] = network + "/d/tree/plan.md"
+			want["local_url"] = "https://localhost:6327/d/tree/plan.md"
 		}
 		for k, v := range want {
 			if out[k] != v {
 				t.Errorf("network %q: %s = %v, want %v (%d %v)", net, k, out[k], v, st, out)
 			}
 		}
-		if _, ok := out["network_url"]; net == "" && ok {
+		_, local := out["local_url"]
+		if _, ok := out["network_url"]; net == "" && (ok || local) {
 			t.Errorf("not networked, yet %v", out)
 		}
 	}

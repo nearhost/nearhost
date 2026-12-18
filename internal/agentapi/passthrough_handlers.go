@@ -115,7 +115,7 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 			if fwd.NetworkURL != "" {
 				out["network_url"] = fwd.NetworkURL
 			}
-			reply(w, http.StatusOK, out)
+			reply(w, http.StatusOK, preferNetwork(out))
 			return
 		}
 	}
@@ -324,6 +324,7 @@ func (s *Server) viewLocked(r *passRecord, full bool) map[string]any {
 		if r.netURL != "" {
 			out["network_url"] = r.netURL
 		}
+		preferNetwork(out)
 	}
 	// The token is given once, also to a request its session closed while
 	// Always allow was saved, as the grant stands.

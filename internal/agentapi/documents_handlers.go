@@ -355,6 +355,7 @@ func (s *Server) viewDocLocked(r *docRecord, full bool) map[string]any {
 		if r.netURL != "" {
 			out["network_url"] = r.netURL
 		}
+		preferNetwork(out)
 		if r.token != "" && !full {
 			out["token"], r.token = r.token, ""
 		}
