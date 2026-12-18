@@ -4139,15 +4139,16 @@ func TestScriptPrintsApproveURL(t *testing.T) {
 	})
 }
 
-// On a networked core the scripts give the page's network address first,
-// for a paired device, and the local one for the machine itself.
+// On a networked core the scripts give the page's network address alone:
+// it opens on the user's other devices, and nearhost.localhost may open only
+// on the machine running Nearhost.
 func TestScriptPrintsNetworkApproveURL(t *testing.T) {
 	const page, network = "https://nearhost.localhost:6327", "https://nearhost.lab.example.dev:6327"
 	eachShell(t, func(t *testing.T, shell scriptShell) {
 		home := shortDir(t)
 		dir := netPageScript(t, home, shell.origin(), true, page, network)
 		answer := func(path string) string {
-			return "Answer in Nearhost on dev@k3f9q2, or open " + network + path + " on a paired device, or " + page + path + " on dev@k3f9q2\n"
+			return "Answer in Nearhost on dev@k3f9q2, or open " + network + path + "\n"
 		}
 		p := docFile(t, filepath.Join(realDir(t, home), "notes"), "p.md")
 		r := shell.run(t, home, claudeEnv, "open", p)
@@ -4158,6 +4159,14 @@ func TestScriptPrintsNetworkApproveURL(t *testing.T) {
 		r = shell.run(t, home, nil, "reload", dir)
 		if r.code != 0 || r.stderr != answer("/change/myapp") {
 			t.Fatalf("reload: %+v", r)
+		}
+		app := filepath.Join(home, "new")
+		os.Mkdir(app, 0o755)
+		r = shell.run(t, home, nil, "propose", app)
+		id = proposalID.FindStringSubmatch(r.stdout)
+		want := "Run nearhost on dev@k3f9q2 to review it. Or decline it at " + network + "/approve/"
+		if r.code != 0 || id == nil || r.stderr != want+id[1]+"\n" {
+			t.Fatalf("propose: %+v", r)
 		}
 	})
 }

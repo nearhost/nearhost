@@ -500,16 +500,15 @@ quote() {
 
 # approve_link prints on stderr where the user can answer the request in
 # BODY, a 202, on Nearhost's page, when the API gave the link. On a
-# networked core it gives the page's network address first, for a paired
-# device, then the local one. For a proposal to add a project, which the
-# page cannot accept, it gives the advice and the link to decline it. It
-# returns.
+# networked core it gives the page's network address alone, which opens on
+# the user's other devices; an older core gives it in network_approve_url
+# only. For a proposal to add a project, which the page cannot accept, it
+# gives the advice and the link to decline it. It returns.
 approve_link() {
-	url=$(text_field approve_url "$BODY")
+	url=$(text_field network_approve_url "$BODY")
+	[ -n "$url" ] || url=$(text_field approve_url "$BODY")
 	[ -n "$url" ] || return 0
 	laptop=$(field laptop "$HELLO")
-	net=$(text_field network_approve_url "$BODY")
-	[ -n "$net" ] && url="$net on a paired device, or $url on $laptop"
 	advice=""
 	[ "${1:-}" = add ] && advice=$(text_field advice "$BODY")
 	if [ -n "$advice" ]; then
