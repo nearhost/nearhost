@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.0](https://github.com/nearhost/nearhost/compare/v0.21.1...v0.22.0) (2026-12-18)
+
+
+### Features
+
+* give the network address first on a networked core ([#822](https://github.com/nearhost/nearhost/issues/822)) ([f2bcc9c](https://github.com/nearhost/nearhost/commit/f2bcc9c5ccf7474c9db939f76ce385de274e5400))
+
 ## [0.21.1](https://github.com/nearhost/nearhost/compare/v0.21.0...v0.21.1) (2026-12-14)
 
 
