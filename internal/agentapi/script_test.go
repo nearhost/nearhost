@@ -4139,15 +4139,16 @@ func TestScriptPrintsApproveURL(t *testing.T) {
 	})
 }
 
-// On a networked core the scripts give the page's network address first,
-// for a paired device, and the local one for the machine itself.
+// On a networked core the scripts give the page's network address alone:
+// it opens on the user's other devices, and nearhost.localhost may open only
+// on the machine running Nearhost.
 func TestScriptPrintsNetworkApproveURL(t *testing.T) {
 	const page, network = "https://nearhost.localhost:6327", "https://nearhost.lab.example.dev:6327"
 	eachShell(t, func(t *testing.T, shell scriptShell) {
 		home := shortDir(t)
 		dir := netPageScript(t, home, shell.origin(), true, page, network)
 		answer := func(path string) string {
-			return "Answer in Nearhost on dev@k3f9q2, or open " + network + path + " on a paired device, or " + page + path + " on dev@k3f9q2\n"
+			return "Answer in Nearhost on dev@k3f9q2, or open " + network + path + "\n"
 		}
 		p := docFile(t, filepath.Join(realDir(t, home), "notes"), "p.md")
 		r := shell.run(t, home, claudeEnv, "open", p)
@@ -4159,7 +4160,74 @@ func TestScriptPrintsNetworkApproveURL(t *testing.T) {
 		if r.code != 0 || r.stderr != answer("/change/myapp") {
 			t.Fatalf("reload: %+v", r)
 		}
+		app := filepath.Join(home, "new")
+		os.Mkdir(app, 0o755)
+		r = shell.run(t, home, nil, "propose", app)
+		id = proposalID.FindStringSubmatch(r.stdout)
+		want := "Run nearhost on dev@k3f9q2 to review it. Or decline it at " + network + "/approve/"
+		if r.code != 0 || id == nil || r.stderr != want+id[1]+"\n" {
+			t.Fatalf("propose: %+v", r)
+		}
 	})
+}
+
+// An older core gives the local page in approve_url and the network one in
+// network_approve_url: the scripts still give the network link alone.
+func TestScriptPrintsNetworkApproveURLFromAnOlderCore(t *testing.T) {
+	const page, network = "https://nearhost.localhost:6327", "https://nearhost.lab.example.dev:6327"
+	eachShell(t, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		netPageScript(t, home, shell.origin(), true, page, network)
+		front := olderCoreFront(t, home)
+		p := docFile(t, filepath.Join(realDir(t, home), "notes"), "p.md")
+		r := shell.run(t, home, append([]string{"NEARHOST_SOCKET=" + front}, claudeEnv...), "open", p)
+		id := proposalID.FindStringSubmatch(r.stdout)
+		if r.code != 0 || id == nil || !strings.Contains(r.stdout, `"network_approve_url"`) ||
+			r.stderr != "Answer in Nearhost on dev@k3f9q2, or open "+network+"/approve/"+id[1]+"\n" {
+			t.Fatalf("open: %+v", r)
+		}
+	})
+}
+
+// olderCoreFront is a socket in front of the core at home's k3f9q2.sock
+// that answers as a core from before local_approve_url did: approve_url is
+// the local page and network_approve_url the network one.
+func olderCoreFront(t *testing.T, home string) string {
+	t.Helper()
+	real := filepath.Join(home, ".nearhost", "k3f9q2.sock")
+	front := filepath.Join(home, "older.sock")
+	ln, err := net.Listen("unix", front)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RequestURI = ""
+		r.URL.Scheme, r.URL.Host = "http", "nearhost"
+		resp, err := client(real).Do(r)
+		if err != nil {
+			http.Error(w, err.Error(), 502)
+			return
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		if json.Unmarshal(body, &out) == nil {
+			if local, ok := out["local_approve_url"]; ok {
+				out["network_approve_url"], out["approve_url"] = out["approve_url"], local
+				delete(out, "local_approve_url")
+				body, _ = json.Marshal(out)
+			}
+		}
+		for k, v := range resp.Header {
+			w.Header()[k] = v
+		}
+		w.Header().Del("Content-Length")
+		w.WriteHeader(resp.StatusCode)
+		w.Write(body)
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return front
 }
 
 func TestScriptNoURLNoLine(t *testing.T) {

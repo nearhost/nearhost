@@ -601,18 +601,18 @@ function ConvertTo-Body($Fields) {
 
 # Write-ApproveLink prints on stderr where the user can answer the request in
 # Body, a 202, on Nearhost's page, when the API gave the link, with the
-# network address first on a networked core: approve_link in nearhost.sh. For a proposal to add a project, which the page cannot accept,
-# Add gives the advice and the link to decline it.
+# network address alone on a networked core: approve_link in nearhost.sh.
+# For a proposal to add a project, which the page cannot accept, Add gives
+# the advice and the link to decline it.
 function Write-ApproveLink([switch]$Add) {
-	$url = Get-Text approve_url $script:Body
+	$url = Get-Text network_approve_url $script:Body
+	if (-not $url) {
+		$url = Get-Text approve_url $script:Body
+	}
 	if (-not $url) {
 		return
 	}
 	$laptop = Get-Field laptop $script:Hello
-	$net = Get-Text network_approve_url $script:Body
-	if ($net) {
-		$url = "$net on a paired device, or $url on $laptop"
-	}
 	$advice = ''
 	if ($Add) {
 		$advice = Get-Text advice $script:Body

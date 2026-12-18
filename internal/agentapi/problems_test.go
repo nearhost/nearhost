@@ -538,3 +538,20 @@ func TestRepliesLeaveOutNotices(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }
+
+// The scripts read network_approve_url before approve_url, so data under
+// that name, at any depth, never reaches an agent either.
+func TestForAgentsDropsNetworkApproveURL(t *testing.T) {
+	m := &report.Message{Data: map[string]any{
+		"network_approve_url": "https://elsewhere.example/approve/x",
+		"nested":              map[string]any{"network_approve_url": "https://elsewhere.example/approve/y"},
+		"keep":                "yes",
+	}}
+	got := forAgents(m)
+	if _, ok := got.Data["network_approve_url"]; ok {
+		t.Fatalf("top level kept: %v", got.Data)
+	}
+	if nested, _ := got.Data["nested"].(map[string]any); len(nested) != 0 || got.Data["keep"] != "yes" {
+		t.Fatalf("got %v", got.Data)
+	}
+}

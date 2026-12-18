@@ -21,7 +21,7 @@ import (
 // skillNames are the names the skill's scripts read from a reply. Data
 // under them is left out of every message an agent is sent, so a nested one
 // is never read as the reply's own.
-var skillNames = []string{"error", "state", "api", "laptop", "held", "retry_after", "approve_url", "advice", "reason", "id", "token"}
+var skillNames = []string{"error", "state", "api", "laptop", "held", "retry_after", "approve_url", "network_approve_url", "advice", "reason", "id", "token"}
 
 // forAgents is m as an agent is sent it: a copy whose data, at any depth,
 // has nothing under a name in skillNames. m is left as it is. It is nil
