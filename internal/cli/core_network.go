@@ -151,7 +151,7 @@ func (o *coreOps) RevokeDevice(name string) error {
 	}
 	if i := slices.IndexFunc(list, func(d devices.Device) bool { return d.Name == name }); i >= 0 && o.notes != nil {
 		// The device is unpaired all the same, and so takes no more pushes.
-		// The next push to the others tries to forget it again.
+		// The next start of a core tries to forget it again.
 		_ = o.notes.push.Forget(list[i].ID)
 	}
 	return nil

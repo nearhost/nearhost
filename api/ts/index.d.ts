@@ -52,6 +52,8 @@ export interface paths {
          * Everything a client mirrors, but for the notifications.
          * @description The state includes every envelope up to its `seq`, and may include
          *     some numbered after it. A client then follows `GET /v1/events?after=<seq>`.
+         *     It fetches the state again after each envelope of kind `reset`, and
+         *     each time it attaches to the stream again, as `GET /v1/events` says.
          *
          *     It has the count of unread notifications but not the notifications. A
          *     client that keeps those also fetches `GET /v1/notifications`, as that
@@ -133,6 +135,14 @@ export interface paths {
          *     again and goes on with the envelopes numbered after the reset's.
          *     The state holds no notifications, so a client that keeps them fetches
          *     `GET /v1/notifications` again too, or it loses those it missed.
+         *
+         *     A core that starts again numbers its envelopes from the beginning. A
+         *     client that attaches again with the `after` it had from the core
+         *     before gets no `reset` once the new core has published as many, and
+         *     can't tell that it missed any. So each time a client attaches again
+         *     it does as after a `reset`, once the stream is attached: it fetches
+         *     the state, and the notifications if it keeps them.
+         *
          *     A client also fetches the state again on an envelope of kind
          *     `config`, which the core sends after a new config was applied: the
          *     projects, their routes (`sites`) and servers may have changed.
@@ -1160,9 +1170,11 @@ export interface paths {
          *     first. Of those with the same source, app and `key` it has only the
          *     newest. The answer comes whole, with no paging.
          *
-         *     A client that keeps the notifications fetches this at start and after
-         *     every envelope of kind `reset`, each time once its event stream is
-         *     attached, so that none falls between the two. It takes the answer as
+         *     A client that keeps the notifications fetches this each time its
+         *     event stream attaches, the first time and every time after, and after
+         *     every envelope of kind `reset`. It asks once the stream is attached,
+         *     so that none falls between the two. When a later fetch has started,
+         *     it drops the answer of an earlier one. It takes the answer as
          *     its new list, keeps as read those it knows to be read, and then
          *     applies the `notification` and `read` envelopes that came while it
          *     waited, by the rules of `Envelope`. An `id` it had seen before is
@@ -1608,8 +1620,8 @@ export interface components {
              *     unread, as of this state. No envelope carries the count: a client
              *     counts the list it keeps, or fetches the state again on each
              *     envelope of kind `notification` or `read`. A client that keeps
-             *     the list fetches it at start and after each `reset`, once its
-             *     stream is attached. The core drops notifications over 500 or 30
+             *     the list fetches it each time its stream attaches and after each
+             *     `reset`, as `GET /v1/notifications` says. The core drops notifications over 500 or 30
              *     days old without an envelope, so a list kept for long can count
              *     more than this.
              */
@@ -1830,6 +1842,11 @@ export interface components {
          *     or ones it hasn't seen yet, as a `read` can come before the
          *     `notification` it is about: the client remembers those IDs, and takes
          *     such a notification as read when it comes.
+         *
+         *     The stream alone is not enough. After a `reset`, and each time the
+         *     stream attaches again, a client fetches the state, and the
+         *     notifications if it keeps them: `GET /v1/events` says why, and
+         *     `GET /v1/notifications` how the two go together.
          */
         Envelope: {
             /** Format: int64 */
@@ -1847,9 +1864,11 @@ export interface components {
          * @description What an envelope carries: an engine event; a request that waits for
          *     the user's answer; that an approval waits no longer; a passthrough
          *     opened without asking; a document shown without asking; a reset,
-         *     after which the client fetches the state again; a config, sent after
-         *     a new config was applied, after which it does the same; a
-         *     notification, new or updated; or that notifications were read.
+         *     after which the client fetches the state again, and the notifications
+         *     if it keeps them, as it does each time the stream attaches again; a
+         *     config, sent after a new config was applied, after which it fetches
+         *     the state again; a notification, new or updated; or that
+         *     notifications were read.
          * @enum {string}
          */
         EnvelopeKind: "event" | "approval" | "ended" | "opened" | "shown" | "reset" | "config" | "notification" | "read";

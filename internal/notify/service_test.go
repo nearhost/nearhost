@@ -1083,8 +1083,9 @@ func TestRevokedDeviceGetsNothing(t *testing.T) {
 		w.setPaired(nil, "phone")
 		w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Delivered: 1})
 		w.wantPushes("phone a")
-		if held(t, w.push, "stolen").Sub != nil {
-			t.Fatal("the revoked device's subscription is still held")
+		// Unpairing it is enough, though its subscription is still held.
+		if held(t, w.push, "stolen").Sub == nil {
+			t.Fatal("a send forgot a device")
 		}
 	})
 }

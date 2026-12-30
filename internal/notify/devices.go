@@ -443,23 +443,15 @@ func (s *PushStore) Device(deviceID string) (PushDevice, error) {
 	return s.device(deviceID), nil
 }
 
-// Subscribed returns the devices in paired that take pushes, in that order,
-// and forgets everything held for a device that is not in paired. A file that
-// can't be saved does not stop the pushes: the next call tries to forget them
-// again, and they are not returned meanwhile.
+// Subscribed returns the devices in paired that take pushes, in that order. It
+// forgets no other device: paired was read before the store is locked, so one
+// missing from it may have paired and subscribed since. Forget and Prune do
+// that.
 func (s *PushStore) Subscribed(paired []string) ([]PushDevice, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.load(); err != nil {
 		return nil, err
-	}
-	d := *s.data
-	d.Devices = maps.Clone(d.Devices)
-	maps.DeleteFunc(d.Devices, func(id string, _ PushDevice) bool { return !slices.Contains(paired, id) })
-	if len(d.Devices) != len(s.data.Devices) {
-		// A full disk must not stop every push. A failed save leaves s.data
-		// as it was, so the next call finds them still there and saves again.
-		_ = s.save(d)
 	}
 	var out []PushDevice
 	for _, id := range paired {

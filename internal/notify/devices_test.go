@@ -324,12 +324,16 @@ func TestGoneKeepsANewerSubscription(t *testing.T) {
 	must(t, s.Gone("nobody", newEndpoint))
 }
 
-func TestSubscribedDropsUnpaired(t *testing.T) {
-	s, c, path := tempPush(t)
+// The paired IDs were read before the store is asked, so a device may have
+// paired and subscribed since: one missing from them is left out and kept.
+func TestSubscribedLeavesOutUnpaired(t *testing.T) {
+	s, _, path := tempPush(t)
 	must(t, s.Subscribe("phone", browserSub(t, newEndpoint)))
 	must(t, s.Subscribe("tablet", browserSub(t, oldEndpoint)))
-	must(t, s.Subscribe("lost", browserSub(t, "https://web.push.apple.com/lost")))
+	must(t, s.Subscribe("new", browserSub(t, "https://web.push.apple.com/new")))
 	must(t, s.SetSettings("quiet", Settings{Off: []string{"problems"}}))
+	before, err := os.ReadFile(path)
+	must(t, err)
 
 	got, err := s.Subscribed([]string{"tablet", "quiet", "phone", "never-seen"})
 	must(t, err)
@@ -339,13 +343,13 @@ func TestSubscribedDropsUnpaired(t *testing.T) {
 	}
 	wantIDs(t, names, "tablet", "phone")
 
-	data, err := os.ReadFile(path)
-	must(t, err)
-	if strings.Contains(string(data), "lost") {
-		t.Fatal("the unpaired device is still in the file")
+	if d := held(t, s, "new"); d.Sub == nil {
+		t.Fatal("the device missing from the paired ones lost its subscription")
 	}
-	if d := held(t, OpenPushStore(path, c.now), "quiet"); len(d.Settings.Off) != 1 {
-		t.Fatalf("a paired device without a subscription lost its settings: %+v", d)
+	after, err := os.ReadFile(path)
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("asking for the subscribed devices changed the file")
 	}
 }
 
@@ -520,31 +524,6 @@ func TestPushFileThatCannotBeMadePrivateIsAnError(t *testing.T) {
 	chmod = os.Chmod
 	_, err = s.Device("phone")
 	must(t, err)
-}
-
-func TestSubscribedGoesOnWhenUnpairedCannotBeForgotten(t *testing.T) {
-	s, c, path := tempPush(t)
-	must(t, s.Subscribe("phone", browserSub(t, newEndpoint)))
-	must(t, s.Subscribe("lost", browserSub(t, oldEndpoint)))
-
-	// A file where the directory was fails every save, as a full disk would.
-	dir := filepath.Dir(path)
-	must(t, os.Rename(dir, dir+".away"))
-	must(t, os.WriteFile(dir, nil, 0o600))
-	for range 2 {
-		got, err := s.Subscribed([]string{"phone"})
-		if err != nil || len(got) != 1 || got[0].DeviceID != "phone" {
-			t.Fatalf("Subscribed = %d devices, %v: want the paired one alone", len(got), err)
-		}
-	}
-
-	must(t, os.Remove(dir))
-	must(t, os.Rename(dir+".away", dir))
-	_, err := s.Subscribed([]string{"phone"})
-	must(t, err)
-	if d := held(t, OpenPushStore(path, c.now), "lost"); d.Sub != nil {
-		t.Fatal("the unpaired device was not forgotten once the file could be saved")
-	}
 }
 
 // A device's settings come from its app, so only known rows and a bounded
