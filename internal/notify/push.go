@@ -183,6 +183,11 @@ func (p *Pusher) Push(ctx context.Context, sub Subscription, n Notification) (Ou
 		if !client.sent {
 			return Refused, failed("couldn't make the push", quote(err.Error(), sub.Endpoint))
 		}
+		// The client words a timeout according to which of its timers ended
+		// the request, so none of its words are used.
+		if timedOut(err) {
+			return Retry, errors.New("the push service didn't answer in time")
+		}
 		if !beforeReply(err) {
 			return Retry, errors.New("the push service couldn't be reached or gave a reply Nearhost can't read")
 		}
@@ -219,6 +224,13 @@ func failed(what, detail string) error {
 	return errors.New(what)
 }
 
+// timedOut reports whether err is a wait that ran out. A push that was called
+// off is not one.
+func timedOut(err error) bool {
+	var timeout net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout()
+}
+
 // beforeReply reports whether err arose before any reply, so that it can
 // quote nothing the server sent as one. Other causes can, such as the client's
 // "malformed HTTP response".
@@ -226,9 +238,7 @@ func beforeReply(err error) bool {
 	var op *net.OpError
 	var dns *net.DNSError
 	var certificate *tls.CertificateVerificationError
-	var timeout net.Error
-	return errors.As(err, &op) && op.Op == "dial" || errors.As(err, &dns) ||
-		errors.As(err, &certificate) || errors.As(err, &timeout) && timeout.Timeout()
+	return errors.As(err, &op) && op.Op == "dial" || errors.As(err, &dns) || errors.As(err, &certificate)
 }
 
 // quote makes text from outside fit for an error: one printable line of at

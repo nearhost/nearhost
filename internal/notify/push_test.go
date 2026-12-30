@@ -465,31 +465,54 @@ func TestPushDoesNotQuoteAReplyItCantRead(t *testing.T) {
 // A failure from before any reply holds nothing the service said, so it is
 // told.
 func TestPushSaysWhyItCantReachAService(t *testing.T) {
-	stalled := make(chan struct{})
 	for name, test := range map[string]struct {
 		change func(s *pushServer, p *Pusher)
 		want   string
 	}{
 		"closed":            {func(s *pushServer, _ *Pusher) { s.Close() }, "dial"},
 		"unknown authority": {func(_ *pushServer, p *Pusher) { p.Client = NewPushClient() }, "certificate"},
-		"timeout": {func(s *pushServer, p *Pusher) {
-			s.Config.Handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stalled })
-			p.Client.(*http.Client).Timeout = 100 * time.Millisecond
-		}, "Client.Timeout"},
 	} {
 		s := newPushServer(t)
 		p := s.pusher(t)
 		test.change(s, p)
 		outcome, err := p.Push(context.Background(), s.sub, Notification{ID: "1", Title: "t"})
-		if name == "timeout" {
-			close(stalled) // lets the server close
-		}
 		if outcome != Retry || err == nil {
 			t.Fatalf("%s: Push = %d, %s; want Retry", name, outcome, shown(err))
 		}
 		wantSafe(t, err)
 		if text := err.Error(); !strings.HasPrefix(text, "couldn't reach the push service: ") || !strings.Contains(text, test.want) {
 			t.Errorf("%s: error %s, want it to say %q", name, shown(err), test.want)
+		}
+	}
+}
+
+// Which of the client's timers ends a request is chance, and each words it
+// differently, so a timeout has words of its own. A push that was called off
+// did not time out.
+func TestPushThatTimesOut(t *testing.T) {
+	const late = "the push service didn't answer in time"
+	s := newPushServer(t)
+	stalled := make(chan struct{})
+	s.Config.Handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stalled })
+	defer close(stalled) // lets the server close
+	short := s.pusher(t)
+	short.Client.(*http.Client).Timeout = 100 * time.Millisecond
+	expired, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer stop()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, test := range map[string]struct {
+		p    *Pusher
+		ctx  context.Context
+		want string
+	}{
+		"the client's timeout":   {short, context.Background(), late},
+		"the context's deadline": {s.pusher(t), expired, late},
+		"cancelled":              {s.pusher(t), cancelled, "the push service couldn't be reached or gave a reply Nearhost can't read"},
+	} {
+		outcome, err := test.p.Push(test.ctx, s.sub, Notification{ID: "1", Title: "t"})
+		if outcome != Retry || err == nil || err.Error() != test.want {
+			t.Errorf("%s: Push = %d, %s; want Retry, %q", name, outcome, shown(err), test.want)
 		}
 	}
 }
