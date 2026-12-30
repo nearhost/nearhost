@@ -138,12 +138,19 @@ func Clean(in Input) (Input, error) {
 	return in, nil
 }
 
-// visible returns s without its spaces and format characters, joiners among
-// them: what is left is what a reader can tell apart, so a title of nothing
-// else is blank and "Near\u200dhost" is Nearhost.
+// invisible are the characters that show as nothing: spaces, format characters
+// (joiners among them) and the rest of Unicode's default-ignorable ones, such
+// as variation selectors and Hangul fillers.
+var invisible = []*unicode.RangeTable{
+	unicode.White_Space, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point,
+}
+
+// visible returns s without its invisible characters: what is left is what a
+// reader can tell apart, so a title of nothing else is blank and
+// "Near\u200dhost" is Nearhost.
 func visible(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+		if unicode.In(r, invisible...) {
 			return -1
 		}
 		return r
@@ -151,7 +158,9 @@ func visible(s string) string {
 }
 
 // goodLink reports whether link is safe to open from a notification: an http
-// or https address with a host and no user, or a path in the app. Browsers
+// or https address with a host and no user, or a path in the app. The host
+// must be ASCII once percent-decoded, so that a look-alike is not opened; its
+// xn-- form is allowed, as it shows what it is. Browsers
 // read a backslash as a slash and drop tabs and line breaks, so either could
 // turn a path into another site's address: both are refused.
 func goodLink(link string) bool {
@@ -162,7 +171,8 @@ func goodLink(link string) bool {
 		return !strings.HasPrefix(link, "//")
 	}
 	u, err := url.Parse(link)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil &&
+		!strings.ContainsFunc(u.Host, func(r rune) bool { return r > unicode.MaxASCII })
 }
 
 // cut returns s in at most n characters, the last being "…" when some had to

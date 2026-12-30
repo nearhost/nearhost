@@ -10,8 +10,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"github.com/nearhost/nearhost/internal/config"
 )
 
 // The history holds this many records, none older than maxAge.
@@ -34,6 +32,7 @@ type Store struct {
 	mu      sync.Mutex
 	records []Notification // newest first
 	blocked error          // why the file must not be written, for now
+	unsaved bool           // records holds changes the file does not
 	aside   error          // where a file that was no history went
 }
 
@@ -139,11 +138,14 @@ func (s *Store) kept(records []Notification) []Notification {
 // prune drops what the history no longer keeps. The caller holds s.mu.
 func (s *Store) prune() { s.records = s.kept(s.records) }
 
-// commit makes records the history and saves them. They are the history for
+// commit makes records, in any order, the history and saves them. They are the history for
 // this run even when the save fails, so that alerts go on; the error says they
 // were not kept. The caller holds s.mu.
 func (s *Store) commit(records []Notification) error {
+	// What is pruned goes by the order, and a change may have moved a record.
+	sortNewestFirst(records)
 	s.records = s.kept(records)
+	s.unsaved = true
 	if s.blocked != nil {
 		return s.blocked
 	}
@@ -154,18 +156,31 @@ func (s *Store) commit(records []Notification) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	return config.WriteFileAtomic(s.path, append(data, '\n'), 0o600)
+	if err := writePrivate(s.path, append(data, '\n')); err != nil {
+		return err
+	}
+	s.unsaved = false
+	return nil
 }
 
-// Add puts n in the history. An error means n was not saved: List, Get and
+// flush saves what an earlier save could not, once the file can be written.
+// It is for a call that changes nothing itself. The caller holds s.mu.
+func (s *Store) flush() error {
+	if !s.unsaved || s.blocked != nil {
+		return nil
+	}
+	return s.commit(s.records)
+}
+
+// Add puts n in the history, in place of any record with its ID, such as one
+// read from a file that couldn't be read before. An error means n was not saved: List, Get and
 // Latest still have it for this run, and the caller should still send it.
 func (s *Store) Add(n Notification) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.retry()
-	records := append([]Notification{n}, s.records...)
-	sortNewestFirst(records)
-	return s.commit(records)
+	others := slices.DeleteFunc(slices.Clone(s.records), func(held Notification) bool { return held.ID == n.ID })
+	return s.commit(append([]Notification{n}, others...))
 }
 
 // index is where the record with id is, or -1. The caller holds s.mu.
@@ -183,7 +198,7 @@ func (s *Store) Update(id string, f func(*Notification)) error {
 	s.retry()
 	i := s.index(id)
 	if i < 0 {
-		return nil
+		return s.flush()
 	}
 	records := slices.Clone(s.records)
 	f(&records[i])
@@ -267,7 +282,7 @@ func (s *Store) MarkRead(ids []string) (changed []string, err error) {
 		}
 	}
 	if changed == nil {
-		return nil, nil
+		return nil, s.flush()
 	}
 	return changed, s.commit(records)
 }

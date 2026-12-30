@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -364,4 +365,132 @@ func TestStoreLeavesAnUnreadableFile(t *testing.T) {
 		t.Errorf("Problem after a good read = %v", err)
 	}
 	wantIDs(t, ids(OpenStore(path, c.now).List()), "b", "a", "old")
+}
+
+// A file left readable by others is made private again by the next save.
+func TestStoreMakesItsFilePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes mean nothing on Windows")
+	}
+	c := newClock()
+	path := filepath.Join(t.TempDir(), "notifications.json")
+	writeFile(t, path, `{"notifications":[]}`)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	add(t, OpenStore(path, c.now), c, Notification{ID: "a"})
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Errorf("mode = %o, want 600", mode)
+	}
+}
+
+func TestStoreUpdateOfCreatedReorders(t *testing.T) {
+	s, c, path := tempStore(t)
+	for _, id := range []string{"a", "b", "c"} {
+		add(t, s, c, Notification{ID: id})
+	}
+	if err := s.Update("a", func(n *Notification) { n.Created = c.t }); err != nil {
+		t.Fatal(err)
+	}
+	wantIDs(t, ids(s.List()), "a", "c", "b")
+	if err := s.Update("c", func(n *Notification) { n.Created = c.t.Add(-31 * 24 * time.Hour) }); err != nil {
+		t.Fatal(err)
+	}
+	wantIDs(t, ids(s.List()), "a", "b")
+	wantIDs(t, ids(OpenStore(path, c.now).List()), "a", "b")
+}
+
+// unreadable returns a store opened while its file can't be read, which a
+// folder in its place brings about on every system, and a func that puts a
+// history holding records there.
+func unreadable(t *testing.T, c *clock, records ...string) (*Store, string, func()) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "notifications.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := OpenStore(path, c.now)
+	if s.Problem() == nil {
+		t.Fatal("a folder was read as a history")
+	}
+	return s, path, func() {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		var d fileData
+		for _, id := range records {
+			d.Notifications = append(d.Notifications, Notification{ID: id, Title: "from the file", Created: c.t.Add(-time.Minute)})
+		}
+		data, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, path, string(data))
+	}
+}
+
+func TestStoreNeverSavesAnIDTwice(t *testing.T) {
+	c := newClock()
+	s, path, restore := unreadable(t, c, "a", "b")
+	restore()
+	add(t, s, c, Notification{ID: "a", Title: "sent again"})
+	// The file itself is checked, as reading it would hide a repeated ID.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved fileData
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	wantIDs(t, ids(saved.Notifications), "a", "b")
+	if got := saved.Notifications[0].Title; got != "sent again" {
+		t.Errorf("Title = %q, want the record just added", got)
+	}
+}
+
+func TestStoreSavesHeldRecordsOnRecovery(t *testing.T) {
+	for name, change := range map[string]func(*Store) error{
+		"Update of a gone record": func(s *Store) error { return s.Update("gone", func(*Notification) {}) },
+		"MarkRead of nothing": func(s *Store) error {
+			_, err := s.MarkRead([]string{"unknown"})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClock()
+			s, path, restore := unreadable(t, c, "old")
+			if err := s.Add(Notification{ID: "held", Created: c.t}); err == nil {
+				t.Fatal("Add succeeded with the file unreadable")
+			}
+			if err := change(s); err != nil {
+				t.Errorf("a change of nothing, still unreadable = %v", err)
+			}
+			restore()
+			if err := change(s); err != nil {
+				t.Fatal(err)
+			}
+			wantIDs(t, ids(OpenStore(path, c.now).List()), "held", "old")
+		})
+	}
+}
+
+// With nothing held, reading the file again is no reason to write it.
+func TestStoreRecoveryAloneDoesNotWrite(t *testing.T) {
+	c := newClock()
+	s, path, restore := unreadable(t, c, "old")
+	restore()
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkRead([]string{"unknown"}); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, path, string(before))
 }
