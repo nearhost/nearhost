@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/nearhost/nearhost/internal/report"
 )
+
+var asteria = Source{Kind: FromMachine, Name: "asteria"}
 
 // sentPush is one push a fakePusher was asked for.
 type sentPush struct {
@@ -140,6 +143,13 @@ func (w *world) setPaired(err error, devices ...string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.paired, w.pairedErr = devices, err
+}
+
+// underWay is how many deliveries the service holds.
+func (w *world) underWay() int {
+	w.Service.mu.Lock()
+	defer w.Service.mu.Unlock()
+	return len(w.active)
 }
 
 func (w *world) setLookUp(d time.Duration) {
@@ -304,6 +314,105 @@ func TestSameIDAtOnce(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestSameIDFromTwoSources is one script on two machines, which makes the same
+// ID on both: neither alert is a repeat of the other.
+func TestSameIDFromTwoSources(t *testing.T) {
+	const id = "backup-2026-12-30"
+	t.Run("in turn", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone", "tablet")
+			w.wantResult(w.sendFrom(leto, Input{ID: id}), Result{ID: id, Delivered: 2})
+			must(t, w.push.Unsubscribe("tablet"))
+			second := w.sendFrom(asteria, Input{ID: id})
+			if second.ID == id || !idPattern.MatchString(second.ID) {
+				t.Fatalf("the second machine's ID = %q", second.ID)
+			}
+			w.wantResult(second, Result{ID: second.ID, Delivered: 1})
+			// A token with the machine's name is another source.
+			token := w.sendFrom(Source{Kind: FromToken, Name: "asteria"}, Input{ID: id})
+			if token.Duplicate || token.ID == id || token.ID == second.ID {
+				t.Fatalf("the token's result = %+v", token)
+			}
+
+			w.wantResult(w.sendFrom(leto, Input{ID: id}), Result{ID: id, Duplicate: true, Delivered: 2})
+			w.wantResult(w.sendFrom(asteria, Input{ID: id}), Result{ID: second.ID, Duplicate: true, Delivered: 1})
+			if n, _ := w.store.Get(second.ID); n.Source != asteria {
+				t.Errorf("the second record's source = %+v", n.Source)
+			}
+			if n := len(w.pusher.sent()); n != 4 {
+				t.Errorf("%d pushes, want 4", n)
+			}
+			if n := len(w.store.List()); n != 3 {
+				t.Errorf("%d are listed, want 3", n)
+			}
+		})
+	})
+	t.Run("at once", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.pusher.answer = taking(time.Second)
+			var mu sync.Mutex
+			var wg sync.WaitGroup
+			firsts, ids := map[Source]int{}, map[Source]map[string]bool{leto: {}, asteria: {}}
+			for i := range 20 {
+				src := []Source{leto, asteria}[i%2]
+				wg.Go(func() {
+					r, err := w.Send(t.Context(), src, Input{ID: id, Title: "x"})
+					if err != nil || r.Delivered != 1 {
+						t.Errorf("result = %+v, %v", r, err)
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					ids[src][r.ID] = true
+					if !r.Duplicate {
+						firsts[src]++
+					}
+				})
+			}
+			wg.Wait()
+			if firsts[leto] != 1 || firsts[asteria] != 1 || len(ids[leto]) != 1 || len(ids[asteria]) != 1 {
+				t.Errorf("first results %v, IDs %v: want one of each for each machine", firsts, ids)
+			}
+			if n := len(w.pusher.sent()); n != 2 {
+				t.Errorf("%d pushes, want 2", n)
+			}
+		})
+	})
+	t.Run("the second's ID is taken too", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.send(Input{ID: id})
+			w.send(Input{ID: derivedID(asteria, id)})
+			r := w.sendFrom(asteria, Input{ID: id})
+			w.wantResult(r, Result{ID: r.ID, Delivered: 1})
+			w.wantResult(w.sendFrom(asteria, Input{ID: id}), Result{ID: r.ID, Duplicate: true, Delivered: 1})
+		})
+	})
+	t.Run("the first has left the history", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.send(Input{ID: id})
+			time.Sleep(time.Hour)
+			r := w.sendFrom(asteria, Input{ID: id})
+			time.Sleep(maxAge - time.Minute)
+			w.wantResult(w.sendFrom(asteria, Input{ID: id}), Result{ID: r.ID, Duplicate: true, Delivered: 1})
+		})
+	})
+	t.Run("own", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.send(Input{ID: id})
+			for range 2 {
+				w.SendOwn(Notification{ID: id, Title: "x", Source: Source{Name: "leto"}})
+			}
+			synctest.Wait()
+			if n := len(w.pusher.sent()); n != 2 {
+				t.Errorf("%d pushes, want 2", n)
+			}
+		})
+	})
 }
 
 func TestDuplicateSkipsTheLimit(t *testing.T) {
@@ -474,11 +583,8 @@ func TestReplacedRecordIsNotPushed(t *testing.T) {
 			time.Sleep(150 * time.Second)
 			w.wantResult(w.send(up), Result{ID: "up", Delivered: 2})
 			synctest.Wait()
-			w.Service.mu.Lock()
-			active := len(w.active)
-			w.Service.mu.Unlock()
-			if active != 0 {
-				t.Errorf("%d deliveries go on, want the waiting retry ended at once", active)
+			if n := w.underWay(); n != 0 {
+				t.Errorf("%d deliveries go on, want the waiting retry ended at once", n)
 			}
 			time.Sleep(time.Hour)
 			w.wantPushes("phone down", "phone down", "phone down", "phone down", "phone down", "phone up", "tablet down", "tablet up")
@@ -550,6 +656,37 @@ func TestReplacedRecordIsNotPushed(t *testing.T) {
 			})
 		})
 	}
+	t.Run("update comes before the newer one", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.pusher.answer = retrying(1)
+			w.send(down)
+			newer := make(chan Result, 1)
+			w.mu.Lock()
+			w.onPublish = func(n Notification) {
+				if n.ID != "down" {
+					return
+				}
+				// These must not wait for the update.
+				w.Shown("phone", "down")
+				w.SetVisible("phone", false)
+				go func() { newer <- w.send(up) }()
+				for range 20000 {
+					runtime.Gosched()
+					if _, ok := w.store.Get("up"); ok {
+						t.Error("the newer one was accepted while the older one's update was published")
+						return
+					}
+				}
+			}
+			w.mu.Unlock()
+			time.Sleep(time.Minute)
+			if r := <-newer; r.ID != "up" {
+				t.Fatalf("result = %+v", r)
+			}
+			w.wantPublished("down 0 pending", "down 1 ", "up 0 pending", "up 1 ")
+		})
+	})
 	t.Run("is not published again", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			w := newWorld(t, "phone")
@@ -581,7 +718,6 @@ func TestReplacedRecordIsNotPushed(t *testing.T) {
 }
 
 func TestMuted(t *testing.T) {
-	asteria := Source{Kind: FromMachine, Name: "asteria"}
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "phone")
 		must(t, w.push.SetSettings("phone", Settings{Muted: []Mute{{Source: leto, App: "backup"}}}))
@@ -673,7 +809,7 @@ func TestLimits(t *testing.T) {
 		for i := range 50 {
 			l.allow(leto, fmt.Sprint(i), now)
 		}
-		l.allow(Source{Kind: FromMachine, Name: "asteria"}, "", now.Add(limitWindow))
+		l.allow(asteria, "", now.Add(limitWindow))
 		if len(l.sent) != 2 {
 			t.Fatalf("%d senders are held, want asteria's 2", len(l.sent))
 		}
@@ -765,8 +901,8 @@ func TestRetries(t *testing.T) {
 			if e := held(t, w.push, "phone").LastError; e != "couldn't reach the push service" {
 				t.Fatalf("LastError = %q", e)
 			}
-			if len(w.active) != 0 {
-				t.Fatalf("%d deliveries are still held", len(w.active))
+			if n := w.underWay(); n != 0 {
+				t.Fatalf("%d deliveries are still held", n)
 			}
 		})
 	})
@@ -914,6 +1050,19 @@ func TestExpires(t *testing.T) {
 		w.wantPushes("phone soon", "phone soon")
 		w.wantRecord("late", 0, ReasonPushFailed)
 		w.wantRecord("soon", 0, ReasonPushFailed)
+	})
+}
+
+func TestExpiresDuringTheLookUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		w.pusher.answer = retrying(1)
+		w.SendOwn(Notification{ID: "a", Title: "x", Expires: time.Now().Add(5500 * time.Millisecond)})
+		synctest.Wait()
+		w.setLookUp(time.Second)
+		time.Sleep(time.Hour)
+		w.wantPushes("phone a")
+		w.wantRecord("a", 0, ReasonPushFailed)
 	})
 }
 

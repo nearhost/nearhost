@@ -2,6 +2,9 @@ package notify
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"math"
 	"slices"
 	"sync"
@@ -59,7 +62,12 @@ type Options struct {
 	// for a record whose delivery was still pending when its sender was
 	// answered, when that delivery ends: a reader must take an ID it has seen
 	// as an update, not as a new notification. A record that a newer one with
-	// its key has replaced is not published again, as lists hide it.
+	// its key has replaced is not published again, as lists hide it, so an
+	// update always comes before the newer record.
+	//
+	// Every send waits for an update to be published, so Publish must not
+	// block, nor call Send, SendTest or Close. It may call Shown and
+	// SetVisible.
 	Publish func(Notification)
 	Now     func() time.Time
 }
@@ -74,8 +82,10 @@ type Service struct {
 	work sync.WaitGroup // calls and goroutines that Close waits for
 
 	// accepting is held from looking an ID up to saving its record, so that
-	// one ID is sent once. It covers limits. mu may be taken under it, never
-	// the reverse.
+	// one ID is sent once, and while an update is published, so that no newer
+	// record is accepted meanwhile. It covers limits. mu may be taken under
+	// it, never the reverse, and Shown and SetVisible, which Publish may call,
+	// never take it.
 	accepting sync.Mutex
 	limits    *limiter
 
@@ -147,9 +157,10 @@ func errStopping() error {
 // Send sends in from src and says what became of it, waiting at most
 // answerWithin for each device's first answer. That covers the pushes and a
 // visible app's time to show it, but not Networked, Paired or Publish: a slow
-// one of those makes Send slower. An ID that is known sends
-// nothing: its result is that of the first send, once there is one. When ctx
-// ends Send returns, but the delivery goes on.
+// one of those makes Send slower. An ID that src has sent before sends nothing:
+// its result is that of the first send, once there is one. If another source
+// has used the ID, the record gets one of its own, which the result has. When
+// ctx ends Send returns, but the delivery goes on.
 func (s *Service) Send(ctx context.Context, src Source, in Input) (Result, error) {
 	if err := s.begin(); err != nil {
 		return Result{}, err
@@ -233,13 +244,13 @@ func (s *Service) drain() {
 }
 
 // accept puts n in the history and returns its delivery, for the caller to
-// publish and deliver. For an ID that is known it returns the delivery under
-// way, or one already answered, and true. limited says whether the limits
+// publish and deliver. For an ID that n's source has sent before it returns the
+// delivery under way, or one already answered, and true. limited says whether the limits
 // apply; reaching one is the only error.
 func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool, err error) {
 	s.accepting.Lock()
 	defer s.accepting.Unlock()
-	if d := s.known(n.ID); d != nil {
+	if n.ID, d = s.identify(n); d != nil {
 		return d, true, nil
 	}
 	n.Core, n.Created = s.o.Core, s.o.Now()
@@ -277,8 +288,35 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 	return d, false, nil
 }
 
-// known is the delivery to answer a send of a known ID with, or nil if id is
-// new. The caller holds s.accepting.
+// identify returns the delivery of the record that n repeats, or, if it
+// repeats none, the ID for its own record. Two machines that run one script can
+// make the same ID, so only the same source's is a repeat. A source whose ID is
+// taken by another gets one derived from it, which it gets again when it
+// repeats itself. The derived one is looked up even if the ID is free, as the
+// other source's record may have left the history. The caller holds s.accepting.
+func (s *Service) identify(n Notification) (string, *delivery) {
+	free := ""
+	for id, i := n.ID, 0; i < 2 || free == ""; i++ {
+		d := s.known(id)
+		if d != nil && d.group.source == n.Source {
+			return id, d
+		}
+		if d == nil && free == "" {
+			free = id
+		}
+		id = derivedID(n.Source, id)
+	}
+	return free, nil
+}
+
+// derivedID is the ID for a record that src sent as id, when id is taken. The
+// quotes keep the parts apart, whatever they hold.
+func derivedID(src Source, id string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %q", src.Kind, src.Name, id))
+	return hex.EncodeToString(sum[:16])
+}
+
+// known is the delivery of the record with id, or nil if id is new. The caller holds s.accepting.
 func (s *Service) known(id string) *delivery {
 	s.mu.Lock()
 	d := s.active[id]
@@ -287,7 +325,7 @@ func (s *Service) known(id string) *delivery {
 		return d
 	}
 	if n, ok := s.o.Store.Get(id); ok {
-		d = &delivery{n: n, answered: make(chan struct{})}
+		d = &delivery{n: n, group: group{n.Source, n.App, n.Key}, answered: make(chan struct{})}
 		d.answer(nil)
 	}
 	// One that is being retried is known even if the history has dropped it.
@@ -441,15 +479,20 @@ func (s *Service) deliver(d *delivery, targets []target) {
 		}
 	}
 	d.answer(err)
-	s.mu.Lock()
-	delete(s.active, d.n.ID)
-	s.mu.Unlock()
+
+	// A newer record with the key is either accepted by now, and has replaced
+	// this one, or is accepted and published after this update.
+	s.accepting.Lock()
+	defer s.accepting.Unlock()
 	if d.result.Reason == ReasonPending && d.n.Reason != ReasonPending && !isClosed(d.replaced) {
 		// As it is now: it may have been read meanwhile.
 		if n, ok := s.o.Store.Get(d.n.ID); ok {
 			s.o.Publish(n)
 		}
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.active, d.n.ID)
 }
 
 // pushTo gets n to one device, by its app if that is visible or else by push,
