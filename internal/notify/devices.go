@@ -20,7 +20,6 @@ import (
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
-	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -124,7 +123,7 @@ func (s *PushStore) save(d pushData) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	if err := config.WriteFileAtomic(s.path, append(data, '\n'), 0o600); err != nil {
+	if err := writePrivate(s.path, append(data, '\n')); err != nil {
 		return err
 	}
 	s.data = &d

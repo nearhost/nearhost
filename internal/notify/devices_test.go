@@ -408,3 +408,20 @@ func TestPushKeyNotKeptIsNotGivenOut(t *testing.T) {
 		t.Fatalf("PublicKey() = %q, %v: a key that wasn't saved would be lost at a restart", key, err)
 	}
 }
+
+func TestPushFileIsMadePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes mean nothing on Windows")
+	}
+	s, _, path := tempPush(t)
+	must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	must(t, os.WriteFile(path, []byte("{}"), 0o600))
+	must(t, os.Chmod(path, 0o644)) // whatever the umask
+	_, err := s.PublicKey()
+	must(t, err)
+	info, err := os.Stat(path)
+	must(t, err)
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
+	}
+}
