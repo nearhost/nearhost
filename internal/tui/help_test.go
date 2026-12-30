@@ -65,7 +65,9 @@ func TestNarrowFooter(t *testing.T) {
 // No description is cut short, in whatever columns the window has room for.
 func TestHelpOverlayNoCutDescriptions(t *testing.T) {
 	for _, w := range []int{80, 100, 120} {
-		m := New(newFake(t, sampleConfig()), "/work/here")
+		f := newFake(t, sampleConfig())
+		f.inbox = inboxOf() // so that N is listed too
+		m := New(f, "/work/here")
 		m.Update(tea.WindowSizeMsg{Width: w, Height: 40})
 		press(m, "?")
 		out := screen(m)
@@ -86,7 +88,9 @@ func TestHelpOverlayNoCutDescriptions(t *testing.T) {
 // minimum too, where the help takes the body's place.
 func TestHomeHelpFits(t *testing.T) {
 	for _, sz := range [][2]int{{80, 20}, {80, 24}, {100, 20}} {
-		m := New(newFake(t, sampleConfig()), "/work/here")
+		f := newFake(t, sampleConfig())
+		f.inbox = inboxOf()
+		m := New(f, "/work/here")
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
 		press(m, "?")
 		out := screen(m)

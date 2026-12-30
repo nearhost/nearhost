@@ -60,13 +60,13 @@ const minBody = 5
 // helpHidesBody reports whether the open help leaves the body fewer than
 // minBody rows, so the help takes the body's place.
 func (m *Model) helpHidesBody() bool {
-	return m.showHelp && m.height-bodyTop-1-helpRows(m.width) < minBody
+	return m.showHelp && m.height-bodyTop-1-helpRowsOf(m.mainHelp(), m.width) < minBody
 }
 
 // footerHeight is the number of rows the footer takes.
 func (m *Model) footerHeight() int {
 	if m.showHelp {
-		return helpRows(m.width)
+		return helpRowsOf(m.mainHelp(), m.width)
 	}
 	return 1
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/grants"
+	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
@@ -85,6 +86,11 @@ type clientBackend struct {
 	// are, oldest first. They are published under it, so in order.
 	queueMu sync.Mutex
 	queue   []control.Envelope
+
+	// notes are the notifications, and guarded is ctx with where a panic
+	// goes, for the goroutines Start and the stream begin.
+	notes   *inbox
+	guarded context.Context
 
 	// given holds the approvals given to the interface, so that none is
 	// given twice. Only the constructor and the stream's goroutine use it.
@@ -157,6 +163,7 @@ func newClientBackend(c *control.Client, st control.State, local *localOps, prop
 		given:    map[string]bool{},
 		captured: map[string]capturedAnswer{},
 		hosts:    newClientHosts(),
+		notes:    newInbox(),
 	}
 	local.running = b.mirror.config
 	b.give(st.Approvals)
@@ -181,6 +188,7 @@ func (b *clientBackend) Start(context.Context) error {
 	if b.crashes != nil {
 		ctx = report.WithSink(ctx, b.crashes)
 	}
+	b.guarded = ctx
 	report.Go(ctx, func() { defer b.work.Done(); b.follow(b.from) })
 	report.Go(ctx, func() { defer b.work.Done(); b.refresher() })
 	report.Go(ctx, func() { defer b.work.Done(); b.hostsFixer() })
@@ -243,6 +251,7 @@ func (b *clientBackend) stream(after, floor *uint64, connected func()) error {
 		return err
 	}
 	connected()
+	b.fetchNotifications()
 	for e := range envs {
 		switch {
 		case e.Kind == control.KindReset:
@@ -255,7 +264,12 @@ func (b *clientBackend) stream(after, floor *uint64, connected func()) error {
 				return err
 			}
 			b.reset(st)
+			b.fetchNotifications()
 			*after, *floor = e.Seq, st.Seq
+		case e.Kind == control.KindNotification, e.Kind == control.KindRead:
+			// The state has neither, so one it covers still counts.
+			b.take(e)
+			*after = max(*after, e.Seq)
 		case e.Seq <= *floor:
 			*after = max(*after, e.Seq)
 		default:
@@ -325,8 +339,13 @@ func (b *clientBackend) take(e control.Envelope) {
 		// from its queue or closes its box. The ID is forgotten, as nothing
 		// will give it again; an unknown one needs nothing.
 		b.ended(e.ID)
-	case control.KindNotification, control.KindRead:
-		// The state has the unread count.
+	case control.KindNotification:
+		if e.Notification != nil && b.notes.came(*e.Notification) {
+			r.Notified(*e.Notification)
+		}
+		b.ask() // the state has the unread count
+	case control.KindRead:
+		b.notes.readIDs(e.IDs)
 		b.ask()
 	}
 }
@@ -407,6 +426,9 @@ func (b *clientBackend) refresher() {
 			}
 		}
 		b.refresh(b.ctx)
+		if b.notes.wantsFetch() {
+			b.fetchNotifications()
+		}
 	}
 }
 
@@ -736,6 +758,9 @@ func (r reviewer) ReviewDocument(d agentapi.DocRequest) {
 
 // Shown tells the interface of a document opened without asking.
 func (r reviewer) Shown(origin, requester, doc, _ string) { r.to.Shown(origin, requester, doc) }
+
+// Notified tells the interface of a notification that has just arrived.
+func (r reviewer) Notified(n notify.Notification) { r.to.Notified(n) }
 
 // Ended takes back from the interface a request that waits no longer.
 func (r reviewer) Ended(id string) { r.to.Ended(id) }
