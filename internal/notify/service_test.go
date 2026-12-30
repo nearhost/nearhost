@@ -17,7 +17,7 @@ import (
 	"github.com/nearhost/nearhost/internal/report"
 )
 
-var asteria = Source{Kind: FromMachine, Name: "asteria"}
+var mini = Source{Kind: FromMachine, Name: "mini"}
 
 // sentPush is one push a fakePusher was asked for.
 type sentPush struct {
@@ -325,20 +325,20 @@ func TestSameIDFromTwoSources(t *testing.T) {
 			w := newWorld(t, "phone", "tablet")
 			w.wantResult(w.sendFrom(leto, Input{ID: id}), Result{ID: id, Delivered: 2})
 			must(t, w.push.Unsubscribe("tablet"))
-			second := w.sendFrom(asteria, Input{ID: id})
+			second := w.sendFrom(mini, Input{ID: id})
 			if second.ID == id || !idPattern.MatchString(second.ID) {
 				t.Fatalf("the second machine's ID = %q", second.ID)
 			}
 			w.wantResult(second, Result{ID: second.ID, Delivered: 1})
 			// A token with the machine's name is another source.
-			token := w.sendFrom(Source{Kind: FromToken, Name: "asteria"}, Input{ID: id})
+			token := w.sendFrom(Source{Kind: FromToken, Name: "mini"}, Input{ID: id})
 			if token.Duplicate || token.ID == id || token.ID == second.ID {
 				t.Fatalf("the token's result = %+v", token)
 			}
 
 			w.wantResult(w.sendFrom(leto, Input{ID: id}), Result{ID: id, Duplicate: true, Delivered: 2})
-			w.wantResult(w.sendFrom(asteria, Input{ID: id}), Result{ID: second.ID, Duplicate: true, Delivered: 1})
-			if n, _ := w.store.Get(second.ID); n.Source != asteria {
+			w.wantResult(w.sendFrom(mini, Input{ID: id}), Result{ID: second.ID, Duplicate: true, Delivered: 1})
+			if n, _ := w.store.Get(second.ID); n.Source != mini {
 				t.Errorf("the second record's source = %+v", n.Source)
 			}
 			if n := len(w.pusher.sent()); n != 4 {
@@ -355,9 +355,9 @@ func TestSameIDFromTwoSources(t *testing.T) {
 			w.pusher.answer = taking(time.Second)
 			var mu sync.Mutex
 			var wg sync.WaitGroup
-			firsts, ids := map[Source]int{}, map[Source]map[string]bool{leto: {}, asteria: {}}
+			firsts, ids := map[Source]int{}, map[Source]map[string]bool{leto: {}, mini: {}}
 			for i := range 20 {
-				src := []Source{leto, asteria}[i%2]
+				src := []Source{leto, mini}[i%2]
 				wg.Go(func() {
 					r, err := w.Send(t.Context(), src, Input{ID: id, Title: "x"})
 					if err != nil || r.Delivered != 1 {
@@ -372,7 +372,7 @@ func TestSameIDFromTwoSources(t *testing.T) {
 				})
 			}
 			wg.Wait()
-			if firsts[leto] != 1 || firsts[asteria] != 1 || len(ids[leto]) != 1 || len(ids[asteria]) != 1 {
+			if firsts[leto] != 1 || firsts[mini] != 1 || len(ids[leto]) != 1 || len(ids[mini]) != 1 {
 				t.Errorf("first results %v, IDs %v: want one of each for each machine", firsts, ids)
 			}
 			if n := len(w.pusher.sent()); n != 2 {
@@ -384,10 +384,10 @@ func TestSameIDFromTwoSources(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			w := newWorld(t, "phone")
 			w.send(Input{ID: id})
-			w.send(Input{ID: derivedID(asteria, id)})
-			r := w.sendFrom(asteria, Input{ID: id})
+			w.send(Input{ID: derivedID(mini, id)})
+			r := w.sendFrom(mini, Input{ID: id})
 			w.wantResult(r, Result{ID: r.ID, Delivered: 1})
-			w.wantResult(w.sendFrom(asteria, Input{ID: id}), Result{ID: r.ID, Duplicate: true, Delivered: 1})
+			w.wantResult(w.sendFrom(mini, Input{ID: id}), Result{ID: r.ID, Duplicate: true, Delivered: 1})
 		})
 	})
 	t.Run("the first has left the history", func(t *testing.T) {
@@ -395,9 +395,9 @@ func TestSameIDFromTwoSources(t *testing.T) {
 			w := newWorld(t, "phone")
 			w.send(Input{ID: id})
 			time.Sleep(time.Hour)
-			r := w.sendFrom(asteria, Input{ID: id})
+			r := w.sendFrom(mini, Input{ID: id})
 			time.Sleep(maxAge - time.Minute)
-			w.wantResult(w.sendFrom(asteria, Input{ID: id}), Result{ID: r.ID, Duplicate: true, Delivered: 1})
+			w.wantResult(w.sendFrom(mini, Input{ID: id}), Result{ID: r.ID, Duplicate: true, Delivered: 1})
 		})
 	})
 	t.Run("own", func(t *testing.T) {
@@ -723,7 +723,7 @@ func TestMuted(t *testing.T) {
 		must(t, w.push.SetSettings("phone", Settings{Muted: []Mute{{Source: leto, App: "backup"}}}))
 		w.wantResult(w.send(Input{ID: "app", App: "backup"}), Result{ID: "app", Reason: ReasonMuted})
 		w.wantResult(w.send(Input{ID: "other", App: "sync"}), Result{ID: "other", Delivered: 1})
-		w.wantResult(w.sendFrom(asteria, Input{ID: "elsewhere", App: "backup"}), Result{ID: "elsewhere", Delivered: 1})
+		w.wantResult(w.sendFrom(mini, Input{ID: "elsewhere", App: "backup"}), Result{ID: "elsewhere", Delivered: 1})
 
 		must(t, w.push.SetSettings("phone", Settings{Muted: []Mute{{Source: leto, All: true}}}))
 		w.wantResult(w.send(Input{ID: "machine", App: "sync"}), Result{ID: "machine", Reason: ReasonMuted})
@@ -809,9 +809,9 @@ func TestLimits(t *testing.T) {
 		for i := range 50 {
 			l.allow(leto, fmt.Sprint(i), now)
 		}
-		l.allow(asteria, "", now.Add(limitWindow))
+		l.allow(mini, "", now.Add(limitWindow))
 		if len(l.sent) != 2 {
-			t.Fatalf("%d senders are held, want asteria's 2", len(l.sent))
+			t.Fatalf("%d senders are held, want mini's 2", len(l.sent))
 		}
 	})
 }
