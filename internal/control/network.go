@@ -32,6 +32,17 @@ var networkAllowed = map[string]bool{
 	"POST /v1/documents/{id}/remove":             true,
 	"GET /v1/devices":                            true,
 	"DELETE /v1/devices/{name}":                  true,
+	// The notifications. Those about one device's pushes also need the
+	// gate to have named a device, and answer 409 without.
+	"GET /v1/notifications":             true,
+	"POST /v1/notifications/read":       true,
+	"POST /v1/notifications/{id}/shown": true,
+	"POST /v1/notifications/presence":   true,
+	"GET /v1/push":                      true,
+	"PUT /v1/push/subscription":         true,
+	"DELETE /v1/push/subscription":      true,
+	"PUT /v1/push/settings":             true,
+	"POST /v1/push/test":                true,
 	// The setup routes, for the app's add and edit forms.
 	"GET /v1/setup/ssh-hosts":        true,
 	"GET /v1/setup/servers/{name}":   true,
@@ -71,6 +82,9 @@ var networkDenied = map[string]bool{
 	"POST /v1/network/firewall/recheck": true, // local network administration
 	"GET /v1/page":                      true, // returns the page's URL, carrying the page secret
 	"POST /v1/documents/{id}/open":      true, // opens a browser on the machine
+	"GET /v1/notify/tokens":             true, // local administration
+	"POST /v1/notify/tokens":            true, // gives out a secret that sends notifications
+	"DELETE /v1/notify/tokens/{name}":   true, // local administration
 }
 
 // NetworkAllowed reports whether the control route pattern (as Patterns

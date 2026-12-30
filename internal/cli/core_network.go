@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/nearhost/nearhost/internal/config"
@@ -105,7 +106,11 @@ func (o *coreOps) Devices() ([]control.DeviceInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return deviceInfos(list), nil
+	out := deviceInfos(list)
+	for i, d := range list {
+		out[i].Push = o.notes.devicePush(d.ID)
+	}
+	return out, nil
 }
 
 // deviceStore is the core's open store, or, when it has none (its page is
@@ -127,9 +132,13 @@ func deviceInfos(list []devices.Device) []control.DeviceInfo {
 	return out
 }
 
-// RevokeDevice unpairs a device.
+// RevokeDevice unpairs a device, and drops what is held for its pushes.
 func (o *coreOps) RevokeDevice(name string) error {
 	store, err := o.deviceStore()
+	if err != nil {
+		return err
+	}
+	list, err := store.List() // for the ID, which goes with the device
 	if err != nil {
 		return err
 	}
@@ -137,7 +146,15 @@ func (o *coreOps) RevokeDevice(name string) error {
 	if errors.Is(err, devices.ErrNoDevice) {
 		return control.ErrDeviceUnknown
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if i := slices.IndexFunc(list, func(d devices.Device) bool { return d.Name == name }); i >= 0 && o.notes != nil {
+		// The device is unpaired all the same, and so takes no more pushes.
+		// The next push to the others tries to forget it again.
+		_ = o.notes.push.Forget(list[i].ID)
+	}
+	return nil
 }
 
 // networkInfo is how the core serves to the network, for status; nil when

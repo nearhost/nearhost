@@ -7,11 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -239,7 +241,7 @@ func TestPublicKeyIsKept(t *testing.T) {
 
 func TestSettingsSurviveUnsubscribeAndGone(t *testing.T) {
 	s, c, path := tempPush(t)
-	want := Settings{Off: []string{"site.down"}, Muted: []Mute{{Source: leto, App: "backup"}, {Source: leto, All: true}}}
+	want := Settings{Off: []string{"problems"}, Muted: []Mute{{Source: leto, App: "backup"}, {Source: leto, All: true}}}
 	must(t, s.SetSettings("phone", want))
 	// Settings need no key, and a device may set them before it subscribes.
 	if d := held(t, s, "phone"); d.Sub != nil || !reflect.DeepEqual(d.Settings, want) {
@@ -248,7 +250,8 @@ func TestSettingsSurviveUnsubscribeAndGone(t *testing.T) {
 
 	must(t, s.Subscribe("phone", browserSub(t, oldEndpoint)))
 	must(t, s.Unsubscribe("phone"))
-	if d := held(t, OpenPushStore(path, c.now), "phone"); d.Sub != nil || !d.Confirmed.IsZero() || d.Key != "" || !reflect.DeepEqual(d.Settings, want) {
+	// Confirmed stays: it tells the device from one that never subscribed.
+	if d := held(t, OpenPushStore(path, c.now), "phone"); d.Sub != nil || !d.Confirmed.Equal(c.t) || d.Key != "" || !reflect.DeepEqual(d.Settings, want) {
 		t.Fatalf("after Unsubscribe, device = %+v", d)
 	}
 
@@ -264,14 +267,14 @@ func TestDeviceIsACopy(t *testing.T) {
 	if d := held(t, s, "nobody"); d.DeviceID != "nobody" || d.Settings.Off == nil || d.Settings.Muted == nil {
 		t.Fatalf("an unknown device = %+v, want its ID and empty lists", d)
 	}
-	set := Settings{Off: []string{"site.down"}}
+	set := Settings{Off: []string{"problems"}}
 	must(t, s.SetSettings("phone", set))
 	must(t, s.Subscribe("phone", browserSub(t, newEndpoint)))
 	set.Off[0] = "changed by the caller"
 	d := held(t, s, "phone")
 	d.Settings.Off[0] = "changed by the caller"
 	d.Sub.Endpoint = "changed by the caller"
-	if d := held(t, s, "phone"); d.Settings.Off[0] != "site.down" || d.Sub.Endpoint != newEndpoint {
+	if d := held(t, s, "phone"); d.Settings.Off[0] != "problems" || d.Sub.Endpoint != newEndpoint {
 		t.Fatalf("a caller changed the store: %+v", d)
 	}
 }
@@ -326,7 +329,7 @@ func TestSubscribedDropsUnpaired(t *testing.T) {
 	must(t, s.Subscribe("phone", browserSub(t, newEndpoint)))
 	must(t, s.Subscribe("tablet", browserSub(t, oldEndpoint)))
 	must(t, s.Subscribe("lost", browserSub(t, "https://web.push.apple.com/lost")))
-	must(t, s.SetSettings("quiet", Settings{Off: []string{"site.down"}}))
+	must(t, s.SetSettings("quiet", Settings{Off: []string{"problems"}}))
 
 	got, err := s.Subscribed([]string{"tablet", "quiet", "phone", "never-seen"})
 	must(t, err)
@@ -541,5 +544,64 @@ func TestSubscribedGoesOnWhenUnpairedCannotBeForgotten(t *testing.T) {
 	must(t, err)
 	if d := held(t, OpenPushStore(path, c.now), "lost"); d.Sub != nil {
 		t.Fatal("the unpaired device was not forgotten once the file could be saved")
+	}
+}
+
+// A device's settings come from its app, so only known rows and a bounded
+// number of bounded mutes are kept. What is refused changes nothing.
+func TestSetSettingsRefusesWhatItCannotKeep(t *testing.T) {
+	s, _, _ := tempPush(t)
+	must(t, s.SetSettings("phone", Settings{Off: EventRows()}))
+	mutes := func(n int) []Mute {
+		out := make([]Mute, n)
+		for i := range out {
+			out[i] = Mute{Source: leto, App: fmt.Sprint(i)}
+		}
+		return out
+	}
+	long := func(n int) string { return strings.Repeat("é", n) }
+	for name, v := range map[string]Settings{
+		"an unknown row":        {Off: []string{"requests", "site.down"}},
+		"an empty row":          {Off: []string{""}},
+		"too many rows":         {Off: append(EventRows(), "requests")},
+		"a row twice":           {Off: []string{"requests", "requests"}},
+		"too many mutes":        {Muted: mutes(maxMutes + 1)},
+		"a long source name":    {Muted: []Mute{{Source: Source{Kind: FromMachine, Name: long(maxSource + 1)}, All: true}}},
+		"a long app":            {Muted: []Mute{{Source: leto, App: long(maxName + 1)}}},
+		"an unknown kind":       {Muted: []Mute{{Source: Source{Kind: "person", Name: "x"}, All: true}}},
+		"a mute with no source": {Muted: []Mute{{}}},
+	} {
+		t.Run(name, func(t *testing.T) { wantInvalid(t, s.SetSettings("phone", v)) })
+		if d := held(t, s, "phone"); !slices.Equal(d.Settings.Off, EventRows()) || len(d.Settings.Muted) != 0 {
+			t.Errorf("%s changed the settings to %+v", name, d.Settings)
+		}
+	}
+	for name, v := range map[string]Settings{
+		"nothing":        {},
+		"most mutes":     {Muted: mutes(maxMutes)},
+		"longest names":  {Muted: []Mute{{Source: Source{Kind: FromToken, Name: long(maxSource)}, App: long(maxName)}}},
+		"Nearhost's own": {Muted: []Mute{{Source: Source{Kind: FromNearhost}, All: true}}},
+	} {
+		if err := s.SetSettings("phone", v); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Forget drops everything held for a device, its settings too.
+func TestForget(t *testing.T) {
+	s, c, path := tempPush(t)
+	for _, id := range []string{"phone", "tablet"} {
+		must(t, s.Subscribe(id, browserSub(t, oldEndpoint)))
+		must(t, s.SetSettings(id, Settings{Off: []string{"opened"}}))
+	}
+	must(t, s.Forget("phone"))
+	must(t, s.Forget("unknown"))
+	again := OpenPushStore(path, c.now)
+	if d := held(t, again, "phone"); d.Sub != nil || !d.Confirmed.IsZero() || len(d.Settings.Off) != 0 {
+		t.Errorf("the forgotten device is held as %+v", d)
+	}
+	if d := held(t, again, "tablet"); d.Sub == nil || len(d.Settings.Off) != 1 {
+		t.Errorf("the other device is held as %+v", d)
 	}
 }

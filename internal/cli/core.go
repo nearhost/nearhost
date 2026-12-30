@@ -131,7 +131,10 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// devices store it asks are stored once there are any.
 	var running atomic.Pointer[engine.Engine]
 	var paired atomic.Pointer[devices.Store]
-	notes, noteProblem, err := openNotifications(cfg.NetworkOn(), &running, &paired)
+	// The hub streams to the control API's clients what the service, the
+	// agents and the engine publish.
+	hub := control.NewHub()
+	notes, noteProblem, err := openNotifications(cfg.NetworkOn(), &running, &paired, hub)
 	if err != nil {
 		return err
 	}
@@ -169,7 +172,6 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// The clients of the control API see what the engine publishes. The
 	// engine publishes an event once its state has changed, so a client
 	// that fetches the state on an event finds the change in it.
-	hub := control.NewHub()
 	ag.follow(hub)
 	// What the agents ask waits in the queue, which streams it to the
 	// clients.

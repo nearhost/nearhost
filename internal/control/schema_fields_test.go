@@ -16,6 +16,7 @@ import (
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/grants"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
+	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 )
@@ -91,6 +92,30 @@ var goTypes = map[string]reflect.Type{
 	"RegistryBody":        reflect.TypeFor[RegistryBody](),
 	"PresetsBody":         reflect.TypeFor[PresetsBody](),
 	"ProjectBody":         reflect.TypeFor[ProjectBody](),
+	"Notification":        reflect.TypeFor[notify.Notification](),
+	"NotificationSource":  reflect.TypeFor[notify.Source](),
+	"NotificationList":    reflect.TypeFor[NotificationList](),
+	"ReadBody":            reflect.TypeFor[ReadBody](),
+	"PresenceBody":        reflect.TypeFor[PresenceBody](),
+	"PushInfo":            reflect.TypeFor[PushInfo](),
+	"PushSubscription":    reflect.TypeFor[notify.Subscription](),
+	"PushSettings":        reflect.TypeFor[notify.Settings](),
+	"PushMute":            reflect.TypeFor[notify.Mute](),
+	"PushResult":          reflect.TypeFor[notify.Result](),
+	"DevicePush":          reflect.TypeFor[DevicePush](),
+	"NotifyToken":         reflect.TypeFor[NotifyToken](),
+	"NotifyTokenBody":     reflect.TypeFor[NotifyTokenBody](),
+	"NewNotifyToken":      reflect.TypeFor[NewNotifyToken](),
+}
+
+// neverNull lists the lists the core always sends as [] when empty, so that
+// the app's types have no null for them. The tests' traffic holds them to it,
+// as the schema refuses a null there.
+var neverNull = map[string]bool{
+	"control.NotificationList.notifications": true,
+	"control.PushInfo.events":                true,
+	"notify.Settings.off":                    true,
+	"notify.Settings.muted":                  true,
 }
 
 // notGoTypes lists the object components that are not one Go struct, and why.
@@ -110,7 +135,7 @@ var notGoTypes = map[string]string{
 // jsonField is one member a struct marshals to.
 type jsonField struct {
 	name      string
-	omitEmpty bool
+	omitEmpty bool // left out when empty, or when zero
 	typ       reflect.Type
 }
 
@@ -140,7 +165,8 @@ func jsonFields(t reflect.Type) []jsonField {
 		if !hasTag || name == "" {
 			name = f.Name
 		}
-		out = append(out, jsonField{name, slices.Contains(strings.Split(opts, ","), "omitempty"), f.Type})
+		o := strings.Split(opts, ",")
+		out = append(out, jsonField{name, slices.Contains(o, "omitempty") || slices.Contains(o, "omitzero"), f.Type})
 	}
 	return out
 }
@@ -183,7 +209,7 @@ func compareFields(t reflect.Type, s *openapi3.Schema) []string {
 			bad = append(bad, fmt.Sprintf("property %q: required = %v, want %v", f.name, required, wantReq))
 		}
 		nilable := f.typ.Kind() == reflect.Slice || f.typ.Kind() == reflect.Map || isPtr
-		if nilable && !f.omitEmpty && !allowsNull(prop) {
+		if nilable && !f.omitEmpty && !neverNull[t.String()+"."+f.name] && !allowsNull(prop) {
 			bad = append(bad, fmt.Sprintf("property %q is a nil-able %s without omitempty, so it must allow null", f.name, f.typ.Kind()))
 		}
 		if f.typ == reflect.TypeFor[time.Time]() && !isDateTime(prop) {

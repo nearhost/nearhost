@@ -1141,6 +1141,232 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The notifications kept.
+         * @description The history: at most 500 notifications, none older than 30 days, newest
+         *     first. Of those with the same source, app and `key` it has only the
+         *     newest. The answer comes whole, with no paging.
+         */
+        get: operations["listNotifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/notifications/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark notifications as read.
+         * @description Takes either `ids` or `all: true`; a body with neither, or both, is
+         *     refused with 400. An ID the core doesn't have is ignored. When any was
+         *     unread, every client is sent one envelope of kind `read` with those that
+         *     were. A notification that was read is never unread again.
+         */
+        post: operations["markNotificationsRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/notifications/{id}/shown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say that this device showed a notification.
+         * @description For a paired device alone. An app that said it is visible (see
+         *     `setPresence`) has three seconds from the envelope of kind
+         *     `notification` to show it and call this; otherwise the core pushes it to
+         *     the device. Later, or for an ID the core doesn't have, it does nothing.
+         */
+        post: operations["notificationShown"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/notifications/presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say whether this device's app is open and in view.
+         * @description For a paired device alone. The core believes `visible: true` for 45
+         *     seconds, so an app that stays in view says it again before that. While
+         *     it holds, a notification is given to the app to show before it is pushed
+         *     (see `notificationShown`). `visible: false` takes effect at once: what
+         *     the app was given and hasn't shown is pushed.
+         */
+        post: operations["setPresence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What this device needs to take pushes, and its choices.
+         * @description For a paired device alone, about itself. The app compares `endpoint`
+         *     with its browser's own subscription at each launch, and subscribes again
+         *     when they differ.
+         */
+        get: operations["getPush"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/push/subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Send this device's pushes to a subscription.
+         * @description For a paired device alone. The subscription replaces the one the device
+         *     had. An app sends it at each launch, the same one too, which tells the
+         *     core that it still holds. An endpoint that is not https on Apple's,
+         *     Google's, Mozilla's or Microsoft's push service, or keys a push can't be
+         *     encrypted with, are refused with 400 and the code `notify.invalid`.
+         */
+        put: operations["subscribePush"];
+        post?: never;
+        /**
+         * Stop pushes to this device.
+         * @description For a paired device alone. Its settings are kept.
+         */
+        delete: operations["unsubscribePush"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/push/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Choose what is pushed to this device.
+         * @description For a paired device alone. Replaces all its settings. They stop pushes
+         *     only: what is muted or turned off is still listed and sent to open apps.
+         *     An unknown row, over 100 mutes, or a name that is too long is refused
+         *     with 400 and the code `notify.invalid`, and changes nothing.
+         */
+        put: operations["setPushSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/push/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Push a test to this device.
+         * @description For a paired device alone. Takes no body. The test is pushed whatever
+         *     the device's settings, tried once, and neither listed nor sent as an
+         *     envelope. A push that failed is a 200 with a `reason`; the device's
+         *     `push.last_error` in `GET /v1/devices` then says why.
+         */
+        post: operations["testPush"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/notify/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the tokens that send notifications. */
+        get: operations["listNotifyTokens"];
+        put?: never;
+        /**
+         * Make a token that sends notifications.
+         * @description The answer is the only time the token is told.
+         */
+        post: operations["addNotifyToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/notify/tokens/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** End a token that sends notifications. */
+        delete: operations["removeNotifyToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1359,6 +1585,13 @@ export interface components {
             approvals: components["schemas"]["Approval"][] | null;
             /** @description The clients attached to the stream, the asker's own included. */
             clients: number;
+            /**
+             * @description How many of the notifications `GET /v1/notifications` lists are
+             *     unread, as of this state. No envelope carries the count: a client
+             *     counts the list it keeps, or fetches the state again on each
+             *     envelope of kind `notification` or `read`.
+             */
+            unread: number;
             /** @description The newer release the core has found, without "v". */
             update?: string;
         };
@@ -1552,8 +1785,26 @@ export interface components {
          * @description One item on the stream, the payload of each `data:` line of
          *     `GET /v1/events`. Which member is set follows the kind: `event` for
          *     an event, `approval` for an approval, `id` for ended (the approval
-         *     that is gone), `opened` for opened and `shown` for shown. A reset
-         *     and a config have none.
+         *     that is gone), `opened` for opened, `shown` for shown,
+         *     `notification` for notification, and `ids` for read. A reset and a
+         *     config have none.
+         *
+         *     A `notification` is one notification as it is now, and the history
+         *     has it by then. A client keeps them by these rules, which hold in
+         *     whatever order envelopes come and however often one does:
+         *
+         *     - One whose `id` the client has seen is an update, such as a new
+         *       `delivered` or `reason`, and not a new alert: replace what is
+         *       held, and don't show it again.
+         *     - Of several with the same `source`, `app` and `key`, where `key` is
+         *       not empty, only the newest by `created` counts, even when an older
+         *       one arrives after it. Those without a `key` never replace each
+         *       other.
+         *     - Once read, always read: an envelope with `read: false` for an `id`
+         *       the client knows to be read doesn't make it unread.
+         *
+         *     A `read` has the `ids` that were unread and now are read. They can
+         *     include ones the client doesn't list, as a newer one replaced them.
          */
         Envelope: {
             /** Format: int64 */
@@ -1564,16 +1815,19 @@ export interface components {
             id?: string;
             opened?: components["schemas"]["AgentapiPassthrough"];
             shown?: components["schemas"]["Shown"];
+            notification?: components["schemas"]["Notification"];
+            ids?: string[];
         };
         /**
          * @description What an envelope carries: an engine event; a request that waits for
          *     the user's answer; that an approval waits no longer; a passthrough
          *     opened without asking; a document shown without asking; a reset,
-         *     after which the client fetches the state again; or a config, sent
-         *     after a new config was applied, after which it does the same.
+         *     after which the client fetches the state again; a config, sent after
+         *     a new config was applied, after which it does the same; a
+         *     notification, new or updated; or that notifications were read.
          * @enum {string}
          */
-        EnvelopeKind: "event" | "approval" | "ended" | "opened" | "shown" | "reset" | "config";
+        EnvelopeKind: "event" | "approval" | "ended" | "opened" | "shown" | "reset" | "config" | "notification" | "read";
         /** @description A log line or a state change of a project or server, with the Go field names. */
         EngineEvent: {
             /** Format: date-time */
@@ -1730,6 +1984,180 @@ export interface components {
             /** Format: date-time */
             last_seen: string;
             last_addr: string;
+            /** @description Absent for a device that never subscribed, and when the core can't read its push file. */
+            push?: components["schemas"]["DevicePush"];
+        };
+        /**
+         * @description A notification in the history. The `Envelope` says how a client keeps
+         *     them.
+         */
+        Notification: {
+            /**
+             * @description Unique in the history. It can differ from the ID the sender gave,
+             *     when another source had used that; the sender's result has this
+             *     one.
+             */
+            id: string;
+            /** @description At most 200 characters. */
+            title: string;
+            /** @description At most 4,000 characters, with line breaks. */
+            body?: string;
+            /** @description What to open: an http or https address, or a path in the app starting with one /. */
+            link?: string;
+            priority: components["schemas"]["NotificationPriority"];
+            /** @description What sent it, on its source. */
+            app?: string;
+            /** @description What it is about: a newer one with the same source, app and key replaces it. */
+            key?: string;
+            source: components["schemas"]["NotificationSource"];
+            /** @description The ID of the Nearhost install it was made on. */
+            core: string;
+            event?: components["schemas"]["NotificationEvent"];
+            /** @description The `id` of the approval it is about. */
+            approval?: string;
+            /**
+             * Format: date-time
+             * @description It is not pushed after this.
+             */
+            expires?: string;
+            /** Format: date-time */
+            created: string;
+            read: boolean;
+            /** @description The devices a push service took it for, or whose app showed it. */
+            delivered: number;
+            reason?: components["schemas"]["NotificationReason"];
+        };
+        /** @description Who sent a notification. The core sets it, never the sender. */
+        NotificationSource: {
+            kind: components["schemas"]["NotificationSourceKind"];
+            /** @description The machine or the token; for `nearhost`, the core's machine. */
+            name: string;
+        };
+        /**
+         * @description Nearhost itself, a machine, or a sender's token.
+         * @enum {string}
+         */
+        NotificationSourceKind: "nearhost" | "machine" | "token";
+        /**
+         * @description A `low` notification is listed without a push.
+         * @enum {string}
+         */
+        NotificationPriority: "low" | "normal" | "high";
+        /**
+         * @description A row of Nearhost's own events, which a device can turn off: something
+         *     waits for the user's answer; an agent opened a port or showed a
+         *     document; a project was added; a project or server failed or
+         *     recovered; a device was paired.
+         * @enum {string}
+         */
+        NotificationEvent: "requests" | "opened" | "projects" | "problems" | "devices";
+        /**
+         * @description Why a notification has reached no device: its priority is low; every
+         *     device muted it; no device takes pushes; networked mode is off; the
+         *     pushes failed; or they are still being tried, and an update follows.
+         *     Absent when it did reach one.
+         * @enum {string}
+         */
+        NotificationReason: "low" | "muted" | "no-devices" | "not-networked" | "push-failed" | "pending";
+        /** @description The history of notifications. */
+        NotificationList: {
+            /** @description Newest first; empty rather than null. */
+            notifications: components["schemas"]["Notification"][];
+            /** @description How many of them are unread. */
+            unread: number;
+        };
+        /** @description Which notifications to mark as read. Exactly one of the two members is given. */
+        ReadBody: {
+            ids?: string[];
+            /** @description Every one, when true. */
+            all?: boolean;
+        };
+        /** @description Whether the app is open and in view. */
+        PresenceBody: {
+            visible: boolean;
+        };
+        /** @description What a device's app needs to take pushes, and its choices. */
+        PushInfo: {
+            /** @description Whether networked mode is on. When it is off nothing is pushed. */
+            available: boolean;
+            /** @description The `applicationServerKey` to subscribe with, in unpadded base64url. */
+            publicKey: string;
+            /** @description Where this device takes pushes; empty when it is not subscribed. It is a secret address, told to this device alone. */
+            endpoint: string;
+            settings: components["schemas"]["PushSettings"];
+            /** @description Every row of Nearhost's own events a device can turn off, in the order to show them. */
+            events: components["schemas"]["NotificationEvent"][];
+        };
+        /**
+         * @description A browser's push subscription, flat: `auth` and `p256dh` are the
+         *     `keys` of what `PushSubscription.toJSON()` gives.
+         */
+        PushSubscription: {
+            endpoint: string;
+            auth: string;
+            p256dh: string;
+        };
+        /** @description One device's choices. The core always sends both lists, empty rather than null. */
+        PushSettings: {
+            /** @description The rows of Nearhost's own events that are turned off, each once. */
+            off: components["schemas"]["NotificationEvent"][];
+            muted: components["schemas"]["PushMute"][];
+        };
+        /**
+         * @description A muted sender: all of a source, or one app of it. Without `all`, no
+         *     `app` means what the source sends without an app. The source's name
+         *     can have at most 255 characters.
+         */
+        PushMute: {
+            source: components["schemas"]["NotificationSource"];
+            app?: string;
+            all?: boolean;
+        };
+        /** @description What a sender hears about its notification. */
+        PushResult: {
+            /** @description The notification's ID, which can differ from the one its sender gave. */
+            id: string;
+            /** @description Whether the sender had sent this ID before, so nothing new was sent. */
+            duplicate: boolean;
+            delivered: number;
+            reason?: components["schemas"]["NotificationReason"];
+        };
+        /** @description How pushes to a paired device go. */
+        DevicePush: {
+            /** @description Whether it takes pushes now. */
+            subscribed: boolean;
+            /**
+             * Format: date-time
+             * @description When its app last confirmed a subscription, also one that has ended.
+             */
+            confirmed: string;
+            /**
+             * Format: date-time
+             * @description When a push service last accepted a push for it, which doesn't prove it arrived; `0001-01-01T00:00:00Z` for never.
+             */
+            last_push: string;
+            /** @description Why the last push failed; empty when it didn't. */
+            last_error: string;
+        };
+        /** @description A token that sends notifications, without its secret. */
+        NotifyToken: {
+            name: string;
+            /** Format: date-time */
+            created: string;
+            /**
+             * Format: date-time
+             * @description `0001-01-01T00:00:00Z` for never.
+             */
+            last_used: string;
+        };
+        /** @description The token to make. */
+        NotifyTokenBody: {
+            name: string;
+        };
+        /** @description A token just made. It is a secret, told this once. */
+        NewNotifyToken: {
+            name: string;
+            token: string;
         };
         /** @description What the app learns about its session from the page host. */
         Session: {
@@ -2078,6 +2506,18 @@ export interface components {
          *     mode that is off has the code `network.off`.
          */
         Conflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /**
+         * @description The request carries no paired device's credential, with the code
+         *     `notify.device-needed`.
+         */
+        DeviceNeeded: {
             headers: {
                 [name: string]: unknown;
             };
@@ -3665,6 +4105,267 @@ export interface operations {
         responses: {
             204: components["responses"]["Done"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    listNotifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The notifications. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationList"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    markNotificationsRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadBody"];
+            };
+        };
+        responses: {
+            204: components["responses"]["Done"];
+            400: components["responses"]["BadRequest"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    notificationShown: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The notification's `id`. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Done"];
+            409: components["responses"]["DeviceNeeded"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    setPresence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PresenceBody"];
+            };
+        };
+        responses: {
+            204: components["responses"]["Done"];
+            400: components["responses"]["BadRequest"];
+            409: components["responses"]["DeviceNeeded"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    getPush: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device's pushes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushInfo"];
+                };
+            };
+            409: components["responses"]["DeviceNeeded"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    subscribePush: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushSubscription"];
+            };
+        };
+        responses: {
+            204: components["responses"]["Done"];
+            400: components["responses"]["BadRequest"];
+            409: components["responses"]["DeviceNeeded"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    unsubscribePush: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Done"];
+            409: components["responses"]["DeviceNeeded"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    setPushSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushSettings"];
+            };
+        };
+        responses: {
+            204: components["responses"]["Done"];
+            400: components["responses"]["BadRequest"];
+            409: components["responses"]["DeviceNeeded"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    testPush: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What became of the test. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushResult"];
+                };
+            };
+            409: components["responses"]["DeviceNeeded"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    listNotifyTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tokens, without their secrets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotifyToken"][];
+                };
+            };
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    addNotifyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotifyTokenBody"];
+            };
+        };
+        responses: {
+            /** @description The token made. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewNotifyToken"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    removeNotifyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Done"];
             409: components["responses"]["Conflict"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];

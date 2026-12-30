@@ -5,6 +5,7 @@ import (
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/grants"
+	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
 )
@@ -28,6 +29,12 @@ const (
 	// and servers may have changed, so the client fetches the state again.
 	// It follows the event that tells of it in the log.
 	KindConfig = "config"
+	// KindNotification carries a notification: a new one, or one the client
+	// has seen, by its ID, as it is now. It is in the history by then.
+	KindNotification = "notification"
+	// KindRead says the notifications with the envelope's IDs were marked as
+	// read. A notification is never unread again.
+	KindRead = "read"
 )
 
 // Envelope is one item on the stream. An event that carries a warning or an
@@ -40,6 +47,11 @@ type Envelope struct {
 	ID       string                `json:"id,omitempty"`       // kind ended: the approval that is gone
 	Opened   *agentapi.Passthrough `json:"opened,omitempty"`
 	Shown    *Shown                `json:"shown,omitempty"`
+	// Notification is set for kind notification. Of those with one source,
+	// app and key, the newest by Created is the one that counts, whatever
+	// order they come in.
+	Notification *notify.Notification `json:"notification,omitempty"`
+	IDs          []string             `json:"ids,omitempty"` // kind read: those that were unread
 }
 
 // Shown is a document opened in the browser without asking. Doc is relative
@@ -104,6 +116,10 @@ type State struct {
 	GrantsProblem *report.Message `json:"grantsProblem,omitempty"`
 	Approvals     []Approval      `json:"approvals"` // pending, oldest first
 	Clients       int             `json:"clients"`   // attached to the stream, the asker's own included
+	// Unread is how many of the listed notifications are unread. No envelope
+	// carries it: a client that has no list to count fetches the state again
+	// on an envelope of kind notification or read.
+	Unread int `json:"unread"`
 	// Update is the newer release the core has found, without "v", or ""
 	// when none is known, as in Status. The core said it on the stream when
 	// it found it, before an interface that opens later follows that.

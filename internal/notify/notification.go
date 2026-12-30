@@ -74,7 +74,7 @@ type Notification struct {
 	Key       string    `json:"key,omitempty"`
 	Source    Source    `json:"source"`
 	Core      string    `json:"core"`               // config.ID of the core it was made on
-	Event     string    `json:"event,omitempty"`    // Nearhost's own event row, see Task 9
+	Event     string    `json:"event,omitempty"`    // Nearhost's own event row, one of EventRows
 	Approval  string    `json:"approval,omitempty"` // the request it is about
 	Expires   time.Time `json:"expires,omitzero"`   // no push after this
 	Created   time.Time `json:"created"`

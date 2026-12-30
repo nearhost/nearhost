@@ -1,0 +1,389 @@
+package control
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nearhost/nearhost/internal/devices"
+	"github.com/nearhost/nearhost/internal/notify"
+	"github.com/nearhost/nearhost/internal/proxy"
+	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/testutil"
+)
+
+// notesFake is a Backend with a real history and push file, which records
+// the device-only calls it gets.
+type notesFake struct {
+	*fakeBackend
+	history *notify.Store
+	push    *notify.PushStore
+
+	nmu sync.Mutex
+	log []string
+}
+
+func newNotesFake(t *testing.T) *notesFake {
+	dir := t.TempDir()
+	return &notesFake{
+		fakeBackend: newFake(),
+		history:     notify.OpenStore(filepath.Join(dir, "notifications.json"), time.Now),
+		push:        notify.OpenPushStore(filepath.Join(dir, "push.json"), time.Now),
+	}
+}
+
+func (f *notesFake) record(format string, args ...any) {
+	f.nmu.Lock()
+	defer f.nmu.Unlock()
+	f.log = append(f.log, fmt.Sprintf(format, args...))
+}
+
+func (f *notesFake) recorded() []string {
+	f.nmu.Lock()
+	defer f.nmu.Unlock()
+	return slices.Clone(f.log)
+}
+
+func (f *notesFake) Notifications() []notify.Notification { return f.history.List() }
+func (f *notesFake) MarkNotificationsRead(ids []string) []string {
+	changed, _ := f.history.MarkRead(ids)
+	return changed
+}
+func (f *notesFake) NotificationShown(device, id string) { f.record("shown %s %s", device, id) }
+func (f *notesFake) SetVisible(device string, visible bool) {
+	f.record("visible %s %v", device, visible)
+}
+func (f *notesFake) PushInfo(device string) (PushInfo, error) {
+	f.record("info %s", device)
+	d, err := f.push.Device(device)
+	if err != nil {
+		return PushInfo{}, err
+	}
+	info := PushInfo{Available: true, PublicKey: "key", Settings: d.Settings, Events: notify.EventRows()}
+	if d.Sub != nil {
+		info.Endpoint = d.Sub.Endpoint
+	}
+	return info, nil
+}
+func (f *notesFake) SubscribePush(device string, sub notify.Subscription) error {
+	f.record("subscribe %s", device)
+	return f.push.Subscribe(device, sub)
+}
+func (f *notesFake) UnsubscribePush(device string) error {
+	f.record("unsubscribe %s", device)
+	return f.push.Unsubscribe(device)
+}
+func (f *notesFake) SetPushSettings(device string, v notify.Settings) error {
+	f.record("settings %s", device)
+	return f.push.SetSettings(device, v)
+}
+func (f *notesFake) TestPush(_ context.Context, device string) (notify.Result, error) {
+	f.record("test %s", device)
+	return notify.Result{ID: "t1", Reason: notify.ReasonPushFailed}, nil
+}
+
+// subscription is one a browser could give.
+func subscription(t *testing.T, endpoint string) notify.Subscription {
+	t.Helper()
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return notify.Subscription{
+		Endpoint: endpoint,
+		P256dh:   base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()),
+		Auth:     base64.RawURLEncoding.EncodeToString(make([]byte, 16)),
+	}
+}
+
+func asJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// gated is a server's network routes behind the page host's real gate, with
+// two paired devices.
+type gated struct {
+	t      *testing.T
+	secret string            // the page cookie's value
+	csrf   string            // the page cookie's token
+	token  map[string]string // each device's token, by name
+	id     map[string]string // and its ID
+}
+
+const gateHost = "nearhost.lab.example.dev"
+
+func gate(t *testing.T, s *Server) *gated {
+	t.Helper()
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	g := &gated{t: t, token: map[string]string{}, id: map[string]string{}}
+	store := devices.Open(filepath.Join(t.TempDir(), "devices.json"), []byte(strings.Repeat("k", 32)))
+	for _, name := range []string{"iPhone", "iPad"} {
+		token, err := store.Pair(store.NewPairCode().Code, name, "192.168.77.9")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, ok := store.Device(token)
+		if !ok {
+			t.Fatal("the paired device is not known")
+		}
+		g.token[name], g.id[name] = token, d.ID
+	}
+	proxy.SetDevices(store)
+	proxy.SetAPI(s.NetworkHandler())
+	t.Cleanup(func() {
+		proxy.SetAPI(nil)
+		proxy.SetDevices(nil)
+	})
+	keyed, err := proxy.PageKeyURL("https://nearhost.localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(keyed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.secret = u.Query().Get("k")
+	var session proxy.Session
+	code, body := g.do("", http.MethodGet, "/v1/session", "")
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &session) != nil {
+		t.Fatalf("GET session = %d %s", code, body)
+	}
+	g.csrf = session.CSRF
+	return g
+}
+
+// do sends a request from the device called device, by its token, or, when
+// that is "", from the machine's own page, by its cookie.
+func (g *gated) do(device, method, path, body string) (int, string) {
+	g.t.Helper()
+	r := httptest.NewRequest(method, "/api"+path, strings.NewReader(body))
+	if method != http.MethodGet {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	if device != "" {
+		r.Host, r.RemoteAddr = gateHost+":7443", "192.168.77.9:1"
+		r.Header.Set("Authorization", "Bearer "+g.token[device])
+	} else {
+		r.Host, r.RemoteAddr = "nearhost.localhost:6327", "127.0.0.1:1234"
+		r.AddCookie(&http.Cookie{Name: "__Host-nearhost", Value: g.secret})
+		r.Header.Set("Origin", "https://"+r.Host)
+		r.Header.Set("X-Nearhost-CSRF", g.csrf)
+	}
+	w := httptest.NewRecorder()
+	if err := (&proxy.Home{WebPort: 7443, NetworkHost: gateHost}).ServeHTTP(w, r, nil); err != nil {
+		g.t.Fatal(err)
+	}
+	return w.Code, w.Body.String()
+}
+
+// The routes about one device act on the device the gate knows, whatever the
+// request says, and answer 409 to a caller that is none: the control socket
+// and the machine's own page.
+func TestPushRoutesActOnTheGatesDevice(t *testing.T) {
+	b := newNotesFake(t)
+	s, _ := serveNetwork(t, b)
+	g := gate(t, s)
+	hc := newClient(s.l.Addr().String()).http
+
+	// As much of another device's name as a body can hold.
+	other := `"device":"` + g.id["iPad"] + `","deviceID":"` + g.id["iPad"] + `","DeviceID":"` + g.id["iPad"] + `",`
+	sub := asJSON(t, subscription(t, "https://web.push.apple.com/secret"))
+	for _, tc := range []struct {
+		method, path, body string
+		code               int
+		want               string // what the backend records, after which the device's ID goes
+		rest               string
+	}{
+		{"POST", "/v1/notifications/n1/shown", "", 204, "shown", " n1"},
+		{"POST", "/v1/notifications/presence", `{"visible":true}`, 204, "visible", " true"},
+		{"PUT", "/v1/push/subscription", sub, 204, "subscribe", ""},
+		{"GET", "/v1/push", "", 200, "info", ""},
+		{"PUT", "/v1/push/settings", `{"off":["problems"],"muted":[]}`, 204, "settings", ""},
+		{"POST", "/v1/push/test", "", 200, "test", ""},
+		{"DELETE", "/v1/push/subscription", "", 204, "unsubscribe", ""},
+	} {
+		where := tc.method + " " + tc.path
+		req, err := http.NewRequest(tc.method, "http://nearhost"+tc.path, strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Credentials mean nothing on the socket.
+		req.Header.Set("Authorization", "Bearer "+g.token["iPhone"])
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusConflict || !strings.Contains(string(data), `"notify.device-needed"`) {
+			t.Errorf("%s on the socket = %d %s, want 409 notify.device-needed", where, resp.StatusCode, data)
+		}
+		if code, body := g.do("", tc.method, tc.path, tc.body); code != http.StatusConflict || !strings.Contains(body, `"notify.device-needed"`) {
+			t.Errorf("%s from the page = %d %s, want 409 notify.device-needed", where, code, body)
+		}
+		if got := b.recorded(); len(got) != 0 {
+			t.Fatalf("%s reached the backend with no device: %q", where, got)
+		}
+
+		if code, body := g.do("iPhone", tc.method, tc.path, tc.body); code != tc.code {
+			t.Errorf("%s from the iPhone = %d %s, want %d", where, code, body, tc.code)
+		}
+		want := []string{tc.want + " " + g.id["iPhone"] + tc.rest}
+		if tc.body != "" {
+			// The schema has no such members, so the validator is not asked.
+			r := httptest.NewRequest(tc.method, tc.path, strings.NewReader("{"+other+tc.body[1:]))
+			w := httptest.NewRecorder()
+			s.netMux.ServeHTTP(w, r)
+			if w.Code != http.StatusConflict {
+				t.Errorf("%s naming a device in its body = %d, want 409", where, w.Code)
+			}
+		}
+		if got := b.recorded(); !slices.Equal(got, want) {
+			t.Errorf("%s: the backend recorded %q, want %q", where, got, want)
+		}
+		b.nmu.Lock()
+		b.log = nil
+		b.nmu.Unlock()
+	}
+
+	if d, err := b.push.Device(g.id["iPad"]); err != nil || !d.Confirmed.IsZero() || len(d.Settings.Off) != 0 {
+		t.Errorf("the other device was changed: %+v, %v", d, err)
+	}
+}
+
+// A device sees its own endpoint and settings, with lists that are never
+// null, and no other caller sees the endpoint.
+func TestPushInfoIsTheDevicesOwn(t *testing.T) {
+	b := newNotesFake(t)
+	s, _ := serveNetwork(t, b)
+	g := gate(t, s)
+	const endpoint = "https://web.push.apple.com/secret"
+	if code, body := g.do("iPhone", "PUT", "/v1/push/subscription", asJSON(t, subscription(t, endpoint))); code != 204 {
+		t.Fatalf("PUT subscription = %d %s", code, body)
+	}
+	const rest = `,"settings":{"off":[],"muted":[]},"events":["requests","opened","projects","problems","devices"]}` + "\n"
+	for name, ep := range map[string]string{"iPhone": endpoint, "iPad": ""} {
+		want := `{"available":true,"publicKey":"key","endpoint":"` + ep + `"` + rest
+		if code, body := g.do(name, "GET", "/v1/push", ""); code != 200 || body != want {
+			t.Errorf("GET /v1/push from the %s = %d %s, want %s", name, code, body, want)
+		}
+	}
+}
+
+// What an app may not send is refused as notify.invalid, or as a body the
+// route doesn't take, and never quoted.
+func TestPushRoutesRefuseBadBodies(t *testing.T) {
+	b := newNotesFake(t)
+	s, _ := serveNetwork(t, b)
+	g := gate(t, s)
+	for _, tc := range []struct{ path, body, code string }{
+		{"/v1/push/subscription", asJSON(t, subscription(t, "https://evil.dev/x")), "notify.invalid"},
+		{"/v1/push/subscription", `{"endpoint":"https://web.push.apple.com/evil.dev","auth":"evil.dev","p256dh":"evil.dev"}`, "notify.invalid"},
+		{"/v1/push/subscription", `{"endpoint":["evil.dev"]}`, "control.bad-request"},
+		{"/v1/push/settings", `{"off":["site.down"],"muted":[]}`, "notify.invalid"},
+		{"/v1/push/settings", `{"off":[],"muted":[` + strings.Repeat(`{"source":{"kind":"machine","name":"a"}},`, 5000) + `{}]}`, "control.bad-request"},
+	} {
+		code, body := g.do("iPhone", "PUT", tc.path, tc.body)
+		if code != 400 || !strings.Contains(body, `"`+tc.code+`"`) || strings.Contains(body, "evil.dev") {
+			t.Errorf("PUT %s %.60s = %d %s, want 400 %s that doesn't quote it", tc.path, tc.body, code, body, tc.code)
+		}
+	}
+	if d, err := b.push.Device(g.id["iPhone"]); err != nil || d.Sub != nil || len(d.Settings.Muted) != 0 {
+		t.Errorf("a refused body was kept: %+v, %v", d, err)
+	}
+}
+
+// The history is listed with its unread count, and marking read tells the
+// other apps which changed, once.
+func TestNotificationsAreListedAndMarkedRead(t *testing.T) {
+	ctx := context.Background()
+	b := newNotesFake(t)
+	s, ts := serveNetwork(t, b)
+	c := newClient(s.l.Addr().String())
+	if code, body := netDo(t, ts, http.MethodGet, "/api/v1/notifications"); code != 200 || body != `{"notifications":[],"unread":0}`+"\n" {
+		t.Fatalf("GET with no history = %d %s", code, body)
+	}
+
+	now := time.Now()
+	for i, id := range []string{"a", "b", "c"} {
+		n := notify.Notification{ID: id, Title: "Title " + id, Priority: notify.Normal, Created: now.Add(time.Duration(i) * time.Second),
+			Source: notify.Source{Kind: notify.FromMachine, Name: "leto"}, Reason: notify.ReasonNoDevices}
+		if err := b.history.Add(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envs, _, err := c.Events(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(ids []string) {
+		t.Helper()
+		if err := c.MarkNotificationsRead(ctx, ids); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read([]string{"b", "unknown"})
+	read([]string{"b"}) // no change
+	read([]string{})    // none, not all
+	list, err := c.Notifications(ctx)
+	if err != nil || list.Unread != 2 || len(list.Notifications) != 3 || list.Notifications[0].ID != "c" || !list.Notifications[1].Read {
+		t.Fatalf("Notifications = %+v, %v, want c, b read and a, 2 unread", list, err)
+	}
+	read([]string{"a", "b"})
+	read(nil) // all
+	read(nil)
+	last := s.hub.Publish(Envelope{Kind: KindConfig})
+
+	var got [][]string
+	for e := range envs {
+		if e.Seq == last {
+			break
+		}
+		if e.Kind != KindRead {
+			t.Errorf("envelope %+v, want only read ones", e)
+		}
+		got = append(got, e.IDs)
+	}
+	if want := [][]string{{"b"}, {"a"}, {"c"}}; !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Errorf("read envelopes had %q, want %q", got, want)
+	}
+
+	// A body that names neither must not mark everything.
+	for _, body := range []string{`{}`, `{"ids":null}`, `{"all":false}`, `{"ids":["a"],"all":true}`, `[]`, ``} {
+		code, data, err := c.send(ctx, http.MethodPost, "/v1/notifications/read", []byte(body), true)
+		if err != nil || code != 400 || !strings.Contains(string(data), `"control.bad-request"`) {
+			t.Errorf("read %s = %d %s, %v, want 400", body, code, data, err)
+		}
+	}
+}
+
+// The token routes say they are not there yet.
+func TestNotifyTokenRoutesAreUnimplemented(t *testing.T) {
+	ctx := context.Background()
+	c := dial(t, serve(t, newFake()))
+	_, list := c.NotifyTokens(ctx)
+	_, add := c.AddNotifyToken(ctx, "backup")
+	for name, err := range map[string]error{"list": list, "add": add, "remove": c.RemoveNotifyToken(ctx, "backup")} {
+		if m, ok := report.As(err); !ok || m.Code != report.ControlUnimplemented {
+			t.Errorf("%s = %v, want %s", name, err, report.ControlUnimplemented)
+		}
+	}
+}

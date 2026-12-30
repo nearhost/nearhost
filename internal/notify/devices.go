@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
@@ -40,6 +41,20 @@ type Mute struct {
 	All    bool   `json:"all,omitempty"`
 }
 
+// The rows of Nearhost's own events, which a device can turn off.
+const (
+	EventRequests = "requests" // something waits for the user's answer
+	EventOpened   = "opened"   // an agent opened a port or showed a document
+	EventProjects = "projects" // a project was added
+	EventProblems = "problems" // a project or server failed, or recovered
+	EventDevices  = "devices"  // a device was paired
+)
+
+// EventRows returns every row, in the order to show them.
+func EventRows() []string {
+	return []string{EventRequests, EventOpened, EventProjects, EventProblems, EventDevices}
+}
+
 // Settings are one device's choices. Off lists the event rows turned off.
 type Settings struct {
 	Off   []string `json:"off"`
@@ -52,7 +67,7 @@ type PushDevice struct {
 	Sub       *Subscription `json:"sub,omitempty"` // nil when it takes no pushes
 	Key       string        `json:"key,omitempty"` // the public key Sub was made for
 	Settings  Settings      `json:"settings"`
-	Confirmed time.Time     `json:"confirmed,omitzero"`   // when the app last confirmed Sub
+	Confirmed time.Time     `json:"confirmed,omitzero"`   // when the app last confirmed a subscription; zero if it never had one
 	LastPush  time.Time     `json:"last_push,omitzero"`   // when a push service last took one
 	LastError string        `json:"last_error,omitempty"` // why the last push failed, "" if it didn't
 }
@@ -280,9 +295,10 @@ func (s *PushStore) change(deviceID string, f func(*PushDevice) bool) error {
 	return s.put(d)
 }
 
-// unsubscribe drops the subscription, keeping the device's settings.
+// unsubscribe drops the subscription, keeping the device's settings and when
+// it last had one.
 func (d *PushDevice) unsubscribe() {
-	d.Sub, d.Key, d.Confirmed = nil, "", time.Time{}
+	d.Sub, d.Key = nil, ""
 }
 
 // Unsubscribe stops pushes to deviceID, keeping its settings.
@@ -324,8 +340,63 @@ func (s *PushStore) Result(deviceID, endpoint string, err string) error {
 	})
 }
 
-// SetSettings replaces deviceID's choices.
+// Forget drops everything held for deviceID, which is no longer paired.
+func (s *PushStore) Forget(deviceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil {
+		return err
+	}
+	if _, ok := s.data.Devices[deviceID]; !ok {
+		return nil
+	}
+	d := *s.data
+	d.Devices = maps.Clone(d.Devices)
+	delete(d.Devices, deviceID)
+	return s.save(d)
+}
+
+// The most a device's settings may hold, as its app sends them and push.json
+// keeps them for every device.
+const (
+	maxMutes  = 100
+	maxSource = 255 // characters of a source's name; a host name has no more
+)
+
+// checkSettings refuses, with a notify.invalid error, rows there are not and
+// more or longer mutes than a device can need.
+func checkSettings(v Settings) error {
+	rows := EventRows()
+	left := slices.Clone(rows)
+	for _, row := range v.Off {
+		i := slices.Index(left, row)
+		if i < 0 {
+			return report.Errorf(report.NotifyInvalid, "The events turned off must be some of %s, each once.", strings.Join(rows, ", "))
+		}
+		left = slices.Delete(left, i, i+1)
+	}
+	if len(v.Muted) > maxMutes {
+		return report.Errorf(report.NotifyInvalid, "A device can mute at most %d senders.", maxMutes)
+	}
+	for _, m := range v.Muted {
+		switch m.Source.Kind {
+		case FromNearhost, FromMachine, FromToken:
+		default:
+			return report.Errorf(report.NotifyInvalid, "A muted source's kind must be nearhost, machine or token.")
+		}
+		if utf8.RuneCountInString(m.Source.Name) > maxSource || utf8.RuneCountInString(m.App) > maxName {
+			return report.Errorf(report.NotifyInvalid, "A muted source's name can have at most %d characters, and an app's %d.", maxSource, maxName)
+		}
+	}
+	return nil
+}
+
+// SetSettings replaces deviceID's choices. They come from its app, so what
+// checkSettings refuses is not kept.
 func (s *PushStore) SetSettings(deviceID string, v Settings) error {
+	if err := checkSettings(v); err != nil {
+		return err
+	}
 	return s.change(deviceID, func(d *PushDevice) bool {
 		d.Settings = v.clone()
 		return true

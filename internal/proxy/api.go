@@ -106,6 +106,9 @@ func apiSignInMessage() *report.Message {
 // body is capped at apiBodyBytes; a handler that reads past the cap gets
 // an *http.MaxBytesError.
 //
+// The handler is told the paired device through the request's context (see
+// RequestDevice).
+//
 // The ResponseWriter is passed on as it came, so the handler's event
 // stream can flush and set its write deadlines. The request's context is
 // cancelled if its credential stops being valid while it runs (see
@@ -156,7 +159,23 @@ func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := h.watchCredential(r, cancel)
 	defer stop()
+	if cred.HasDevice {
+		ctx = context.WithValue(ctx, deviceKey{}, cred.Device)
+	}
 	a.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// deviceKey is the context key of the paired device a request is from. Its
+// type is unexported, so only the gate can set it.
+type deviceKey struct{}
+
+// RequestDevice returns the paired device that the API's gate found the
+// request with ctx to be from, by its token or cookie. It returns false for a
+// request with the page cookie, and for one that did not come through the
+// gate, such as one on the control socket.
+func RequestDevice(ctx context.Context) (devices.Device, bool) {
+	d, ok := ctx.Value(deviceKey{}).(devices.Device)
+	return d, ok
 }
 
 // apiCred is the credential a request to the API passed the gate with.

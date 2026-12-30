@@ -5,11 +5,14 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,9 +20,11 @@ import (
 
 	"github.com/nearhost/nearhost/internal/agentapi"
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/devices"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/notify"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
 )
@@ -58,10 +63,10 @@ func TestNotificationsReachPairedDevicesOfANetworkedCore(t *testing.T) {
 	}
 
 	networked := &config.Config{Network: &config.Network{Domain: "lab.example.dev", Certificates: "ca"}}
-	open := func(onAtStart bool) (*notify.Service, *atomic.Pointer[engine.Engine], *atomic.Pointer[devices.Store]) {
+	open := func(onAtStart bool) (*notifications, *atomic.Pointer[engine.Engine], *atomic.Pointer[devices.Store]) {
 		t.Helper()
 		eng, paired := new(atomic.Pointer[engine.Engine]), new(atomic.Pointer[devices.Store])
-		notes, problem, err := openNotifications(onAtStart, eng, paired)
+		notes, problem, err := openNotifications(onAtStart, eng, paired, control.NewHub())
 		if err != nil || problem != nil {
 			t.Fatalf("openNotifications: %v, %v", problem, err)
 		}
@@ -199,5 +204,207 @@ func TestCoreThatFailsToStartSaysTheHistoryWasSetAside(t *testing.T) {
 	}
 	if n := strings.Count(out, "Notifications go on"); n != 1 {
 		t.Errorf("the history warning was printed %d times, want once:\n%s", n, out)
+	}
+}
+
+// Each notification streams to the clients, who find it in the history as
+// they see it, with the unread count in the state. Marking it read tells
+// them too.
+func TestCoreStreamsNotifications(t *testing.T) {
+	u := newUpRun(t, &config.Config{Projects: []config.Project{localProject("web", testutil.Upstream(t, "web"), true)}})
+	u.noHosts = true
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	home := agentHome(t)
+	u.adjust = func(b *upBackend) { b.agents = fakeAgents(home) }
+	u.start()
+	u.waitFor("Serving until interrupted")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := u.control()
+	envs, _, err := c.Events(ctx, u.hubSeq(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func(kind string) control.Envelope {
+		t.Helper()
+		for e := range envs {
+			if e.Kind == kind {
+				return e
+			}
+		}
+		t.Fatalf("the stream ended before an envelope of kind %s", kind)
+		return control.Envelope{}
+	}
+	wantUnread := func(n int) {
+		t.Helper()
+		if st, err := c.State(ctx); err != nil || st.Unread != n {
+			t.Errorf("State has %d unread, %v, want %d", st.Unread, err, n)
+		}
+	}
+
+	wantUnread(0)
+	f := transport.AgentForward{Local: agentSocket(home, "k3f9q2")}
+	resp, err := agentClient(f).Post("http://nearhost/v1/notifications", "application/json", strings.NewReader(`{"id": "n1", "title": "Build done"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	e := next(control.KindNotification)
+	list, err := c.Notifications(ctx)
+	if err != nil || list.Unread != 1 || len(list.Notifications) != 1 {
+		t.Fatalf("Notifications = %+v, %v, want one, unread", list, err)
+	}
+	if n := e.Notification; n == nil || n.ID != "n1" || n.Title != "Build done" || !reflect.DeepEqual(*n, list.Notifications[0]) {
+		t.Errorf("the envelope has %+v, want the record %+v", n, list.Notifications[0])
+	}
+	wantUnread(1)
+	if err := c.MarkNotificationsRead(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if e := next(control.KindRead); !slices.Equal(e.IDs, []string{"n1"}) {
+		t.Errorf("the read envelope has %q, want n1", e.IDs)
+	}
+	wantUnread(0)
+}
+
+// A device's pushes, from its app's first look to its revocation. The list of
+// devices says how they go without telling the endpoint, and a revoked
+// device leaves nothing in push.json.
+func TestDevicePushes(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	t.Setenv("XDG_CONFIG_HOME", testutil.TempDir(t, "nh"))
+	store, err := openDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"iPad", "iPhone"} {
+		if _, err := store.Pair(store.NewPairCode().Code, name, "192.168.77.9"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := list[0].ID
+	eng, paired := new(atomic.Pointer[engine.Engine]), new(atomic.Pointer[devices.Store])
+	notes, _, err := openNotifications(true, eng, paired, control.NewHub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(notes.Close)
+	o := &coreOps{devices: store, notes: notes}
+
+	info, err := o.PushInfo(id)
+	if err != nil || !info.Available || info.PublicKey == "" || info.Endpoint != "" || info.Settings.Off == nil || info.Settings.Muted == nil ||
+		!slices.Equal(info.Events, []string{"requests", "opened", "projects", "problems", "devices"}) {
+		t.Fatalf("PushInfo before subscribing = %+v, %v", info, err)
+	}
+	if err := o.SetPushSettings(id, notify.Settings{Off: []string{"opened"}}); err != nil {
+		t.Fatal(err)
+	}
+	pushOf := func(i int) *control.DevicePush {
+		t.Helper()
+		infos, err := o.Devices()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(infos)
+		if err != nil || strings.Contains(string(data), "secret") {
+			t.Fatalf("Devices = %s, %v, want no endpoint", data, err)
+		}
+		return infos[i].Push
+	}
+	if p := pushOf(0); p != nil {
+		t.Errorf("push of a device that never subscribed = %+v, want none", p)
+	}
+
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "https://web.push.apple.com/secret"
+	if err := o.SubscribePush(id, notify.Subscription{
+		Endpoint: endpoint,
+		P256dh:   base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()),
+		Auth:     base64.RawURLEncoding.EncodeToString(make([]byte, 16)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := o.PushInfo(id); err != nil || info.Endpoint != endpoint || !slices.Equal(info.Settings.Off, []string{"opened"}) {
+		t.Errorf("PushInfo = %+v, %v, want its endpoint and settings", info, err)
+	}
+	if p := pushOf(0); p == nil || !p.Subscribed || p.Confirmed.IsZero() {
+		t.Errorf("push of a subscribed device = %+v", p)
+	}
+	if p := pushOf(1); p != nil {
+		t.Errorf("push of the other device = %+v, want none", p)
+	}
+	if err := o.UnsubscribePush(id); err != nil {
+		t.Fatal(err)
+	}
+	if p := pushOf(0); p == nil || p.Subscribed || p.Confirmed.IsZero() {
+		t.Errorf("push of a device that unsubscribed = %+v, want it not subscribed, and when it was", p)
+	}
+
+	// The engine's answer is the service's too.
+	eng.Store(engine.New(&config.Config{}, engine.Options{}))
+	if info, err := o.PushInfo(id); err != nil || info.Available {
+		t.Errorf("PushInfo with networked mode off = %+v, %v, want it not available", info, err)
+	}
+	if r, err := o.TestPush(context.Background(), id); err != nil || r.Reason != notify.ReasonNotNetworked {
+		t.Errorf("TestPush with networked mode off = %+v, %v", r, err)
+	}
+
+	if err := o.RevokeDevice("iPad"); err != nil {
+		t.Fatal(err)
+	}
+	path, err := config.PushPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), id) {
+		t.Errorf("push.json still has the revoked device (%v)", err)
+	}
+}
+
+// A push file that can't be read is said to the app that asks, but doesn't
+// keep the user from listing and revoking devices.
+func TestDevicesWithABrokenPushFile(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	t.Setenv("XDG_CONFIG_HOME", testutil.TempDir(t, "nh"))
+	path, err := config.PushPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pair(store.NewPairCode().Code, "iPad", "192.168.77.9"); err != nil {
+		t.Fatal(err)
+	}
+	notes, _, err := openNotifications(true, new(atomic.Pointer[engine.Engine]), new(atomic.Pointer[devices.Store]), control.NewHub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(notes.Close)
+	o := &coreOps{devices: store, notes: notes}
+	_, err = o.PushInfo("any")
+	if m, ok := report.As(err); !ok || m.Code != report.NotifyPushFile {
+		t.Errorf("PushInfo = %v, want %s", err, report.NotifyPushFile)
+	}
+	if list, err := o.Devices(); err != nil || len(list) != 1 || list[0].Push != nil {
+		t.Errorf("Devices = %+v, %v, want the iPad", list, err)
+	}
+	if err := o.RevokeDevice("iPad"); err != nil {
+		t.Errorf("RevokeDevice = %v", err)
 	}
 }

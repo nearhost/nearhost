@@ -255,6 +255,7 @@ const (
 	NotifyPushFile             Code = "notify.push-file"
 	NotifyLimited              Code = "notify.rate-limited"
 	NotifyHistory              Code = "notify.history"
+	NotifyDeviceNeeded         Code = "notify.device-needed"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -540,6 +541,7 @@ var catalogRows = []catalogRow{
 	{NotifyPushFile, Error, 500, "Nearhost could not read or understand push.json, which holds the push keys and subscriptions, so it left the file as it is."},
 	{NotifyLimited, Error, 429, "An app, a machine or a token sent too many notifications in a short time, so it must wait."},
 	{NotifyHistory, Warning, 0, "Nearhost could not use the history of notifications on disk; notifications go on."},
+	{NotifyDeviceNeeded, Error, 409, "The request is about one device's notifications, so only a paired device can make it, for itself."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is a different release from this copy."},

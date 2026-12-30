@@ -1253,6 +1253,12 @@
       "summary": "Nearhost could not use the history of notifications on disk; notifications go on."
     },
     {
+      "code": "notify.device-needed",
+      "level": "error",
+      "status": 409,
+      "summary": "The request is about one device's notifications, so only a paired device can make it, for itself."
+    },
+    {
       "code": "doctor.not-checked",
       "level": "info",
       "summary": "nearhost doctor could not run a check, and says what it did not check."

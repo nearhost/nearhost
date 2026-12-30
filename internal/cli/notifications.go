@@ -1,25 +1,38 @@
 package cli
 
 import (
+	"context"
 	"sync/atomic"
 	"time"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/devices"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
+// notifications is the run's notification service, with the files it works
+// over, which the control API reads and changes too.
+type notifications struct {
+	*notify.Service
+	history *notify.Store
+	push    *notify.PushStore
+	// networked is whether networked mode is on, as the service has it.
+	networked func() bool
+}
+
 // openNotifications makes the core's notification service, over the history
-// and push file in the data directory. eng and paired hold the run's engine
-// and its open devices store, each nil until there is one; onAtStart is
-// whether the config read at start turns networked mode on. problem is the
-// warning to report when the history on disk couldn't be used, or nil.
+// and push file in the data directory, publishing each notification on hub.
+// eng and paired hold the run's engine and its open devices store, each nil
+// until there is one; onAtStart is whether the config read at start turns
+// networked mode on. problem is the warning to report when the history on
+// disk couldn't be used, or nil.
 //
 // The service's Close waits for what it asks of the two, so neither may wait
 // for anything the shutdown has stopped or holds.
-func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paired *atomic.Pointer[devices.Store]) (svc *notify.Service, problem *report.Message, err error) {
+func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paired *atomic.Pointer[devices.Store], hub *control.Hub) (notes *notifications, problem *report.Message, err error) {
 	historyPath, err := config.NotificationsPath()
 	if err != nil {
 		return nil, nil, err
@@ -36,7 +49,16 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 	// Without an id the records say no core. The agents' socket needs the
 	// same id, so why there is none is said there.
 	core, _ := config.InstallID()
-	return notify.New(notify.Options{
+	// Networked mode being on is enough, listening or not: a push needs only
+	// the internet, so a slow start or a firewall in the way of this core
+	// must not lose an alert.
+	networked := func() bool {
+		if e := eng.Load(); e != nil {
+			return e.NetworkState().On
+		}
+		return onAtStart
+	}
+	svc := notify.New(notify.Options{
 		Store:  history,
 		Push:   push,
 		Pusher: &notify.Pusher{Keys: push.Keys},
@@ -60,17 +82,93 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 			}
 			return ids, nil
 		},
-		// Networked mode being on is enough, listening or not: a push needs
-		// only the internet, so a slow start or a firewall in the way of
-		// this core must not lose an alert.
-		Networked: func() bool {
-			if e := eng.Load(); e != nil {
-				return e.NetworkState().On
-			}
-			return onAtStart
+		Networked: networked,
+		Core:      core,
+		// A hub never waits for a client: one that reads too slowly loses
+		// what waits for it and is sent a reset. It needs no server either,
+		// so this is safe while the core stops.
+		Publish: func(n notify.Notification) {
+			hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &n})
 		},
-		Core:    core,
-		Publish: func(notify.Notification) {}, // no open app is told of them yet
-		Now:     time.Now,
-	}), problem, nil
+		Now: time.Now,
+	})
+	return &notifications{Service: svc, history: history, push: push, networked: networked}, problem, nil
+}
+
+// Notifications is the history, newest first.
+func (o *coreOps) Notifications() []notify.Notification { return o.notes.history.List() }
+
+// MarkNotificationsRead marks the notifications with ids as read, or every
+// one when ids is nil, and returns those that were unread. An error means
+// they are read for this run but that was not saved, which a user who marks
+// an alert as read has no use for.
+func (o *coreOps) MarkNotificationsRead(ids []string) []string {
+	changed, _ := o.notes.history.MarkRead(ids)
+	return changed
+}
+
+// NotificationShown says that the device's app showed the notification id.
+func (o *coreOps) NotificationShown(device, id string) { o.notes.Shown(device, id) }
+
+// SetVisible says whether the device's app is open and in view.
+func (o *coreOps) SetVisible(device string, visible bool) { o.notes.SetVisible(device, visible) }
+
+// PushInfo is what the device's app needs to take pushes, and its choices.
+func (o *coreOps) PushInfo(device string) (control.PushInfo, error) {
+	key, err := o.notes.push.PublicKey()
+	if err != nil {
+		return control.PushInfo{}, err
+	}
+	d, err := o.notes.push.Device(device)
+	if err != nil {
+		return control.PushInfo{}, err
+	}
+	info := control.PushInfo{Available: o.notes.networked(), PublicKey: key, Settings: d.Settings, Events: notify.EventRows()}
+	if d.Sub != nil {
+		info.Endpoint = d.Sub.Endpoint
+	}
+	return info, nil
+}
+
+// SubscribePush keeps sub as where the device takes pushes.
+func (o *coreOps) SubscribePush(device string, sub notify.Subscription) error {
+	return o.notes.push.Subscribe(device, sub)
+}
+
+// UnsubscribePush stops pushes to the device, keeping its settings.
+func (o *coreOps) UnsubscribePush(device string) error { return o.notes.push.Unsubscribe(device) }
+
+// SetPushSettings replaces the device's choices.
+func (o *coreOps) SetPushSettings(device string, v notify.Settings) error {
+	return o.notes.push.SetSettings(device, v)
+}
+
+// TestPush pushes a test to the device.
+func (o *coreOps) TestPush(ctx context.Context, device string) (notify.Result, error) {
+	return o.notes.SendTest(ctx, device)
+}
+
+// NotifyTokens can't list the senders' tokens yet: there are none.
+func (o *coreOps) NotifyTokens() ([]control.NotifyToken, error) {
+	return nil, control.ErrUnimplemented
+}
+
+// AddNotifyToken can't make a token yet.
+func (o *coreOps) AddNotifyToken(string) (string, error) { return "", control.ErrUnimplemented }
+
+// RemoveNotifyToken can't end a token yet.
+func (o *coreOps) RemoveNotifyToken(string) error { return control.ErrUnimplemented }
+
+// devicePush is how pushes to the device with id go; nil when it never
+// subscribed. It is nil too when the push file can't be read, which must not
+// keep the user from seeing and revoking devices: GET /v1/push says why.
+func (n *notifications) devicePush(id string) *control.DevicePush {
+	if n == nil {
+		return nil
+	}
+	d, err := n.push.Device(id)
+	if err != nil || d.Sub == nil && d.Confirmed.IsZero() {
+		return nil
+	}
+	return &control.DevicePush{Subscribed: d.Sub != nil, Confirmed: d.Confirmed, LastPush: d.LastPush, LastError: d.LastError}
 }
