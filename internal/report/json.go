@@ -93,13 +93,18 @@ var problemOrder = []string{"error", "type", "title", "status", "context", "deta
 // (500 for a code without one), and warnings, if any, last. A caller that
 // needs a header, such as Retry-After, sets it first.
 func WriteProblem(w http.ResponseWriter, m *Message, warnings []*Message) {
-	status := http.StatusInternalServerError
+	WriteProblemStatus(w, m, HTTPStatus(m), warnings)
+}
+
+// HTTPStatus is the HTTP status of an answer with the error m: that of its
+// catalog entry, or 500 when that has none.
+func HTTPStatus(m *Message) int {
 	if m != nil {
 		if e, ok := Lookup(m.Code); ok && e.Status >= 400 && e.Status <= 599 {
-			status = e.Status
+			return e.Status
 		}
 	}
-	WriteProblemStatus(w, m, status, warnings)
+	return http.StatusInternalServerError
 }
 
 // WriteProblemStatus is WriteProblem with the HTTP status given, for an

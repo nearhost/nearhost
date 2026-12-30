@@ -51,12 +51,8 @@ func (s *Server) notify(w http.ResponseWriter, r *http.Request) {
 // one past a limit says in Retry-After when to try again.
 func failSend(w http.ResponseWriter, err error) {
 	m := failed(report.Unexpected, err)
-	status := http.StatusInternalServerError
-	if e, ok := report.Lookup(m.Code); ok && e.Status != 0 {
-		status = e.Status
-	}
 	if seconds := notify.RetryAfter(err); seconds > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))
 	}
-	fail(w, status, m)
+	fail(w, report.HTTPStatus(m), m)
 }

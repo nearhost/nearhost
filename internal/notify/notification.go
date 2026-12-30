@@ -110,7 +110,7 @@ var idPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
 // never repeats a link or ID, as either may hold a secret.
 func Clean(in Input) (Input, error) {
 	in.Title = safetext.Line(in.Title)
-	if visible(in.Title) == "" {
+	if Blank(in.Title) {
 		return Input{}, report.Errorf(report.NotifyInvalid, "A notification needs a title.")
 	}
 	in.Title = cut(in.Title, maxTitle)
@@ -171,6 +171,10 @@ func visible(s string) string {
 		return r
 	}, s)
 }
+
+// Blank reports whether s has nothing in it to see, which Clean refuses as a
+// title.
+func Blank(s string) bool { return visible(safetext.Line(s)) == "" }
 
 // TakesLink reports whether link is one Clean takes, for a sender whose
 // notification should go without its link rather than be refused.

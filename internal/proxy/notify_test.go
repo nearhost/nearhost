@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -442,6 +441,8 @@ func TestNtfyTitles(t *testing.T) {
 		// Control characters that were encoded are taken out.
 		"=?UTF-8?Q?a=0D=0ASet-Cookie:_b=1B[31m?=": "a  Set-Cookie: b[31m",
 		"=?UTF-8?Q?=0A?=":                         "alerts",
+		// So are invisible ones, by the test Clean has.
+		"\u200d": "alerts", "=?UTF-8?Q?=E2=80=8D=EF=B8=8F?=": "alerts",
 	} {
 		if got := sendText(t, "x", "Title: "+raw).Title; got != want {
 			t.Errorf("title %q gives %q, want %q", raw, got, want)
@@ -455,7 +456,7 @@ func TestNtfyHeaderNames(t *testing.T) {
 			t.Errorf("%s gives the title %q", h, n.Title)
 		}
 	}
-	for _, h := range []string{"Priority", "priority", "X-Priority", "p", "P"} {
+	for _, h := range []string{"Priority", "priority", "X-Priority", "prio", "Prio", "p", "P"} {
 		if n := sendText(t, "x", h+": 5"); n.Priority != notify.High {
 			t.Errorf("%s gives the priority %q", h, n.Priority)
 		}
@@ -471,10 +472,14 @@ func TestNtfyHeaderNames(t *testing.T) {
 		}
 	}
 	// The first that isn't empty wins, in the names' order.
-	n := sendText(t, "the body", "t: third", "X-Title: second", "Title:", "Title: first", "Title: later",
+	n := sendText(t, "", "t: third", "X-Title: second", "Title:", "Title: first", "Title: later",
 		"p: 1", "X-Priority: 5", "X-Click: https://example.com/2", "Click: https://example.com/1", "m: the header")
 	if n.Title != "first" || n.Priority != notify.High || n.Link != "https://example.com/1" || n.Body != "the header" {
 		t.Errorf("repeated headers give %+v", n)
+	}
+	// A body beats a message in a header, as in ntfy.
+	if n := sendText(t, "the body", "Message: the header"); n.Body != "the body" {
+		t.Errorf("a body beside a header gives %q", n.Body)
 	}
 }
 
@@ -544,10 +549,17 @@ func TestNtfyRefusals(t *testing.T) {
 		r.URL.Path, r.URL.RawPath = "/ntfy/"+strings.NewReplacer("%2F", "/", "%20", " ", "%C3%BC", "ü").Replace(topic), "/ntfy/"+topic
 		wantNtfyError(t, "topic "+topic, serveNet(t, netHome(), r), http.StatusBadRequest)
 	}
-	for _, h := range []string{"Delay", "X-Delay", "At", "In", "in"} {
+	for _, h := range []string{"Delay", "X-Delay", "At", "X-At", "In", "X-In", "in", "x-in"} {
 		r := ntfySend(s.token, "/ntfy/alerts", "x")
 		r.Header.Set(h, "30m")
 		wantNtfyError(t, h, serveNet(t, netHome(), r), http.StatusBadRequest)
+		// So it is as a parameter, and beside JSON.
+		q := "?" + strings.ToLower(h) + "=30m"
+		wantNtfyError(t, q, serveNet(t, netHome(), ntfySend(s.token, "/ntfy/alerts"+q, "x")), http.StatusBadRequest)
+		wantNtfyError(t, q+" with JSON", serveNet(t, netHome(), ntfySend(s.token, "/ntfy"+q, `{"topic": "alerts"}`)), http.StatusBadRequest)
+		r = ntfySend(s.token, "/ntfy", `{"topic": "alerts"}`)
+		r.Header.Set(h, "30m")
+		wantNtfyError(t, h+" with JSON", serveNet(t, netHome(), r), http.StatusBadRequest)
 	}
 	long := strings.Repeat("x", 64<<10+1)
 	wantNtfyError(t, "a long text", serveNet(t, netHome(), ntfySend(s.token, "/ntfy/alerts", long)), http.StatusRequestEntityTooLarge)
@@ -556,7 +568,7 @@ func TestNtfyRefusals(t *testing.T) {
 
 	for _, c := range []struct{ method, path, allow string }{
 		{"GET", "/ntfy/x", "POST, PUT"}, {"HEAD", "/ntfy/x", "POST, PUT"}, {"DELETE", "/ntfy/x", "POST, PUT"}, {"OPTIONS", "/ntfy/x", "POST, PUT"},
-		{"GET", "/ntfy", "POST"}, {"PUT", "/ntfy", "POST"}, {"PUT", "/ntfy/", "POST"},
+		{"GET", "/ntfy", "POST, PUT"}, {"DELETE", "/ntfy/", "POST, PUT"},
 	} {
 		r := netRequest(c.method, c.path, nil)
 		r.Header.Set("Origin", "https://example.com")
@@ -603,6 +615,11 @@ type slowSender struct{ entered, release chan struct{} }
 
 func (s slowSender) Check(token string) (string, bool) { return "server", token != "" }
 
+// Post never waits, whatever the title.
+func (s slowSender) Post(notify.Source, notify.Input) (notify.Notification, error) {
+	return notify.Notification{ID: "posted"}, nil
+}
+
 func (s slowSender) Send(ctx context.Context, _ notify.Source, in notify.Input) (notify.Result, error) {
 	if in.Title != "slow" {
 		return notify.Result{ID: "quick"}, nil
@@ -617,8 +634,8 @@ func (s slowSender) Send(ctx context.Context, _ notify.Source, in notify.Input) 
 }
 
 // A send that waits for the devices holds up no other, an error while it
-// waits is answered in the form asked for, and a sender that hangs up is
-// answered nothing.
+// waits is answered, and a sender that hangs up is answered nothing. A message
+// in ntfy's format doesn't wait.
 func TestSenderWaits(t *testing.T) {
 	setSenders(t)
 	slow := slowSender{make(chan struct{}), make(chan struct{})}
@@ -638,32 +655,110 @@ func TestSenderWaits(t *testing.T) {
 			t.Fatal("the send never began")
 		}
 	}
-	text := func() *http.Request {
-		r := ntfySend("x", "/ntfy/alerts", "")
-		r.Header.Set("Title", "slow")
-		return r
-	}
 	start(apiSend("x", `{"title": "slow"}`).WithContext(ctx))
-	start(text().WithContext(ctx))
-	if w := serveNet(t, netHome(), ntfySend("x", "/ntfy/alerts", "x")); w.Code != http.StatusOK {
-		t.Errorf("a send beside the slow ones: %d", w.Code)
+	if w := serveNet(t, netHome(), apiSend("x", `{"title": "quick"}`)); w.Code != http.StatusOK {
+		t.Errorf("a send beside the slow one: %d", w.Code)
+	}
+	if w := serveNet(t, netHome(), ntfySend("x", "/ntfy/alerts?title=slow", "x")); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"posted"`) {
+		t.Errorf("in ntfy's format: %d %s", w.Code, w.Body.String())
 	}
 	hangUp()
-	for range 2 {
-		if w := <-answers; w.Body.Len() != 0 {
-			t.Errorf("a sender that hung up was answered %s", w.Body.String())
-		}
+	if w := <-answers; w.Body.Len() != 0 {
+		t.Errorf("a sender that hung up was answered %s", w.Body.String())
 	}
 
 	start(apiSend("x", `{"title": "slow"}`))
-	start(text())
 	close(slow.release)
-	var codes []int
-	for range 2 {
-		codes = append(codes, (<-answers).Code)
+	if w := <-answers; w.Code != http.StatusServiceUnavailable {
+		t.Errorf("a send the core's stop ended: %d, want 503", w.Code)
 	}
-	if !slices.Equal(codes, []int{503, 503}) {
-		t.Errorf("sends the core's stop ended: %v, want 503", codes)
+}
+
+// sendTo sends body to path by method, with pairs of a header and its value,
+// and returns the answer and what was listed.
+func sendTo(t *testing.T, method, path, body string, headers ...string) (ntfyReply, notify.Notification) {
+	t.Helper()
+	s := setSenders(t)
+	r := withBearer(netRequest(method, path, strings.NewReader(body)), s.token)
+	for i := 0; i < len(headers); i += 2 {
+		r.Header.Add(headers[i], headers[i+1])
+	}
+	w := serveNet(t, netHome(), r)
+	var reply ntfyReply
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("%s %s: status %d, body %s", method, path, w.Code, w.Body.String())
+	}
+	return reply, s.only(t, path)
+}
+
+func TestNtfyQuery(t *testing.T) {
+	for query, want := range map[string]notify.Notification{
+		"title=B%C3%BCro+down&message=a+b&priority=5&click=https%3A%2F%2Fexample.com%2F%3Fa%3D1%26b%3D2": {
+			Title: "Büro down", Body: "a b", Priority: notify.High, Link: "https://example.com/?a=1&b=2"},
+		"x-title=T&x-message=M&x-priority=low&x-click=/projects": {Title: "T", Body: "M", Priority: notify.Low, Link: "/projects"},
+		"t=T&m=M&p=max":     {Title: "T", Body: "M", Priority: notify.High},
+		"t=T&prio=1":        {Title: "T", Body: "triggered", Priority: notify.Low},
+		"title=&t=T&prio=4": {Title: "T", Body: "triggered", Priority: notify.High},
+		// ntfy's names are in lower case there, and encoded words are not read.
+		"Title=T&PRIORITY=5":              {Title: "alerts", Body: "triggered", Priority: notify.Normal},
+		"title=%3D%3FUTF-8%3FQ%3Fa%3F%3D": {Title: "=?UTF-8?Q?a?=", Body: "triggered", Priority: notify.Normal},
+	} {
+		if _, n := sendTo(t, "POST", "/ntfy/alerts?"+query, ""); n.App != "alerts" || n.Title != want.Title || n.Body != want.Body || n.Priority != want.Priority || n.Link != want.Link {
+			t.Errorf("?%s gives %+v, want %+v", query, n, want)
+		}
+	}
+	// A header comes first, whichever of a field's names each uses.
+	if _, n := sendTo(t, "PUT", "/ntfy/alerts?title=query&message=query&priority=1", "", "t", "header", "m", "header", "p", "5"); n.Title != "header" || n.Body != "header" || n.Priority != notify.High {
+		t.Errorf("headers beside a query give %+v", n)
+	}
+	if _, n := sendTo(t, "POST", "/ntfy/alerts?message=query", "body"); n.Body != "body" {
+		t.Errorf("a body beside a query gives %q", n.Body)
+	}
+	// The Priority header of RFC 9218, which proxies and browsers add, says
+	// nothing of the message.
+	for _, value := range []string{"u=1, i", "u=3", "i", "u=5,i=?0"} {
+		if _, n := sendTo(t, "POST", "/ntfy/alerts?priority=5", "body", "Priority", value); n.Priority != notify.High {
+			t.Errorf("Priority: %s beside a query gives %q", value, n.Priority)
+		}
+	}
+	// Headers and then the query give what JSON leaves out, but for the text.
+	if _, n := sendTo(t, "PUT", "/ntfy?title=query&priority=5&click=/query&message=query", `{"topic": "alerts", "title": "json"}`, "Click", "/header"); n.Title != "json" || n.Priority != notify.High || n.Link != "/header" || n.Body != "triggered" {
+		t.Errorf("JSON beside a query gives %+v", n)
+	}
+	// The token is not taken from the query.
+	s := setSenders(t)
+	r := netRequest("POST", "/ntfy/alerts?auth="+s.token, strings.NewReader("x"))
+	wantNtfyError(t, "a token in the query", serveNet(t, netHome(), r), http.StatusUnauthorized)
+}
+
+// The two characters \n are a line break where a value can't hold one.
+func TestNtfyLineBreaks(t *testing.T) {
+	const broken = `one\ntwo`
+	if _, n := sendTo(t, "POST", "/ntfy/alerts", "", "Message", broken); n.Body != "one\ntwo" {
+		t.Errorf("a header gives %q", n.Body)
+	}
+	if _, n := sendTo(t, "POST", "/ntfy/alerts?m=one%5Cntwo", ""); n.Body != "one\ntwo" {
+		t.Errorf("a query gives %q", n.Body)
+	}
+	if _, n := sendTo(t, "POST", "/ntfy/alerts", broken); n.Body != broken {
+		t.Errorf("a body gives %q", n.Body)
+	}
+	if _, n := sendTo(t, "POST", "/ntfy", `{"topic": "alerts", "message": "C:\\new"}`); n.Body != `C:\new` {
+		t.Errorf("JSON gives %q", n.Body)
+	}
+	if _, n := sendTo(t, "POST", "/ntfy/alerts", "x", "Title", broken); n.Title != broken {
+		t.Errorf("a title gives %q", n.Title)
+	}
+}
+
+// The reply says what was kept.
+func TestNtfyReplyIsWhatWasKept(t *testing.T) {
+	reply, n := sendTo(t, "POST", "/ntfy/alerts?title=a%0Ab%1B"+strings.Repeat("x", 300), "one\x1b\n"+strings.Repeat("y", 5000))
+	if reply.Title != n.Title || reply.Message != n.Body || reply.ID != n.ID || reply.Time != n.Created.Unix() {
+		t.Errorf("the reply %+v is not the record %+v", reply, n)
+	}
+	if !strings.HasPrefix(n.Title, "a b") || !strings.HasSuffix(n.Title, "…") || !strings.HasPrefix(n.Body, "one\ny") || !strings.HasSuffix(n.Body, "…") {
+		t.Errorf("kept %q and %q", n.Title, n.Body)
 	}
 }
 

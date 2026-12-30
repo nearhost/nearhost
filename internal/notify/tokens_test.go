@@ -38,17 +38,17 @@ func wantCode(t *testing.T, what string, err error, code report.Code) {
 
 func TestTokenNames(t *testing.T) {
 	s, _, _ := tempTokens(t)
-	for _, name := range []string{"a", "server", "Backup_2.daily-x", strings.Repeat("a", 32)} {
+	for _, name := range []string{"a", "server", "Backup_2.daily-x", "...", strings.Repeat("a", 32)} {
 		if _, err := s.Add(name); err != nil {
 			t.Errorf("Add(%q): %v", name, err)
 		}
 	}
-	for _, name := range []string{"", " ", "a b", "a/b", "é", "a\n", strings.Repeat("a", 33)} {
+	for _, name := range []string{"", " ", "a b", "a/b", "é", "a\n", ".", "..", strings.Repeat("a", 33)} {
 		_, err := s.Add(name)
 		wantCode(t, "Add of a bad name", err, report.NotifyInvalid)
 	}
-	if list, err := s.List(); err != nil || len(list) != 4 {
-		t.Errorf("List = %v, %v, want the 4 good names", list, err)
+	if list, err := s.List(); err != nil || len(list) != 5 {
+		t.Errorf("List = %v, %v, want the 5 good names", list, err)
 	}
 }
 
@@ -153,6 +153,126 @@ func TestTokenLastUsedOnceAMinute(t *testing.T) {
 		}
 		if got := lastUsed(); !got.Equal(step.want) {
 			t.Errorf("last used %v, want %v", got, step.want)
+		}
+	}
+}
+
+// usedPath is the file of when the tokens at path were last used.
+func usedPath(path string) string {
+	return filepath.Join(filepath.Dir(path), "notify-tokens-used.json")
+}
+
+// Another process can change the tokens at the moment one is used. Keeping when
+// that was must not bring back what was removed, nor lose what was added.
+func TestTokensChangedDuringACheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data", "notify-tokens.json")
+	c := newClock()
+	other := OpenTokens(path, c.now)
+	token := addToken(t, other, "server")
+	added, during := "", func() {}
+	// Check asks the time once it has found the token, before it saves.
+	core := OpenTokens(path, func() time.Time { during(); return c.t })
+	during = func() {
+		during = func() {}
+		must(t, other.Remove("server"))
+		added = addToken(t, other, "backup")
+	}
+	core.Check(token)
+	if added == "" {
+		t.Fatal("nothing changed during the Check")
+	}
+	if name, ok := core.Check(token); ok {
+		t.Errorf("a token removed during a Check still passes, as %q", name)
+	}
+	if name, ok := core.Check(added); !ok || name != "backup" {
+		t.Errorf("a token added during a Check = %q, %v", name, ok)
+	}
+	list, err := OpenTokens(path, c.now).List()
+	must(t, err)
+	if len(list) != 1 || list[0].Name != "backup" {
+		t.Errorf("the file lists %+v, want backup alone", list)
+	}
+}
+
+// Add and Remove work on the list as it is now, even if the file looks as it
+// did: the same size, and a time no later.
+func TestTokensNeverTrustTheFilesTime(t *testing.T) {
+	core, c, path := tempTokens(t)
+	token := addToken(t, core, "aaa")
+	if _, ok := core.Check(token); !ok {
+		t.Fatal("the token does not pass")
+	}
+	before, err := os.Stat(path)
+	must(t, err)
+	other := OpenTokens(path, c.now)
+	must(t, other.Remove("aaa"))
+	second := addToken(t, other, "bbb")
+	must(t, os.Chtimes(path, before.ModTime(), before.ModTime()))
+	if after, err := os.Stat(path); err != nil || after.Size() != before.Size() {
+		t.Fatalf("the file's size changed: %v", err)
+	}
+	if _, ok := core.Check(token); ok {
+		t.Error("a removed token passes")
+	}
+	addToken(t, core, "ccc")
+	if _, ok := other.Check(second); !ok {
+		t.Error("Add lost a token added elsewhere")
+	}
+}
+
+func TestTokenLastUsedFile(t *testing.T) {
+	s, c, path := tempTokens(t)
+	token := addToken(t, s, "server")
+	list, err := os.ReadFile(path)
+	must(t, err)
+	if _, ok := s.Check(token); !ok {
+		t.Fatal("the token does not pass")
+	}
+	if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, list) {
+		t.Error("using a token wrote the token list")
+	}
+	info, err := os.Stat(usedPath(path))
+	must(t, err)
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("the last-used file's mode = %v, want 0600", info.Mode())
+	}
+	used, err := os.ReadFile(usedPath(path))
+	must(t, err)
+	if bytes.Contains(used, []byte(token)) || bytes.Contains(used, []byte(hashToken(token))) {
+		t.Error("the last-used file holds a token or its whole hash")
+	}
+	lastUsed := func(s *Tokens) time.Time {
+		t.Helper()
+		list, err := s.List()
+		must(t, err)
+		return list[0].LastUsed
+	}
+	if got := lastUsed(OpenTokens(path, c.now)); !got.Equal(c.t) {
+		t.Errorf("last used %v after a restart, want %v", got, c.t)
+	}
+
+	// A new token with the name starts afresh.
+	must(t, s.Remove("server"))
+	again := addToken(t, s, "server")
+	for what, s := range map[string]*Tokens{"here": s, "after a restart": OpenTokens(path, c.now)} {
+		if got := lastUsed(s); !got.IsZero() {
+			t.Errorf("a new token with an old name was last used %v, %s", got, what)
+		}
+	}
+
+	// A file that is missing or bad means never, and is made good at the next
+	// use.
+	for _, bad := range []string{"", "null", "[]", "not JSON", `{"server": 1}`, `{"server": null}`} {
+		must(t, os.WriteFile(usedPath(path), []byte(bad), 0o600))
+		s := OpenTokens(path, c.now)
+		if got := lastUsed(s); !got.IsZero() {
+			t.Errorf("last used %v with the file %q", got, bad)
+		}
+		if _, ok := s.Check(again); !ok {
+			t.Errorf("the token does not pass with the last-used file %q", bad)
+		}
+		if got := lastUsed(OpenTokens(path, c.now)); !got.Equal(c.t) {
+			t.Errorf("last used %v after a use that replaced %q", got, bad)
 		}
 	}
 }

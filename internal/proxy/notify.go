@@ -12,12 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"time"
 	"unicode/utf8"
 
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
-	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // Sender takes the notifications that scripts and apps on the network send at
@@ -28,6 +26,9 @@ type Sender interface {
 	// Send may wait some seconds for the devices; the delivery goes on when
 	// ctx ends.
 	Send(ctx context.Context, src notify.Source, in notify.Input) (notify.Result, error)
+	// Post sends too, but returns the record once it is listed, without
+	// waiting for the devices.
+	Post(src notify.Source, in notify.Input) (notify.Notification, error)
 }
 
 // senderHandle wraps what SetSender stored, as atomic.Pointer needs a
@@ -178,27 +179,28 @@ func ntfyRefuse(w http.ResponseWriter, status int, text string) {
 // ntfyFail answers err in ntfy's form, with the status of its code.
 func ntfyFail(w http.ResponseWriter, err error) {
 	m := report.From(err)
-	status := http.StatusInternalServerError
-	if e, ok := report.Lookup(m.Code); ok && e.Status != 0 {
-		status = e.Status
-	}
 	retryLater(w, err)
 	text := m.Title
 	if m.Why != "" {
 		text += " " + m.Why
 	}
-	ntfyRefuse(w, status, text)
+	ntfyRefuse(w, report.HTTPStatus(m), text)
 }
 
 // serveNtfy answers a request for ntfyPath or below, at the network host
 // alone: elsewhere there is nothing there. It takes both of ntfy's forms: JSON
-// posted to /ntfy, and text sent to /ntfy/<topic> with the rest in headers.
+// sent to /ntfy, and text sent to /ntfy/<topic>, with the rest in headers or
+// the query. Which of them counts is as in ntfy's server v2.41.0.
 // Only a sender's token may send, as a bearer token or, with any user name, as
 // the password of basic auth; no cookie counts. The topic becomes the
 // notification's app.
 //
 // Nearhost has no use for tags, actions and the like, so it ignores them. It
 // refuses a delayed message, which would be wrong to send at once.
+//
+// The answer doesn't wait for the devices, as ntfy's doesn't: a tool that gave
+// up on it and tried again would alert twice, as ntfy's format has no ID to
+// tell a repeat by.
 func (h *Home) serveNtfy(w http.ResponseWriter, r *http.Request) {
 	if !h.atNetworkHost(r) {
 		refuse(w, r, report.ProxyNotFound, http.StatusNotFound)
@@ -206,14 +208,9 @@ func (h *Home) serveNtfy(w http.ResponseWriter, r *http.Request) {
 	}
 	setAPIHeaders(w.Header())
 	topic := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), ntfyPath), "/")
-	asText := topic != ""
-	if r.Method != http.MethodPost && !(asText && r.Method == http.MethodPut) {
-		allow := "POST"
-		if asText {
-			allow = "POST, PUT"
-		}
-		w.Header().Set("Allow", allow)
-		ntfyRefuse(w, http.StatusMethodNotAllowed, "This address takes "+allow+" only.")
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		w.Header().Set("Allow", "POST, PUT")
+		ntfyRefuse(w, http.StatusMethodNotAllowed, "This address takes POST and PUT only.")
 		return
 	}
 	s, src, err := sendAs(ntfyToken(r))
@@ -231,9 +228,9 @@ func (h *Home) serveNtfy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var m ntfyMessage
-	if asText {
-		m = ntfyText(r.Header, topic, string(body))
-	} else if m, err = ntfyJSON(body); err != nil {
+	if topic != "" {
+		m = ntfyText(r, topic, string(body))
+	} else if m, err = ntfyJSON(r, body); err != nil {
 		ntfyRefuse(w, http.StatusBadRequest, `The body must be JSON like {"topic": "alerts", "message": "Backup done", "priority": 4}.`)
 		return
 	}
@@ -245,10 +242,10 @@ func (h *Home) serveNtfy(w http.ResponseWriter, r *http.Request) {
 		ntfyRefuse(w, http.StatusBadRequest, "Nearhost can't delay a message, so it was not sent.")
 		return
 	}
-	if safetext.Line(m.title) == "" {
+	if notify.Blank(m.title) {
 		m.title = m.topic
 	}
-	if safetext.Line(m.text) == "" {
+	if notify.Blank(m.text) {
 		m.text = "triggered" // as ntfy has it
 	}
 	in := notify.Input{Title: m.title, Body: m.text, App: m.topic, Priority: notify.Normal}
@@ -261,17 +258,14 @@ func (h *Home) serveNtfy(w http.ResponseWriter, r *http.Request) {
 	if notify.TakesLink(m.click) {
 		in.Link = m.click
 	}
-	result, err := s.Send(r.Context(), src, in)
+	n, err := s.Post(src, in)
 	if err != nil {
-		// A sender that hung up hears nothing.
-		if r.Context().Err() == nil {
-			ntfyFail(w, err)
-		}
+		ntfyFail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, ntfyReply{
-		ID: result.ID, Time: time.Now().Unix(), Event: "message",
-		Topic: m.topic, Title: m.title, Message: m.text, Priority: m.priority,
+		ID: n.ID, Time: n.Created.Unix(), Event: "message",
+		Topic: m.topic, Title: n.Title, Message: n.Body, Priority: m.priority,
 	})
 }
 
@@ -289,39 +283,67 @@ func ntfyToken(r *http.Request) string {
 }
 
 // ntfyText is the message of a request to a topic, given as it is escaped in
-// the path: body is its text, unless a header has one.
-func ntfyText(h http.Header, topic, body string) ntfyMessage {
+// the path. body is its text, or else a header or the query has it.
+func ntfyText(r *http.Request, topic, body string) ntfyMessage {
+	m := ntfyParams(r)
 	// One that can't be decoded is no topic.
-	topic, _ = url.PathUnescape(topic)
-	m := ntfyMessage{
-		topic:    topic,
-		title:    headerText(firstHeader(h, "Title", "X-Title", "t")),
-		text:     headerText(firstHeader(h, "Message", "X-Message", "m")),
-		click:    firstHeader(h, "Click", "X-Click"),
-		priority: ntfyPriority(firstHeader(h, "Priority", "X-Priority", "p")),
-		delayed:  firstHeader(h, "Delay", "X-Delay", "At", "In") != "",
-	}
-	if m.text == "" {
-		m.text = strings.TrimSpace(body)
+	m.topic, _ = url.PathUnescape(topic)
+	if body = strings.TrimSpace(body); body != "" {
+		m.text = body
 	}
 	return m
 }
 
-// ntfyJSON is the message in body, ntfy's JSON.
-func ntfyJSON(body []byte) (ntfyMessage, error) {
-	in := struct {
+// ntfyJSON is the message in body, ntfy's JSON. Headers and the query give
+// what it leaves out, but for the text.
+func ntfyJSON(r *http.Request, body []byte) (ntfyMessage, error) {
+	var in struct {
 		Topic, Title, Message, Click string
 		Priority                     float64
 		Delay                        any
-	}{Priority: 3}
+	}
 	if err := json.Unmarshal(body, &in); err != nil {
 		return ntfyMessage{}, err
 	}
+	m := ntfyParams(r)
+	m.topic, m.text = in.Topic, strings.TrimSpace(in.Message)
+	if in.Title != "" {
+		m.title = in.Title
+	}
+	if in.Click != "" {
+		m.click = in.Click
+	}
+	if in.Priority != 0 {
+		m.priority = ntfyPriority(strconv.FormatFloat(in.Priority, 'f', -1, 64))
+	}
+	m.delayed = m.delayed || in.Delay != nil && in.Delay != ""
+	return m, nil
+}
+
+// ntfyParams is what r's headers and query say of a message. A value there
+// can't always hold a line break, so the text may have the two characters \n
+// for one.
+func ntfyParams(r *http.Request) ntfyMessage {
+	query := r.URL.Query()
+	param := func(names ...string) string {
+		if v := firstHeader(r.Header, names...); v != "" {
+			return headerText(v)
+		}
+		// Names are in lower case here, and nothing is encoded twice.
+		for _, name := range names {
+			if v := strings.TrimSpace(query.Get(strings.ToLower(name))); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
 	return ntfyMessage{
-		topic: in.Topic, title: in.Title, text: strings.TrimSpace(in.Message), click: in.Click,
-		priority: ntfyPriority(strconv.FormatFloat(in.Priority, 'f', -1, 64)),
-		delayed:  in.Delay != nil && in.Delay != "",
-	}, nil
+		title:    param("Title", "X-Title", "t"),
+		text:     strings.ReplaceAll(param("Message", "X-Message", "m"), `\n`, "\n"),
+		click:    param("Click", "X-Click"),
+		priority: ntfyPriority(param("Priority", "X-Priority", "prio", "p")),
+		delayed:  param("Delay", "X-Delay", "At", "X-At", "In", "X-In") != "",
+	}
 }
 
 // ntfyPriority is the priority that s, a number or one of ntfy's names, gives:
@@ -340,12 +362,16 @@ func ntfyPriority(s string) int {
 	return 3
 }
 
+// httpPriority is a value of HTTP's own Priority header (RFC 9218), which
+// browsers and proxies add to a request. It says nothing of a message.
+var httpPriority = regexp.MustCompile(`^(u=\d+|i(=\?[01])?)(\s*,\s*(u=\d+|i(=\?[01])?))*$`)
+
 // firstHeader is the first value in h that isn't blank, of the headers called
-// names in turn.
+// names in turn. It passes over HTTP's own Priority.
 func firstHeader(h http.Header, names ...string) string {
 	for _, name := range names {
 		for _, v := range h.Values(name) {
-			if v = strings.TrimSpace(v); v != "" {
+			if v = strings.TrimSpace(v); v != "" && !(name == "Priority" && httpPriority.MatchString(v)) {
 				return v
 			}
 		}

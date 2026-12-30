@@ -1383,7 +1383,7 @@ export interface paths {
          * Make a token that sends notifications.
          * @description The answer is the only time the token is told: the core keeps its
          *     hash. The name must be 1 to 32 letters, digits, dots, underscores or
-         *     hyphens. One that a token has already is refused with 409 and the code
+         *     hyphens, and not `.` or `..`. One that a token has already is refused with 409 and the code
          *     `notify.token-exists`.
          */
         post: operations["addNotifyToken"];

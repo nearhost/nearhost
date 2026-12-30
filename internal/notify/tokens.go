@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,30 +41,41 @@ type TokenInfo struct {
 // tokenRecord is one token in the file. Hash is its SHA-256: the token itself
 // is never stored.
 type tokenRecord struct {
-	Name     string    `json:"name"`
-	Hash     string    `json:"hash"`
-	Created  time.Time `json:"created"`
-	LastUsed time.Time `json:"last_used,omitzero"`
+	Name    string    `json:"name"`
+	Hash    string    `json:"hash"`
+	Created time.Time `json:"created"`
 }
 
 type tokensData struct {
 	Tokens []tokenRecord `json:"tokens"`
 }
 
+// tokenUse is when a token was last used. Hash is the start of the token's own,
+// so that a new token with an old one's name doesn't take over its time.
+type tokenUse struct {
+	Hash string    `json:"hash"`
+	At   time.Time `json:"at"`
+}
+
 // Tokens is the file of senders' tokens at one path. A token lets a script or
-// an app on the network send notifications, and nothing else. The file is read
-// again whenever it has changed, as nearhost notify token changes it from
-// another process. While it can't be read no token passes, and it is not
-// written over. It is safe for concurrent use.
+// an app on the network send notifications, and nothing else. While the file
+// can't be read no token passes, and it is not written over. It is safe for
+// concurrent use.
+//
+// The file is read each time it is needed, so that a token another process
+// removes stops passing at once. Nothing guards it against two processes that
+// change it at the same moment, so nearhost notify token goes through the
+// control socket whenever a core runs, and opens the file only when none does.
+//
+// When each token was last used is in a file beside it, so that a send never
+// writes the tokens. Only Check writes that one. It is for the user to see:
+// without it, a token was never used.
 type Tokens struct {
 	path string
 	now  func() time.Time
 
-	mu     sync.Mutex
-	tokens []tokenRecord
-	loaded bool      // tokens is what the file held at mtime and size
-	mtime  time.Time // of the file as last read or written; zero for none
-	size   int64
+	mu   sync.Mutex
+	used map[string]tokenUse // by the token's name; nil until it is read
 }
 
 // OpenTokens returns the tokens whose file is at path; now is the clock their
@@ -72,38 +84,29 @@ func OpenTokens(path string, now func() time.Time) *Tokens {
 	return &Tokens{path: path, now: now}
 }
 
+// hashToken is the SHA-256 of token, as the file has it.
 func hashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
 
-// refresh reads the file if it isn't as it was last read or written. The
-// caller holds t.mu.
-func (t *Tokens) refresh() error {
-	info, err := os.Stat(t.path)
+// read returns the tokens in the file, none when there is no file. The caller
+// holds t.mu.
+func (t *Tokens) read() ([]tokenRecord, error) {
+	data, err := os.ReadFile(t.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		t.tokens, t.loaded, t.mtime, t.size = nil, true, time.Time{}, 0
-		return nil
-	}
-	if err == nil && t.loaded && info.ModTime().Equal(t.mtime) && info.Size() == t.size {
-		return nil
-	}
-	t.loaded = false
-	var data []byte
-	if err == nil {
-		data, err = os.ReadFile(t.path)
+		return nil, nil
 	}
 	if err != nil {
-		return t.fileError("Nearhost can't read %s.", err)
+		return nil, t.fileError("Nearhost can't read %s.", err)
 	}
 	var d tokensData
 	// Unmarshal takes null without an error, so the object is checked for.
 	// Its error is left out, as it can quote the file.
 	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) || json.Unmarshal(data, &d) != nil {
-		return t.fileError("Nearhost can't understand %s, so it is left as it is.", nil)
+		return nil, t.fileError("Nearhost can't understand %s, so it is left as it is.", nil)
 	}
-	t.tokens, t.loaded, t.mtime, t.size = d.Tokens, true, info.ModTime(), info.Size()
-	return nil
+	return d.Tokens, nil
 }
 
 // fileError says the file can't be used; format takes its path. cause may be
@@ -113,30 +116,65 @@ func (t *Tokens) fileError(format string, cause error) error {
 		Then("Repair the file, or delete it and make each sender a new token.")
 }
 
-// save writes tokens and then holds them. A change that could not be saved is
-// not made. The caller holds t.mu and has refreshed.
+// save writes tokens, which came from read. The caller holds t.mu.
 func (t *Tokens) save(tokens []tokenRecord) error {
-	data, err := json.MarshalIndent(tokensData{Tokens: tokens}, "", "  ")
-	if err != nil {
-		return err
-	}
 	if err := os.MkdirAll(filepath.Dir(t.path), 0o700); err != nil {
 		return err
 	}
-	if err := writePrivate(t.path, append(data, '\n')); err != nil {
-		return err
-	}
-	t.tokens = tokens
-	info, err := os.Stat(t.path)
-	if t.loaded = err == nil; t.loaded {
-		t.mtime, t.size = info.ModTime(), info.Size()
-	}
-	return nil
+	return writeJSON(t.path, tokensData{Tokens: tokens})
 }
 
-// index is where the token called name is, or -1. The caller holds t.mu.
-func (t *Tokens) index(name string) int {
-	return slices.IndexFunc(t.tokens, func(r tokenRecord) bool { return r.Name == name })
+// writeJSON writes v to the file at path, for the user alone to read.
+func writeJSON(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writePrivate(path, append(data, '\n'))
+}
+
+// indexToken is where the token called name is in tokens, or -1.
+func indexToken(tokens []tokenRecord, name string) int {
+	return slices.IndexFunc(tokens, func(r tokenRecord) bool { return r.Name == name })
+}
+
+// usedPath is the file of when the tokens were last used.
+func (t *Tokens) usedPath() string {
+	return strings.TrimSuffix(t.path, ".json") + "-used.json"
+}
+
+// lastUsed is when the token r was last used, zero if that isn't known. The
+// caller holds t.mu.
+func (t *Tokens) lastUsed(r tokenRecord) time.Time {
+	if t.used == nil {
+		data, err := os.ReadFile(t.usedPath())
+		if err != nil || json.Unmarshal(data, &t.used) != nil || t.used == nil {
+			t.used = map[string]tokenUse{}
+		}
+	}
+	if u := t.used[r.Name]; u.Hash == hashStart(r) {
+		return u.At
+	}
+	return time.Time{}
+}
+
+// hashStart is as much of r's hash as tells it from another token of its name.
+func hashStart(r tokenRecord) string { return r.Hash[:min(len(r.Hash), 16)] }
+
+// touch keeps that the token r, one of tokens, was used now, and forgets those
+// that are gone. An error is left out: a send goes on without it. The time is
+// held all the same, so that the next try to save it is a minute away too. The
+// caller holds t.mu.
+func (t *Tokens) touch(tokens []tokenRecord, r tokenRecord, now time.Time) {
+	used := map[string]tokenUse{}
+	for _, other := range tokens {
+		if at := t.lastUsed(other); !at.IsZero() {
+			used[other.Name] = tokenUse{hashStart(other), at}
+		}
+	}
+	used[r.Name] = tokenUse{hashStart(r), now}
+	t.used = used
+	_ = writeJSON(t.usedPath(), used)
 }
 
 // Add makes a token called name and returns it: a secret that is told this
@@ -145,20 +183,24 @@ func (t *Tokens) Add(name string) (token string, err error) {
 	if !tokenName.MatchString(name) {
 		return "", report.Errorf(report.NotifyInvalid, "A token's name must be 1 to 32 letters, digits, dots, underscores or hyphens.")
 	}
+	// In the API's path to remove a token, either would be a folder.
+	if name == "." || name == ".." {
+		return "", report.Errorf(report.NotifyInvalid, "A token's name can't be . or .. alone.")
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if err := t.refresh(); err != nil {
+	tokens, err := t.read()
+	if err != nil {
 		return "", err
 	}
-	if t.index(name) >= 0 {
+	if indexToken(tokens, name) >= 0 {
 		return "", report.Errorf(report.NotifyTokenExists, "There is already a token with that name.").
 			Then("Choose another name, or remove that token first.")
 	}
 	b := make([]byte, 32)
 	rand.Read(b) // never fails
 	token = tokenPrefix + base64.RawURLEncoding.EncodeToString(b)
-	record := tokenRecord{Name: name, Hash: hashToken(token), Created: t.now()}
-	if err := t.save(append(slices.Clone(t.tokens), record)); err != nil {
+	if err := t.save(append(tokens, tokenRecord{Name: name, Hash: hashToken(token), Created: t.now()})); err != nil {
 		return "", err
 	}
 	return token, nil
@@ -168,12 +210,13 @@ func (t *Tokens) Add(name string) (token string, err error) {
 func (t *Tokens) List() ([]TokenInfo, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if err := t.refresh(); err != nil {
+	tokens, err := t.read()
+	if err != nil {
 		return nil, err
 	}
-	list := make([]TokenInfo, len(t.tokens))
-	for i, r := range t.tokens {
-		list[i] = TokenInfo{Name: r.Name, Created: r.Created, LastUsed: r.LastUsed}
+	list := make([]TokenInfo, len(tokens))
+	for i, r := range tokens {
+		list[i] = TokenInfo{Name: r.Name, Created: r.Created, LastUsed: t.lastUsed(r)}
 	}
 	return list, nil
 }
@@ -182,14 +225,15 @@ func (t *Tokens) List() ([]TokenInfo, error) {
 func (t *Tokens) Remove(name string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if err := t.refresh(); err != nil {
+	tokens, err := t.read()
+	if err != nil {
 		return err
 	}
-	i := t.index(name)
+	i := indexToken(tokens, name)
 	if i < 0 {
 		return report.Errorf(report.NotifyTokenUnknown, "There is no token with that name.")
 	}
-	return t.save(slices.Delete(slices.Clone(t.tokens), i, i+1))
+	return t.save(slices.Delete(tokens, i, i+1))
 }
 
 // Check returns the name of token, and false when it is none of those held. It
@@ -199,11 +243,12 @@ func (t *Tokens) Check(token string) (name string, ok bool) {
 	h := []byte(hashToken(token))
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.refresh() != nil {
+	tokens, err := t.read()
+	if err != nil {
 		return "", false
 	}
 	found := -1
-	for i, r := range t.tokens {
+	for i, r := range tokens {
 		if subtle.ConstantTimeCompare([]byte(r.Hash), h) == 1 {
 			found = i
 		}
@@ -211,12 +256,10 @@ func (t *Tokens) Check(token string) (name string, ok bool) {
 	if found < 0 {
 		return "", false
 	}
-	if now := t.now(); now.Sub(t.tokens[found].LastUsed) >= touchEvery {
-		// The time is only for the user to see, so a send goes on when it
-		// can't be saved. It is held all the same, so that the next try to
-		// save it is a minute away too.
-		t.tokens[found].LastUsed = now
-		_ = t.save(t.tokens)
+	r, now := tokens[found], t.now()
+	// The time is in the future when the clock has been put back.
+	if last := t.lastUsed(r); last.After(now) || now.Sub(last) >= touchEvery {
+		t.touch(tokens, r, now)
 	}
-	return t.tokens[found].Name, true
+	return r.Name, true
 }

@@ -34,8 +34,8 @@ info:
     `POST /api/v1/notifications` (`sendNotification`) with a sender's token
     (`senderAuth`), which opens nothing else. A tool that can send to ntfy can
     use `/ntfy` on the network host instead, which is not part of this API: it
-    takes ntfy's JSON by `POST`, or text by `POST` or `PUT` to `/ntfy/<topic>`,
-    with the same token as a bearer token or as the password of basic auth.
+    takes ntfy's JSON, or text at `/ntfy/<topic>`, by `POST` or `PUT`, with the
+    same token as a bearer token or as the password of basic auth.
 
     The page host's gate. At `/api`, any path may be answered `401` with the
     code `proxy.api-sign-in` when the request carries neither the page's
@@ -1672,7 +1672,7 @@ paths:
       description: |
         The answer is the only time the token is told: the core keeps its
         hash. The name must be 1 to 32 letters, digits, dots, underscores or
-        hyphens. One that a token has already is refused with 409 and the code
+        hyphens, and not `.` or `..`. One that a token has already is refused with 409 and the code
         `notify.token-exists`.
       requestBody:
         required: true
