@@ -216,6 +216,8 @@ On a server, the skill can also open a browser preview on your laptop for the re
 
 An agent can also open a document it wrote, such as a plan, spec or HTML mockup, in your browser on this laptop, after you approve it in Nearhost. See [documents from coding agents](https://nearhost.dev/docs/coding-agents/documents/).
 
+An agent can also send you a notification, listed in Nearhost and pushed to your paired devices, when you asked to be told or long work has finished or is stuck.
+
 ### Useful commands
 
 | Command | What it does |
@@ -228,6 +230,7 @@ An agent can also open a document it wrote, such as a plan, spec or HTML mockup,
 | `nearhost add [path]` | Add a project, discovering its ports from its files; `--alias`, `--host`, `--server` and `--web` shape it. Interrupted, it saves nothing and exits 130 |
 | `nearhost ls` | List the configured projects and their routes |
 | `nearhost up [project...]` | Serve the named projects, or every enabled one, without the interface; exits 1 when no project can be served |
+| `nearhost notify <title> [body]` | Send a notification to your paired devices and to Nearhost's list of notifications |
 | `nearhost export [project]` | Write the project's setup to a `.nearhostrc` to commit with it |
 | `nearhost preset` | Manage presets and the registries you trust |
 | `nearhost update` | Update Nearhost the way you installed it |

@@ -1,7 +1,7 @@
 ---
 name: nearhost
-description: Serve the project you are working in at its own domain (https://<name>.test by default) with Nearhost, or say whether and where it is served. Use when the user runs /nearhost add, /nearhost status or /nearhost doctor, or asks to add, serve or set up this project in Nearhost, or asks for its URL, or when a project isn't served as expected, or when you start a dev server or are about to give the user a localhost URL on a server reached over SSH, to open it on the user's laptop, or when you have written a document for the user to read, such as a plan, spec or report, to open it in their browser. Works on the laptop that runs Nearhost and on servers that Nearhost reaches over SSH.
-argument-hint: "add [--web <port>] [--name <name>] | status [--all] | doctor | passthrough <port> | open <path>"
+description: Serve the project you are working in at its own domain (https://<name>.test by default) with Nearhost, or say whether and where it is served. Use when the user runs /nearhost add, /nearhost status or /nearhost doctor, or asks to add, serve or set up this project in Nearhost, or asks for its URL, or when a project isn't served as expected, or when you start a dev server or are about to give the user a localhost URL on a server reached over SSH, to open it on the user's laptop, or when you have written a document for the user to read, such as a plan, spec or report, to open it in their browser, or to send the user a notification on their phone or tablet. Works on the laptop that runs Nearhost and on servers that Nearhost reaches over SSH.
+argument-hint: "add [--web <port>] [--name <name>] | status [--all] | doctor | passthrough <port> | open <path> | notify <title>"
 allowed-tools:
   - Bash(sh ${CLAUDE_SKILL_DIR}/scripts/nearhost.sh *)
   - Bash(powershell -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_SKILL_DIR}/scripts/nearhost.ps1" *)
@@ -22,7 +22,7 @@ This skill only asks Nearhost for things; the user decides each one in Nearhost,
 
 The user asked for: $ARGUMENTS
 
-If that is empty or reads as a placeholder, take `add`, `status`, `doctor`, `passthrough` or `open` from what the user asked.
+If that is empty or reads as a placeholder, take `add`, `status`, `doctor`, `passthrough`, `open` or `notify` from what the user asked.
 
 ## add
 
@@ -84,6 +84,14 @@ Use this when you have written a document for the user to read, such as a plan, 
 5. On exit status 2 and 5, pass on the message the script printed as it is, and give the user the document's path: `open` repeats it, but `open-wait` cannot. On exit status 3, Nearhost on the laptop has no page or window to ask in: ask the user to open `nearhost` there, then try again, and give them the path.
 
 When the user picks "Always allow" in Nearhost, the script keeps the token it is given next to the passthrough token, in a file ending in `.documents`. A later document in a folder the user approved opens without a prompt; one in any other folder asks again. Do not read, print or edit those files.
+
+## notify
+
+Use this to tell the user something on their phone or tablet. Send one only when the user asked to be told, or when work that took more than about ten minutes has finished or is stuck and they may have walked away. Never send progress, and never ask for a password or code this way.
+
+1. Run `<script> notify "<what happened>" --body "<one or two sentences>"`. Add `--link <url>` when there is a page to open, and `--priority high` only when it can't wait.
+2. When `delivered` is 0, tell the user it is listed in Nearhost but reached no device, and give the `reason`. Do not send it again.
+3. On exit status 5, say that Nearhost is too old for notifications, and carry on.
 
 ## When the script fails
 

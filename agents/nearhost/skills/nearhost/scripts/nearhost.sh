@@ -18,6 +18,8 @@
 #                                                       close a session's passthroughs, or one
 #   nearhost.sh open <path> [--label X]                 open a document in the user's browser
 #   nearhost.sh open-wait <id>                          wait up to 50s for the answer
+#   nearhost.sh notify <title> [--body X] [--link URL]  send the user a notification
+#       [--priority low|normal|high] [--key K]
 #
 # It prints the API's JSON. Exit status: 0 done, 1 refused or failed,
 # 2 no Nearhost reachable, no curl to reach it with or no token it accepts, 3 Nearhost has no page or window to ask the user in, 4 Nearhost
@@ -496,6 +498,40 @@ quote() {
 		}
 		printf "\"%s\"", out
 	}'
+}
+
+# utf8 STRING succeeds when STRING is UTF-8, as JSON must be. It reads the
+# bytes as numbers, as awks differ on what is not ASCII.
+utf8() {
+	printf '%s' "$1" | od -An -v -tu1 | awk '{
+		for (i = 1; i <= NF; i++) {
+			b = $i + 0
+			if (more) {
+				if (b < low || b > high) { bad = 1; exit }
+				more--
+				low = 128
+				high = 191
+			} else if (b >= 128) {
+				if (b < 194 || b > 244) { bad = 1; exit }
+				more = b < 224 ? 1 : b < 240 ? 2 : 3
+				# The byte after these four has less room: no longer form
+				# than needed, no surrogate, nothing past U+10FFFF.
+				low = b == 224 ? 160 : b == 240 ? 144 : 128
+				high = b == 237 ? 159 : b == 244 ? 143 : 191
+			}
+		}
+	}
+	END { exit (bad || more) }'
+}
+
+# json_field NAME VALUE adds the string VALUE, unless it is empty, to the
+# members of a JSON object in JSON. It exits 1 for one that is not UTF-8, or
+# too long for quote, which passes it to awk in the environment.
+json_field() {
+	[ -n "$2" ] || return 0
+	utf8 "$2" || die 1 "The notification's text is not valid UTF-8, so it was not sent."
+	jf=$(quote "$2") || die 1 "The notification's text is too long to send."
+	JSON="$JSON${JSON:+,}\"$1\":$jf"
 }
 
 # approve_link prints on stderr where the user can answer the request in
@@ -1792,7 +1828,62 @@ open-wait)
 	expired) exit 7 ;;
 	esac
 	;;
+notify)
+	title=""
+	text=""
+	link=""
+	priority=""
+	key=""
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--body)
+			[ $# -ge 2 ] || die 1 "--body needs the text"
+			text=$2
+			shift 2
+			;;
+		--link)
+			[ $# -ge 2 ] || die 1 "--link needs a URL"
+			link=$2
+			shift 2
+			;;
+		--priority)
+			[ $# -ge 2 ] || die 1 "--priority needs low, normal or high"
+			priority=$2
+			shift 2
+			;;
+		--key)
+			[ $# -ge 2 ] || die 1 "--key needs a key"
+			key=$2
+			shift 2
+			;;
+		-*) die 1 "usage: notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]" ;;
+		*)
+			[ -z "$title" ] || die 1 "notify takes one title"
+			title=$1
+			shift
+			;;
+		esac
+	done
+	[ -n "$title" ] || die 1 'notify needs a title, such as: notify "Tests passed"'
+	JSON=""
+	json_field title "$title"
+	json_field body "$text"
+	json_field link "$link"
+	json_field priority "$priority"
+	json_field app "$(requester)"
+	json_field key "$key"
+	find_socket
+	need notifications
+	# The request goes on stdin, where curl reads no option or @file from it,
+	# and nobody who lists this machine's processes sees it. Nearhost answers
+	# within 10 seconds.
+	call "$SOCK" 12 -X POST -H 'Content-Type: application/json' --data-binary @- http://nearhost/v1/notifications <<EOF ||
+{$JSON}
+EOF
+		die 2 "Nearhost stopped answering. The notification may have been sent."
+	answer
+	;;
 *)
-	die 1 "usage: nearhost.sh socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id>"
+	die 1 "usage: nearhost.sh socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id> | notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]"
 	;;
 esac

@@ -24,12 +24,11 @@ func (p noPush) Push(context.Context, notify.Subscription, notify.Notification) 
 	return notify.Refused, errors.New("no push in tests")
 }
 
-// notifyServer is a server with a real notification service that no device
-// can reach, on this machine's socket and on mini's. It has no reviewer.
-func notifyServer(t *testing.T) (history *notify.Store, local, remote string) {
+// testNotifications is a real notification service that no device can reach,
+// with its history in dir.
+func testNotifications(t *testing.T, dir string) (*notify.Store, *notify.Service) {
 	t.Helper()
-	dir := shortDir(t)
-	history = notify.OpenStore(filepath.Join(dir, "notifications.json"), time.Now)
+	history := notify.OpenStore(filepath.Join(dir, "notifications.json"), time.Now)
 	service := notify.New(notify.Options{
 		Store:     history,
 		Push:      notify.OpenPushStore(filepath.Join(dir, "push.json"), time.Now),
@@ -41,6 +40,15 @@ func notifyServer(t *testing.T) (history *notify.Store, local, remote string) {
 		Now:       time.Now,
 	})
 	t.Cleanup(service.Close)
+	return history, service
+}
+
+// notifyServer is a server with testNotifications, on this machine's socket
+// and on mini's. It has no reviewer.
+func notifyServer(t *testing.T) (history *notify.Store, local, remote string) {
+	t.Helper()
+	dir := shortDir(t)
+	history, service := testNotifications(t, dir)
 	s := New(Options{Laptop: "dev@laptop", Machine: "studio.lan", Source: fakeSource{}, Notifier: service})
 	s.SetReviewer(nil)
 	local, remote = filepath.Join(dir, "local.sock"), filepath.Join(dir, "mini.sock")
