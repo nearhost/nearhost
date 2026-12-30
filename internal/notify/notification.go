@@ -129,13 +129,18 @@ func Clean(in Input) (Input, error) {
 
 	switch {
 	case in.ID == "":
-		b := make([]byte, 16)
-		rand.Read(b) // never fails
-		in.ID = hex.EncodeToString(b)
+		in.ID = newID()
 	case !idPattern.MatchString(in.ID):
 		return Input{}, report.Errorf(report.NotifyInvalid, "The ID must be 1 to 64 letters, digits, dots, underscores, colons or hyphens.")
 	}
 	return in, nil
+}
+
+// newID makes up an ID.
+func newID() string {
+	b := make([]byte, 16)
+	rand.Read(b) // never fails
+	return hex.EncodeToString(b)
 }
 
 // invisible are the characters that show as nothing: spaces, format characters

@@ -207,6 +207,30 @@ func (s *Store) Update(id string, f func(*Notification)) error {
 	return s.commit(records)
 }
 
+// settlePending ends the records whose delivery a core that stopped left
+// pending: one that reached no device failed. An error means this holds for
+// this run but was not saved.
+func (s *Store) settlePending() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retry()
+	s.prune()
+	records, changed := slices.Clone(s.records), false
+	for i, n := range records {
+		if n.Reason != ReasonPending {
+			continue
+		}
+		records[i].Reason, changed = ReasonPushFailed, true
+		if n.Delivered > 0 {
+			records[i].Reason = ReasonDelivered
+		}
+	}
+	if !changed {
+		return s.flush()
+	}
+	return s.commit(records)
+}
+
 // Get returns the record with id, even one a newer record with its key has
 // replaced in the list.
 func (s *Store) Get(id string) (Notification, bool) {
