@@ -40,6 +40,10 @@ type approvals struct {
 	// anything. The agent API calls the queue with its own lock held, so
 	// onAdd must not block.
 	onAdd func(control.Approval)
+	// onEnd, when set, is told that a request has left the queue, answered,
+	// withdrawn or expired. It is called with mu held, so it must neither block
+	// nor call the queue. It is set when onAdd is.
+	onEnd func()
 	// onOpened and onShown, when set, are told what Opened and Shown are, as
 	// onAdd is told of a request: they must not block either.
 	onOpened func(agentapi.Passthrough)
@@ -153,6 +157,9 @@ func (q *approvals) endLocked(i int) {
 	id := q.pending[i].approval.ID
 	q.pending = slices.Delete(q.pending, i, i+1)
 	q.publish(control.Envelope{Kind: control.KindEnded, ID: id})
+	if q.onEnd != nil {
+		q.onEnd()
+	}
 }
 
 // sweepLocked ends the requests that have expired.

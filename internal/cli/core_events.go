@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -64,13 +66,14 @@ type coreEvents struct {
 	eng     eventsEngine
 	pending func() []control.Approval // what waits for an answer now
 	send    func(notify.Notification) // the service's SendOwn
+	end     func(id string)           // the service's End
 	// latest is the newest record of a key in the history (Store.Latest).
 	latest  func(src notify.Source, app, key string) (notify.Notification, bool)
 	now     func() time.Time
 	machine string // this machine's name, the source of what is sent
 	homes   homes
 
-	requests chan struct{} // of one: there may be a new request
+	requests chan struct{} // of one: there may be a new request, or one gone
 	notices  chan func()   // run on the goroutine
 
 	// The rest is the goroutine's alone.
@@ -104,14 +107,14 @@ type serverWatch struct {
 	told bool      // as a project's: that it is unreachable, and not yet that it is back
 }
 
-func newCoreEvents(eng eventsEngine, pending func() []control.Approval, send func(notify.Notification), latest func(src notify.Source, app, key string) (notify.Notification, bool), now func() time.Time) *coreEvents {
+func newCoreEvents(eng eventsEngine, pending func() []control.Approval, send func(notify.Notification), end func(id string), latest func(src notify.Source, app, key string) (notify.Notification, bool), now func() time.Time) *coreEvents {
 	machine := eng.MachineName()
 	if machine == "" {
 		machine = "this machine" // as the agent API names it
 	}
 	home, _ := os.UserHomeDir()
 	return &coreEvents{
-		eng: eng, pending: pending, send: send, latest: latest,
+		eng: eng, pending: pending, send: send, end: end, latest: latest,
 		// Without the monotonic clock, which stops on some systems while the
 		// machine sleeps, so a sleep shows on each.
 		now:     func() time.Time { return now().Round(0) },
@@ -124,9 +127,10 @@ func newCoreEvents(eng eventsEngine, pending func() []control.Approval, send fun
 
 // startCoreEvents sends the notifications of the run of eng until ctx ends or
 // stop is called; stop returns once nothing more is sent. It may be called more
-// than once.
+// than once. The queue must not be reviewing anything yet.
 func startCoreEvents(ctx context.Context, eng *engine.Engine, queue *approvals, notes *notifications) (e *coreEvents, stop func()) {
-	e = newCoreEvents(eng, queue.Pending, notes.SendOwn, notes.history.Latest, time.Now)
+	e = newCoreEvents(eng, queue.Pending, notes.SendOwn, notes.End, notes.history.Latest, time.Now)
+	queue.onEnd = e.asked // to look again: what has gone is pushed no more
 	ctx, cancel := context.WithCancel(ctx)
 	states, unsubscribe := eng.Events().Subscribe(eventBuffer)
 	ticker := time.NewTicker(eventsLook)
@@ -140,7 +144,7 @@ func startCoreEvents(ctx context.Context, eng *engine.Engine, queue *approvals, 
 	})
 }
 
-// asked says that a request may have been queued.
+// asked says that a request may have been queued, or have left the queue.
 func (e *coreEvents) asked() {
 	select {
 	case e.requests <- struct{}{}:
@@ -279,7 +283,8 @@ func (e *coreEvents) tell(n notify.Notification) {
 func projectLink(name string) string { return "/projects/" + url.PathEscape(name) }
 
 // tellRequests tells of the requests that wait and were not told of. One that
-// was answered or withdrawn meanwhile has left the queue.
+// was answered or withdrawn meanwhile has left the queue, and if it was told of
+// a push that is still tried is tried no more.
 func (e *coreEvents) tellRequests() {
 	waiting := map[string]bool{}
 	for _, a := range e.pending() {
@@ -289,11 +294,28 @@ func (e *coreEvents) tellRequests() {
 			continue
 		}
 		e.tell(notify.Notification{
-			Event: notify.EventRequests, Title: approvalSummary(a), Priority: notify.High,
+			ID: requestID(a.ID), Event: notify.EventRequests, Title: approvalSummary(a), Priority: notify.High,
 			Link: "/approve/" + url.PathEscape(a.ID), Approval: a.ID, Expires: expires,
 		})
 	}
+	for id := range e.told {
+		if !waiting[id] {
+			e.end(requestID(id))
+		}
+	}
 	e.told = waiting
+}
+
+// requestID is the ID of the notification of the approval id.
+func requestID(id string) string { return "request:" + id }
+
+// changeID is the ID of the notification of a change of the project's
+// .nearhostrc to the version with the hash sha. The history knows it, so each
+// version is told once, however often the core starts while it waits. The quotes
+// keep the two apart, whatever they hold.
+func changeID(name, sha string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q", name, sha))
+	return "change:" + hex.EncodeToString(sum[:16])
 }
 
 // approvalExpires is when a stops waiting for an answer.
@@ -404,7 +426,7 @@ func (e *coreEvents) sync() {
 	}
 	for name := range e.changes {
 		if _, ok := cfg.Project(name); !ok {
-			delete(e.changes, name)
+			e.endChange(name)
 		}
 	}
 	for name := range e.servers {
@@ -517,19 +539,29 @@ func (e *coreEvents) server(name string) {
 	}
 }
 
+// endChange forgets the change of the project's .nearhostrc that the user was
+// told of, if any, and has it pushed no more.
+func (e *coreEvents) endChange(name string) {
+	if sha, ok := e.changes[name]; ok {
+		delete(e.changes, name)
+		e.end(changeID(name, sha))
+	}
+}
+
 // change tells of a project's .nearhostrc that waits for approval in st, once
 // for each version of the file.
 func (e *coreEvents) change(name string, st engine.ProjectStatus) {
 	switch {
 	case st.Pending != nil && e.changes[name] != st.Pending.SHA256:
+		e.endChange(name)
 		e.changes[name] = st.Pending.SHA256
 		e.tell(notify.Notification{
-			Event: notify.EventRequests, Title: name + " wants to change its routes", Priority: notify.High,
+			ID: changeID(name, st.Pending.SHA256), Event: notify.EventRequests, Title: name + " wants to change its routes", Priority: notify.High,
 			Link: "/change/" + url.PathEscape(name),
 		})
 	case st.Pending == nil && st.State == engine.StateRunning && st.Notice == "":
 		// Answered or taken back. A start that has yet to read the file, or a
 		// read that failed, says nothing about it.
-		delete(e.changes, name)
+		e.endChange(name)
 	}
 }
