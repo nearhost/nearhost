@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/nearhost/nearhost/internal/report"
 )
 
 // browserSub is a subscription as a browser gives it: a fresh key on P-256 and
@@ -51,12 +53,34 @@ func must(t *testing.T, err error) {
 	}
 }
 
+// held is what s holds for a device, from a file it can read.
+func held(t *testing.T, s *PushStore, deviceID string) PushDevice {
+	t.Helper()
+	d, err := s.Device(deviceID)
+	must(t, err)
+	return d
+}
+
+// wantPushFile fails the test unless err is a notify.push-file report that
+// names the file and says what deleting it does.
+func wantPushFile(t *testing.T, err error, path string) {
+	t.Helper()
+	m, ok := report.As(err)
+	if !ok || m.Code != report.NotifyPushFile {
+		t.Fatalf("err = %v, want a %s error", err, report.NotifyPushFile)
+	}
+	if !strings.Contains(m.Title, path) || len(m.Fix) != 1 || !strings.Contains(m.Fix[0].Text, "turn notifications on again") {
+		t.Fatalf("message %q, fix %+v: want the file named and what deleting it does", m.Title, m.Fix)
+	}
+}
+
 func TestCheckEndpoint(t *testing.T) {
 	for _, raw := range []string{
 		"https://web.push.apple.com/x",
 		"https://fcm.googleapis.com/fcm/send/x",
 		"https://updates.push.services.mozilla.com/wpush/v2/x",
 		"https://db5p.notify.windows.com/w/?token=x",
+		"https://WEB.Push.Apple.com/x",
 	} {
 		if err := CheckEndpoint(raw); err != nil {
 			t.Errorf("CheckEndpoint(%q) = %v, want nil", raw, err)
@@ -77,6 +101,14 @@ func TestCheckEndpoint(t *testing.T) {
 		"https://[fe80::1%25.push.apple.com]/x",
 		"https://web.push.apple.com/" + strings.Repeat("x", 2048),
 		"https://evil.dev/%zz-secret",
+		// Lower-casing makes these look like a push service, but the HTTP
+		// client would dial another domain.
+		"https://fcm.googleapİs.com/x",
+		"https://fcm.googleap%C4%B0s.com/x",
+		"https://a.notify.wİndows.com/x",
+		"https://a.puſh.apple.com/x",
+		"https://\u212A.push.apple.com/x",
+		"https://web.push.apple.com./x",
 	} {
 		err := CheckEndpoint(raw)
 		if err == nil {
@@ -122,7 +154,7 @@ func TestSubscribeRefusesBadKeys(t *testing.T) {
 			sub := good
 			change(&sub)
 			wantInvalid(t, s.Subscribe("phone", sub))
-			if s.Device("phone").Sub != nil {
+			if held(t, s, "phone").Sub != nil {
 				t.Fatal("the subscription was kept")
 			}
 		})
@@ -144,7 +176,7 @@ func TestSubscribeConfirmsAndIsKept(t *testing.T) {
 	public, err := s.PublicKey()
 	must(t, err)
 
-	d := OpenPushStore(path, c.now).Device("phone")
+	d := held(t, OpenPushStore(path, c.now), "phone")
 	if d.DeviceID != "phone" || d.Sub == nil || *d.Sub != sub {
 		t.Fatalf("device = %+v", d)
 	}
@@ -206,36 +238,36 @@ func TestSettingsSurviveUnsubscribeAndGone(t *testing.T) {
 	want := Settings{Off: []string{"site.down"}, Muted: []Mute{{Source: leto, App: "backup"}, {Source: leto, All: true}}}
 	must(t, s.SetSettings("phone", want))
 	// Settings need no key, and a device may set them before it subscribes.
-	if d := s.Device("phone"); d.Sub != nil || !reflect.DeepEqual(d.Settings, want) {
+	if d := held(t, s, "phone"); d.Sub != nil || !reflect.DeepEqual(d.Settings, want) {
 		t.Fatalf("device = %+v", d)
 	}
 
 	must(t, s.Subscribe("phone", browserSub(t, oldEndpoint)))
 	must(t, s.Unsubscribe("phone"))
-	if d := OpenPushStore(path, c.now).Device("phone"); d.Sub != nil || !d.Confirmed.IsZero() || d.Key != "" || !reflect.DeepEqual(d.Settings, want) {
+	if d := held(t, OpenPushStore(path, c.now), "phone"); d.Sub != nil || !d.Confirmed.IsZero() || d.Key != "" || !reflect.DeepEqual(d.Settings, want) {
 		t.Fatalf("after Unsubscribe, device = %+v", d)
 	}
 
 	must(t, s.Subscribe("phone", browserSub(t, newEndpoint)))
 	must(t, s.Gone("phone", newEndpoint))
-	if d := OpenPushStore(path, c.now).Device("phone"); d.Sub != nil || !reflect.DeepEqual(d.Settings, want) {
+	if d := held(t, OpenPushStore(path, c.now), "phone"); d.Sub != nil || !reflect.DeepEqual(d.Settings, want) {
 		t.Fatalf("after Gone, device = %+v", d)
 	}
 }
 
 func TestDeviceIsACopy(t *testing.T) {
 	s, _, _ := tempPush(t)
-	if d := s.Device("nobody"); d.DeviceID != "nobody" || d.Settings.Off == nil || d.Settings.Muted == nil {
+	if d := held(t, s, "nobody"); d.DeviceID != "nobody" || d.Settings.Off == nil || d.Settings.Muted == nil {
 		t.Fatalf("an unknown device = %+v, want its ID and empty lists", d)
 	}
 	set := Settings{Off: []string{"site.down"}}
 	must(t, s.SetSettings("phone", set))
 	must(t, s.Subscribe("phone", browserSub(t, newEndpoint)))
 	set.Off[0] = "changed by the caller"
-	d := s.Device("phone")
+	d := held(t, s, "phone")
 	d.Settings.Off[0] = "changed by the caller"
 	d.Sub.Endpoint = "changed by the caller"
-	if d := s.Device("phone"); d.Settings.Off[0] != "site.down" || d.Sub.Endpoint != newEndpoint {
+	if d := held(t, s, "phone"); d.Settings.Off[0] != "site.down" || d.Sub.Endpoint != newEndpoint {
 		t.Fatalf("a caller changed the store: %+v", d)
 	}
 }
@@ -246,30 +278,30 @@ func TestSubscriptionResult(t *testing.T) {
 
 	must(t, s.Result("phone", oldEndpoint, ""))
 	sent := c.t
-	if d := s.Device("phone"); !d.LastPush.Equal(sent) || d.LastError != "" {
+	if d := held(t, s, "phone"); !d.LastPush.Equal(sent) || d.LastError != "" {
 		t.Fatalf("after a push, device = %+v", d)
 	}
 
 	c.t = c.t.Add(1)
 	must(t, s.Result("phone", oldEndpoint, "403 Forbidden"))
-	if d := OpenPushStore(path, c.now).Device("phone"); !d.LastPush.Equal(sent) || d.LastError != "403 Forbidden" {
+	if d := held(t, OpenPushStore(path, c.now), "phone"); !d.LastPush.Equal(sent) || d.LastError != "403 Forbidden" {
 		t.Fatalf("after a failure, device = %+v; LastPush is the last one accepted", d)
 	}
 
 	// Confirming the same address says nothing about the error; a new one
 	// starts clean.
-	must(t, s.Subscribe("phone", *s.Device("phone").Sub))
-	if got := s.Device("phone").LastError; got != "403 Forbidden" {
+	must(t, s.Subscribe("phone", *held(t, s, "phone").Sub))
+	if got := held(t, s, "phone").LastError; got != "403 Forbidden" {
 		t.Fatalf("after confirming, LastError = %q", got)
 	}
 	must(t, s.Subscribe("phone", browserSub(t, newEndpoint)))
 	must(t, s.Result("phone", oldEndpoint, "a late answer for the old address"))
-	if got := s.Device("phone").LastError; got != "" {
+	if got := held(t, s, "phone").LastError; got != "" {
 		t.Fatalf("on a new address, LastError = %q", got)
 	}
 
 	must(t, s.Result("nobody", newEndpoint, "x"))
-	if d := s.Device("nobody"); d.LastError != "" {
+	if d := held(t, s, "nobody"); d.LastError != "" {
 		t.Fatalf("a result made a device: %+v", d)
 	}
 }
@@ -279,7 +311,7 @@ func TestGoneKeepsANewerSubscription(t *testing.T) {
 	must(t, s.Subscribe("phone", browserSub(t, oldEndpoint)))
 	must(t, s.Subscribe("phone", browserSub(t, newEndpoint)))
 	must(t, s.Gone("phone", oldEndpoint))
-	if d := s.Device("phone"); d.Sub == nil || d.Sub.Endpoint != newEndpoint {
+	if d := held(t, s, "phone"); d.Sub == nil || d.Sub.Endpoint != newEndpoint {
 		t.Fatalf("device = %+v, want the newer subscription", d)
 	}
 	must(t, s.Gone("nobody", newEndpoint))
@@ -305,7 +337,7 @@ func TestSubscribedDropsUnpaired(t *testing.T) {
 	if strings.Contains(string(data), "lost") {
 		t.Fatal("the unpaired device is still in the file")
 	}
-	if d := OpenPushStore(path, c.now).Device("quiet"); len(d.Settings.Off) != 1 {
+	if d := held(t, OpenPushStore(path, c.now), "quiet"); len(d.Settings.Off) != 1 {
 		t.Fatalf("a paired device without a subscription lost its settings: %+v", d)
 	}
 }
@@ -317,6 +349,8 @@ func TestBadPushFileIsAnError(t *testing.T) {
 		"wrong shape":  `["hidden-key"]`,
 		"half a pair":  `{"private":"hidden-key"}`,
 		"a bad device": `{"devices":{"phone":{"confirmed":"hidden-key"}}}`,
+		"null":         " null\n",
+		"a number":     "7",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _, path := tempPush(t)
@@ -326,24 +360,24 @@ func TestBadPushFileIsAnError(t *testing.T) {
 			_, keyErr := s.PublicKey()
 			_, _, pairErr := s.Keys()
 			_, listErr := s.Subscribed(nil)
+			_, deviceErr := s.Device("phone")
 			for method, err := range map[string]error{
 				"PublicKey":   keyErr,
 				"Keys":        pairErr,
 				"Subscribed":  listErr,
+				"Device":      deviceErr,
 				"Subscribe":   s.Subscribe("phone", browserSub(t, newEndpoint)),
 				"Unsubscribe": s.Unsubscribe("phone"),
 				"SetSettings": s.SetSettings("phone", Settings{}),
 				"Result":      s.Result("phone", newEndpoint, ""),
 				"Gone":        s.Gone("phone", newEndpoint),
 			} {
-				if err == nil {
-					t.Errorf("%s: no error", method)
-				} else if !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "hidden-key") {
-					t.Errorf("%s: error must name the file and not quote it: %v", method, err)
-				}
-			}
-			if d := s.Device("phone"); d.Sub != nil {
-				t.Errorf("Device = %+v, want an empty one", d)
+				t.Run(method, func(t *testing.T) {
+					wantPushFile(t, err, path)
+					if m, _ := report.As(err); m.Cause != nil || strings.Contains(err.Error(), "hidden-key") {
+						t.Errorf("the error quotes the file: %v, cause %v", err, m.Cause)
+					}
+				})
 			}
 			data, err := os.ReadFile(path)
 			must(t, err)
@@ -351,6 +385,17 @@ func TestBadPushFileIsAnError(t *testing.T) {
 				t.Errorf("the file was changed to %q", data)
 			}
 		})
+	}
+}
+
+func TestUnreadablePushFileIsAnError(t *testing.T) {
+	// A directory is there but can't be read as a file, on every system.
+	s, _, path := tempPush(t)
+	must(t, os.MkdirAll(path, 0o700))
+	_, err := s.Device("phone")
+	wantPushFile(t, err, path)
+	if m, _ := report.As(err); m.Cause == nil {
+		t.Error("the error does not say why the file can't be read")
 	}
 }
 

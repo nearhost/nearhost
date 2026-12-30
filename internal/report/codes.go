@@ -252,6 +252,7 @@ const (
 	SetupRateLimited           Code = "setup.rate-limited"
 	SetupProposalEnded         Code = "setup.proposal-ended"
 	NotifyInvalid              Code = "notify.invalid"
+	NotifyPushFile             Code = "notify.push-file"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -534,6 +535,7 @@ var catalogRows = []catalogRow{
 	{SetupRateLimited, Error, 429, "A device made too many requests to Nearhost's API in a short time, so it must wait."},
 	{SetupProposalEnded, Warning, 0, "Nearhost saved a project for an agent's proposal that had stopped waiting, so the agent never heard back."},
 	{NotifyInvalid, Error, 400, "A notification was refused because one of its fields is missing or not allowed."},
+	{NotifyPushFile, Error, 500, "Nearhost could not read or understand push.json, which holds the push keys and subscriptions, so it left the file as it is."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is a different release from this copy."},

@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"encoding/base64"
 	"encoding/json"
@@ -91,17 +92,25 @@ func (s *PushStore) load() error {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return fmt.Errorf("read %s: %w", s.path, err)
-	// The decoder's error is left out: it can quote the file, which holds the
-	// private key.
-	case json.Unmarshal(data, d) != nil, (d.Public == "") != (d.Private == ""):
-		return fmt.Errorf("%s can't be understood, so it is left as it is. Deleting it means every device has to turn notifications on again.", s.path)
+		return s.fileError("Nearhost can't read %s.", err)
+	// Unmarshal takes null without an error, so the object is checked for.
+	// Its error is left out: it can quote the file, which holds the private
+	// key.
+	case !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")), json.Unmarshal(data, d) != nil, (d.Public == "") != (d.Private == ""):
+		return s.fileError("Nearhost can't understand %s, so it is left as it is.", nil)
 	}
 	if d.Devices == nil {
 		d.Devices = map[string]PushDevice{}
 	}
 	s.data = d
 	return nil
+}
+
+// fileError says push.json can't be used; format takes its path. cause may be
+// nil.
+func (s *PushStore) fileError(format string, cause error) error {
+	return report.Errorf(report.NotifyPushFile, format, s.path).Wrap(cause).
+		Then("Repair the file, or delete it: every device then has to turn notifications on again.")
 }
 
 // save writes d and then holds it. A change that could not be saved is not
@@ -132,12 +141,9 @@ func (s *PushStore) put(device PushDevice) error {
 }
 
 // device is what is held for deviceID, sharing nothing with the store. The
-// caller holds s.mu.
+// caller holds s.mu and has loaded the file.
 func (s *PushStore) device(deviceID string) PushDevice {
-	var d PushDevice
-	if s.data != nil {
-		d = s.data.Devices[deviceID]
-	}
+	d := s.data.Devices[deviceID]
 	d.DeviceID = deviceID
 	if d.Sub != nil {
 		sub := *d.Sub
@@ -278,14 +284,16 @@ func (s *PushStore) SetSettings(deviceID string, v Settings) error {
 	})
 }
 
-// Device returns what is held for deviceID. A device that is not held, or a
-// file that can't be read, gives one with no subscription and no choices; the
-// methods that return an error say why.
-func (s *PushStore) Device(deviceID string) PushDevice {
+// Device returns what is held for deviceID. A device that is not held has no
+// subscription and no choices. A file that can't be read is an error, so it
+// is not taken for a device with nothing muted.
+func (s *PushStore) Device(deviceID string) (PushDevice, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.load()
-	return s.device(deviceID)
+	if err := s.load(); err != nil {
+		return PushDevice{}, err
+	}
+	return s.device(deviceID), nil
 }
 
 // Subscribed returns the devices in paired that take pushes, in that order,
@@ -319,9 +327,11 @@ const googlePush = "fcm.googleapis.com"
 
 var pushDomains = []string{".push.apple.com", ".push.services.mozilla.com", ".notify.windows.com"}
 
-// hostName is a DNS name. It keeps out an address with a zone, such as
-// [fe80::1%25.push.apple.com], which would end like a push service.
-var hostName = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+$`)
+// hostName is a DNS name in ASCII, which takes no port and no IPv6 address. It
+// is matched before the name is lower-cased: lower-casing turns İ into i, but
+// the HTTP client would dial the name as written, which is another domain.
+// (?i) is not used, as it also matches ſ and the Kelvin sign.
+var hostName = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
 
 // CheckEndpoint refuses, with a notify.invalid error, an address that is not
 // https on a browser's push service, so that the core can't be made to call
@@ -329,11 +339,9 @@ var hostName = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+$`)
 func CheckEndpoint(raw string) error {
 	if len(raw) <= maxLink {
 		u, err := url.Parse(raw)
-		// Host differs from Hostname when the address has a port.
-		if err == nil && u.Scheme == "https" && u.User == nil && u.Host == u.Hostname() {
+		if err == nil && u.Scheme == "https" && u.User == nil && hostName.MatchString(u.Host) {
 			host := strings.ToLower(u.Host)
-			underDomain := slices.ContainsFunc(pushDomains, func(d string) bool { return strings.HasSuffix(host, d) })
-			if host == googlePush || underDomain && hostName.MatchString(host) {
+			if host == googlePush || slices.ContainsFunc(pushDomains, func(d string) bool { return strings.HasSuffix(host, d) }) {
 				return nil
 			}
 		}
