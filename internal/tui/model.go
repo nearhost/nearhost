@@ -540,6 +540,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.treeRemoved(msg)
 	case notifiedMsg:
 		return m, m.gotNotification(msg.n)
+	case linkFailedMsg:
+		return m, m.linkFailed(msg)
 	case notificationsReadMsg:
 		return m, m.notificationsRead(msg)
 	case passAnsweredMsg:

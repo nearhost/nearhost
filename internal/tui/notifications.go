@@ -204,7 +204,31 @@ func (f *notificationsForm) enter() tea.Cmd {
 		}
 		to = base + to
 	}
-	return f.m.openWith(to, f.m.b.Open)
+	return func() tea.Msg {
+		if err := f.m.b.Open(to); err != nil {
+			return linkFailedMsg{f, to, err}
+		}
+		return nil
+	}
+}
+
+// linkFailedMsg says that the link url of a notification in form could not be
+// opened.
+type linkFailedMsg struct {
+	form *notificationsForm
+	url  string
+	err  error
+}
+
+// linkFailed says so on the form the link was opened from, or once that is
+// closed among the news of Home: it is none of the selected row's.
+func (m *Model) linkFailed(msg linkFailedMsg) tea.Cmd {
+	warning := report.Warnf(report.InterfaceOpenFailed, "Could not open %s: %s", msg.url, msg.err).Wrap(msg.err)
+	if m.form != msg.form {
+		return m.warn(homeKey, warning)
+	}
+	msg.form.err = warning.Title
+	return nil
 }
 
 // markRead marks all read, which shows at once, and tells the core.

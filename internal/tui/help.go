@@ -106,9 +106,10 @@ type helpGroup struct {
 
 // helpGroups are every key of the main screen, in four columns. Two
 // columns hold the first two and the last two: the mouse's long group sits
-// over the short nearhost one, so the help still fits 20 rows.
+// over the short nearhost one, so the help still fits 20 rows. A longer
+// description can widen its group, and then four columns take a wider window.
 var helpGroups = []helpGroup{
-	{"move · mouse", bindings([]footerItem{{"j/k", "up and down"}, {"h/esc", "home, clear filter"}, {"tab", "routes, rows"}, {"/", "filter by name"},
+	{"move · mouse", bindings([]footerItem{{"j/k", "up and down"}, {"h/esc", "home, no filter"}, {"tab", "routes, rows"}, {"/", "filter by name"},
 		{"drag", "copy text"}, {"2click", "copy a word"}, {"2click", "open a row"}, {"click", "open an address"},
 		{"wheel", "scroll or move"}})},
 	{"nearhost", bindings([]footerItem{{"n", "add project"}, {"p", "review request"}, {"N", "notifications"}, {"A", "always allow"}, {"l", "full-screen log"}, {"?", "close help"}, {"q", "quit"}})},

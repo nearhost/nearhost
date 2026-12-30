@@ -84,6 +84,22 @@ func TestHelpOverlayNoCutDescriptions(t *testing.T) {
 	}
 }
 
+// At 104 cells the groups sit side by side, so that the help leaves the body in
+// view in a window of 20 rows. A longer description in any would end that.
+func TestHelpSideBySideAt104(t *testing.T) {
+	f := newFake(t, sampleConfig())
+	f.inbox = inboxOf()
+	m := New(f, "/work/here")
+	m.Update(tea.WindowSizeMsg{Width: 104, Height: 20})
+	press(m, "?")
+	if n := len(helpColumns(m.width)); n != 4 {
+		t.Errorf("%d columns, want 4", n)
+	}
+	if m.helpHidesBody() {
+		t.Errorf("the help hides the body:\n%s", screen(m))
+	}
+}
+
 // The home screen with the help open fits the window, at the documented
 // minimum too, where the help takes the body's place.
 func TestHomeHelpFits(t *testing.T) {
