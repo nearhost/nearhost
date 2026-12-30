@@ -29,6 +29,7 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // pushSecret stands for the part of an endpoint that must not be shown.
@@ -114,7 +115,7 @@ func (s *pushServer) push(t *testing.T, n Notification) pushed {
 	t.Helper()
 	outcome, err := s.pusher(t).Push(context.Background(), s.sub, n)
 	if outcome != Took || err != nil {
-		t.Fatalf("Push = %d, %v; want Took", outcome, err)
+		t.Fatalf("Push = %d, %s; want Took", outcome, shown(err))
 	}
 	return s.only(t)
 }
@@ -215,14 +216,17 @@ func TestPushDropsALinkTooLongToCarry(t *testing.T) {
 		n := Notification{ID: "1", Title: "t", Body: body, Link: "https://app.test/?" + strings.Repeat("&", 2000), Priority: Normal}
 		outcome, err := s.pusher(t).Push(context.Background(), s.sub, n)
 		if outcome != Took || err != nil {
-			t.Fatalf("Push = %d, %v; want Took", outcome, err)
+			t.Fatalf("Push = %d, %s; want Took", outcome, shown(err))
 		}
 		got, data := payloadOf(t, s, s.requests()[len(s.requests())-1])
 		if got.Link != "" || got.Title != "t" || len(data) > 3800 {
 			t.Errorf("payload of %d bytes with a link of %d, want the link left out", len(data), len(got.Link))
 		}
-		if len(body) < 100 && (got.Body != body || got.Cut) {
-			t.Errorf("body = %q, cut %t; want %q whole", got.Body, got.Cut, body)
+		if len(body) < 100 && got.Body != body {
+			t.Errorf("body = %q, want %q whole", got.Body, body)
+		}
+		if !got.Cut {
+			t.Errorf("body of %d bytes: not marked cut though the link was left out", len(body))
 		}
 	}
 }
@@ -238,6 +242,7 @@ func TestPushHeaders(t *testing.T) {
 		{Normal, time.Time{}, "normal", "86400"},
 		{Low, time.Time{}, "normal", "86400"},
 		{Normal, now.Add(90*time.Minute + 500*time.Millisecond), "normal", "5400"},
+		{Normal, now.Add(48 * time.Hour), "normal", "86400"},
 	} {
 		s := newPushServer(t)
 		got := s.push(t, Notification{ID: "1", Title: "t", Priority: test.priority, Expires: test.expires})
@@ -284,15 +289,39 @@ func checkVAPID(t *testing.T, header string, s *pushServer) {
 	}
 }
 
+func TestPushWithoutAClock(t *testing.T) {
+	s := newPushServer(t)
+	p := s.pusher(t)
+	p.Now = nil
+	outcome, err := p.Push(context.Background(), s.sub, Notification{ID: "1", Title: "t", Expires: time.Now().Add(time.Hour)})
+	if outcome != Took || err != nil {
+		t.Fatalf("Push = %d, %s; want Took", outcome, shown(err))
+	}
+	if ttl, _ := strconv.Atoi(s.only(t).header.Get("TTL")); ttl < 3500 || ttl > 3600 {
+		t.Errorf("TTL = %d, want about an hour", ttl)
+	}
+}
+
 func TestPushAfterExpiry(t *testing.T) {
 	now := newClock().now()
 	for _, expires := range []time.Time{now, now.Add(-time.Hour)} {
 		s := newPushServer(t)
 		outcome, err := s.pusher(t).Push(context.Background(), s.sub, Notification{ID: "1", Title: "t", Expires: expires})
 		if outcome != Refused || err == nil || len(s.requests()) != 0 {
-			t.Errorf("expired %v ago: Push = %d, %v with %d requests; want Refused and none", now.Sub(expires), outcome, err, len(s.requests()))
+			t.Errorf("expired %v ago: Push = %d, %s with %d requests; want Refused and none", now.Sub(expires), outcome, shown(err), len(s.requests()))
 		}
 	}
+}
+
+// shown is err for a failure message, unless it holds the endpoint's secret.
+func shown(err error) string {
+	if err == nil {
+		return "no error"
+	}
+	if strings.Contains(visible(safetext.Line(err.Error())), pushSecret[:8]) {
+		return "an error holding the secret"
+	}
+	return strconv.Quote(err.Error())
 }
 
 // wantSafe fails the test unless err is fit to show: it has no part of the
@@ -300,18 +329,18 @@ func TestPushAfterExpiry(t *testing.T) {
 func wantSafe(t *testing.T, err error) {
 	t.Helper()
 	switch text := err.Error(); {
-	case strings.Contains(text, pushSecret[:8]):
+	case strings.Contains(visible(safetext.Line(text)), pushSecret[:8]):
 		t.Error("the error holds the endpoint's secret")
 	case strings.ContainsFunc(text, unicode.IsControl) || !utf8.ValidString(text):
-		t.Errorf("the error has control characters or bad UTF-8: %q", text)
+		t.Errorf("the error has control characters or bad UTF-8: %s", shown(err))
 	case len(text) > 300:
-		t.Errorf("the error is %d bytes: %q", len(text), text)
+		t.Errorf("the error is %d bytes: %s", len(text), shown(err))
 	}
 }
 
 func TestPushOutcomes(t *testing.T) {
 	for status, want := range map[int]Outcome{
-		201: Took, 404: Gone, 410: Gone, 429: Retry, 500: Retry, 503: Retry, 400: Refused, 403: Refused,
+		200: Took, 201: Took, 202: Took, 404: Gone, 410: Gone, 429: Retry, 500: Retry, 503: Retry, 400: Refused, 403: Refused,
 	} {
 		s := newPushServer(t)
 		s.status, s.reply = status, "BadJwtToken"
@@ -321,7 +350,7 @@ func TestPushOutcomes(t *testing.T) {
 		}
 		if want == Took {
 			if err != nil {
-				t.Errorf("status %d: %v", status, err)
+				t.Errorf("status %d: %s", status, shown(err))
 			}
 			continue
 		}
@@ -331,7 +360,7 @@ func TestPushOutcomes(t *testing.T) {
 		}
 		wantSafe(t, err)
 		if text := err.Error(); !strings.Contains(text, strconv.Itoa(status)) || !strings.Contains(text, "BadJwtToken") {
-			t.Errorf("status %d: error %q, want the status and the reply", status, text)
+			t.Errorf("status %d: error %s, want the status and the reply", status, shown(err))
 		}
 	}
 }
@@ -343,6 +372,9 @@ func TestPushQuotesLittleOfTheReply(t *testing.T) {
 		"whole endpoint": {"no such subscription: ENDPOINT", ""},
 		"token alone":    {"unknown token " + pushSecret, ""},
 		"token late":     {strings.Repeat("a", 190) + pushSecret, ""},
+		"control within": {"unknown secr\x01et-device-token", ""},
+		"joiner within":  {"unknown secr\u200det-device-token", ""},
+		"truncated":      {"unknown token " + pushSecret[:8] + "...", ""},
 		"empty":          {"", ""},
 	} {
 		s := newPushServer(t)
@@ -357,7 +389,7 @@ func TestPushQuotesLittleOfTheReply(t *testing.T) {
 			want += ": " + test.want
 		}
 		if err.Error() != want {
-			t.Errorf("%s: error %q, want %q", name, err, want)
+			t.Errorf("%s: error %s, want %q", name, shown(err), want)
 		}
 	}
 }
@@ -382,9 +414,84 @@ func TestPushThatCantConnect(t *testing.T) {
 	s.Close()
 	outcome, err := p.Push(context.Background(), s.sub, Notification{ID: "1", Title: "t"})
 	if outcome != Retry || err == nil {
-		t.Fatalf("Push = %d, %v; want Retry", outcome, err)
+		t.Fatalf("Push = %d, %s; want Retry", outcome, shown(err))
 	}
 	wantSafe(t, err)
+}
+
+// A service's redirect or reply that the client can't read is quoted in the
+// client's own error, which must not be passed on.
+func TestPushDoesNotQuoteAReplyItCantRead(t *testing.T) {
+	const unreadable = "the push service couldn't be reached or gave a reply Nearhost can't read"
+	badLocation := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "://"+pushSecret)
+			w.WriteHeader(status)
+		}
+	}
+	raw := func(reply string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			io.WriteString(conn, reply)
+		}
+	}
+	for name, test := range map[string]struct {
+		handler http.HandlerFunc
+		outcome Outcome
+		want    string
+	}{
+		"302, bad Location":  {badLocation(302), Refused, "the push service answered 302 Found"},
+		"307, bad Location":  {badLocation(307), Refused, "the push service answered 307 Temporary Redirect"},
+		"malformed response": {raw(pushSecret + "\r\n\r\n"), Retry, unreadable},
+		"malformed status":   {raw("HTTP/1.1 " + pushSecret + "\r\n\r\n"), Retry, unreadable},
+		"malformed header":   {raw("HTTP/1.1 201 Created\r\n" + pushSecret + "\r\n\r\n"), Retry, unreadable},
+	} {
+		s := newPushServer(t)
+		s.Config.Handler = test.handler
+		outcome, err := s.pusher(t).Push(context.Background(), s.sub, Notification{ID: "1", Title: "t"})
+		if outcome != test.outcome || err == nil || err.Error() != test.want {
+			t.Errorf("%s: Push = %d, %s; want %d, %q", name, outcome, shown(err), test.outcome, test.want)
+		}
+		if err != nil {
+			wantSafe(t, err)
+		}
+	}
+}
+
+// A failure from before any reply holds nothing the service said, so it is
+// told.
+func TestPushSaysWhyItCantReachAService(t *testing.T) {
+	stalled := make(chan struct{})
+	for name, test := range map[string]struct {
+		change func(s *pushServer, p *Pusher)
+		want   string
+	}{
+		"closed":            {func(s *pushServer, _ *Pusher) { s.Close() }, "dial"},
+		"unknown authority": {func(_ *pushServer, p *Pusher) { p.Client = NewPushClient() }, "certificate"},
+		"timeout": {func(s *pushServer, p *Pusher) {
+			s.Config.Handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stalled })
+			p.Client.(*http.Client).Timeout = 100 * time.Millisecond
+		}, "Client.Timeout"},
+	} {
+		s := newPushServer(t)
+		p := s.pusher(t)
+		test.change(s, p)
+		outcome, err := p.Push(context.Background(), s.sub, Notification{ID: "1", Title: "t"})
+		if name == "timeout" {
+			close(stalled) // lets the server close
+		}
+		if outcome != Retry || err == nil {
+			t.Fatalf("%s: Push = %d, %s; want Retry", name, outcome, shown(err))
+		}
+		wantSafe(t, err)
+		if text := err.Error(); !strings.HasPrefix(text, "couldn't reach the push service: ") || !strings.Contains(text, test.want) {
+			t.Errorf("%s: error %s, want it to say %q", name, shown(err), test.want)
+		}
+	}
 }
 
 func TestPushWithoutKeys(t *testing.T) {
@@ -393,7 +500,7 @@ func TestPushWithoutKeys(t *testing.T) {
 	p.Keys = func() (string, string, error) { return "", "", errors.New("no keys") }
 	outcome, err := p.Push(context.Background(), s.sub, Notification{ID: "1", Title: "t"})
 	if outcome != Refused || err == nil || len(s.requests()) != 0 {
-		t.Errorf("Push = %d, %v with %d requests; want Refused and none", outcome, err, len(s.requests()))
+		t.Errorf("Push = %d, %s with %d requests; want Refused and none", outcome, shown(err), len(s.requests()))
 	}
 }
 
@@ -406,7 +513,7 @@ func TestPushWithBadSubscriptionKeys(t *testing.T) {
 	sub.P256dh = "AAAA"
 	outcome, err := p.Push(context.Background(), sub, Notification{ID: "1", Title: "t"})
 	if outcome != Refused || err == nil || len(s.requests()) != 0 {
-		t.Fatalf("Push = %d, %v with %d requests; want Refused and none", outcome, err, len(s.requests()))
+		t.Fatalf("Push = %d, %s with %d requests; want Refused and none", outcome, shown(err), len(s.requests()))
 	}
 	wantSafe(t, err)
 }
@@ -421,7 +528,7 @@ func TestPushRefusesABadEndpoint(t *testing.T) {
 		t.Errorf("Push = %d with %d requests; want Refused and none", outcome, len(s.requests()))
 	}
 	if m, ok := report.As(err); !ok || m.Code != report.NotifyInvalid {
-		t.Fatalf("error %v, want notify.invalid", err)
+		t.Fatalf("error %s, want notify.invalid", shown(err))
 	}
 	wantSafe(t, err)
 }
@@ -445,7 +552,7 @@ func TestPushFollowsNoRedirect(t *testing.T) {
 		sub.Endpoint = test.first + "/push/" + pushSecret
 		outcome, err := test.p.Push(context.Background(), sub, Notification{ID: "1", Title: "t"})
 		if outcome != Refused || err == nil || !strings.Contains(err.Error(), "302") {
-			t.Fatalf("%s: Push = %d, %v; want Refused for the 302", name, outcome, err)
+			t.Fatalf("%s: Push = %d, %s; want Refused for the 302", name, outcome, shown(err))
 		}
 		wantSafe(t, err)
 	}

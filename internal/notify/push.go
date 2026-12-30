@@ -2,10 +2,12 @@ package notify
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -25,7 +27,7 @@ type Payload struct {
 	ID       string    `json:"id"`
 	Title    string    `json:"title"`
 	Body     string    `json:"body,omitempty"`
-	Cut      bool      `json:"cut,omitempty"` // Body is shorter than the record's
+	Cut      bool      `json:"cut,omitempty"` // Body is shorter than the record's, or Link was left out
 	Link     string    `json:"link,omitempty"`
 	Priority Priority  `json:"priority"`
 	App      string    `json:"app,omitempty"`
@@ -60,13 +62,16 @@ const (
 	// as much of it as an error repeats.
 	maxReply = 4096
 	maxQuote = 200
+	// secretStart is how much of a secret's start is enough to hide the text
+	// that holds it.
+	secretStart = 8
 )
 
 // Pusher encrypts notifications and sends them to push services.
 type Pusher struct {
 	Client webpush.HTTPClient // nil is NewPushClient's
 	Keys   func() (public, private string, err error)
-	Now    func() time.Time
+	Now    func() time.Time // nil is time.Now
 
 	check func(endpoint string) error // nil is CheckEndpoint; tests replace it
 }
@@ -80,17 +85,42 @@ func NewPushClient() *http.Client {
 	}
 }
 
-// asked notes whether a request got as far as being sent, which tells a
-// network that failed from a push that could not be made.
-type asked struct {
+// watched notes what became of a request: whether it got as far as being
+// sent, which tells a network that failed from a push that could not be made,
+// and the status of the reply, which the client's error does not tell.
+type watched struct {
 	client webpush.HTTPClient
 	sent   bool
+	status int // 0 until a reply arrives
 }
 
-func (a *asked) Do(r *http.Request) (*http.Response, error) {
-	a.sent = true
-	return a.client.Do(r)
+func (w *watched) Do(r *http.Request) (*http.Response, error) {
+	w.sent = true
+	client := w.client
+	// The client fails on a redirect it can't parse before CheckRedirect is
+	// asked, so the status is seen at the transport.
+	if c, ok := client.(*http.Client); ok {
+		base := c.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		seen := *c
+		seen.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			resp, err := base.RoundTrip(r)
+			if err == nil {
+				w.status = resp.StatusCode
+			}
+			return resp, err
+		})
+		client = &seen
+	}
+	return client.Do(r)
 }
+
+// roundTrip is a function as an http.RoundTripper.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // Push sends n to sub once. The error says why it was not taken, in words fit
 // to show the user: it never holds the endpoint, which is a secret.
@@ -104,9 +134,15 @@ func (p *Pusher) Push(ctx context.Context, sub Subscription, n Notification) (Ou
 	}
 	ttl := pushTTL
 	if !n.Expires.IsZero() {
-		if ttl = n.Expires.Sub(p.Now()); ttl <= 0 {
+		now := p.Now
+		if now == nil {
+			now = time.Now
+		}
+		left := n.Expires.Sub(now())
+		if left <= 0 {
 			return Refused, errors.New("the notification has expired")
 		}
+		ttl = min(left, pushTTL)
 	}
 	public, private, err := p.Keys()
 	if err != nil {
@@ -120,7 +156,7 @@ func (p *Pusher) Push(ctx context.Context, sub Subscription, n Notification) (Ou
 	if n.Priority == High {
 		urgency = webpush.UrgencyHigh
 	}
-	client := &asked{client: p.Client}
+	client := &watched{client: p.Client}
 	if client.client == nil {
 		client.client = NewPushClient()
 	}
@@ -136,49 +172,81 @@ func (p *Pusher) Push(ctx context.Context, sub Subscription, n Notification) (Ou
 			VAPIDPrivateKey: private,
 		})
 	if err != nil {
+		if client.status != 0 {
+			return answered(client.status, "")
+		}
 		// The HTTP client's errors name the URL, so only their cause is kept.
 		var withURL *url.Error
 		if errors.As(err, &withURL) {
 			err = withURL.Err
 		}
 		if !client.sent {
-			return Refused, fmt.Errorf("couldn't make the push: %s", quote(err.Error()))
+			return Refused, failed("couldn't make the push", quote(err.Error(), sub.Endpoint))
 		}
-		return Retry, fmt.Errorf("couldn't reach the push service: %s", quote(err.Error()))
+		if !beforeReply(err) {
+			return Retry, errors.New("the push service couldn't be reached or gave a reply Nearhost can't read")
+		}
+		return Retry, failed("couldn't reach the push service", quote(err.Error(), sub.Endpoint))
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	// What can't be read is left out: the status says enough.
+	reply, _ := io.ReadAll(io.LimitReader(resp.Body, maxReply))
+	return answered(resp.StatusCode, quote(string(reply), sub.Endpoint))
+}
+
+// answered is what a reply with status means for the push; text is what the
+// service said, fit to show, or "".
+func answered(status int, text string) (Outcome, error) {
+	if status >= 200 && status < 300 {
 		return Took, nil
 	}
-
 	outcome := Refused
 	switch {
-	case resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusGone:
+	case status == http.StatusNotFound, status == http.StatusGone:
 		outcome = Gone
-	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500:
+	case status == http.StatusTooManyRequests, status >= 500:
 		outcome = Retry
 	}
 	// The status line's own words are the server's, so they are not used.
-	message := fmt.Sprintf("the push service answered %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
-	// What can't be read is left out: the status says enough.
-	reply, _ := io.ReadAll(io.LimitReader(resp.Body, maxReply))
-	if text := quote(string(reply)); text != "" && !holdsSecret(string(reply), sub.Endpoint) {
-		message += ": " + text
+	return outcome, failed(fmt.Sprintf("the push service answered %d %s", status, http.StatusText(status)), text)
+}
+
+// failed is the error for what happened, with its detail if there is any.
+func failed(what, detail string) error {
+	if detail != "" {
+		what += ": " + detail
 	}
-	return outcome, errors.New(message)
+	return errors.New(what)
+}
+
+// beforeReply reports whether err arose before any reply, so that it can
+// quote nothing the server sent as one. Other causes can, such as the client's
+// "malformed HTTP response".
+func beforeReply(err error) bool {
+	var op *net.OpError
+	var dns *net.DNSError
+	var certificate *tls.CertificateVerificationError
+	var timeout net.Error
+	return errors.As(err, &op) && op.Op == "dial" || errors.As(err, &dns) ||
+		errors.As(err, &certificate) || errors.As(err, &timeout) && timeout.Timeout()
 }
 
 // quote makes text from outside fit for an error: one printable line of at
-// most maxQuote bytes.
-func quote(text string) string {
-	text = safetext.Line(strings.ToValidUTF8(text, ""))
-	text = text[:min(len(text), maxQuote)]
+// most maxQuote bytes, or "" if it repeats the secret of endpoint.
+func quote(text, endpoint string) string {
+	clean := safetext.Line(strings.ToValidUTF8(text, ""))
+	// Cleaning can rejoin a secret split by a control character, and what
+	// doesn't show can split one too.
+	if holdsSecret(text, endpoint) || holdsSecret(visible(clean), endpoint) {
+		return ""
+	}
 	// Drops the character the limit fell within.
-	return strings.ToValidUTF8(text, "")
+	return strings.ToValidUTF8(clean[:min(len(clean), maxQuote)], "")
 }
 
-// holdsSecret reports whether text repeats the secret part of endpoint: the
-// end of its path, or a value of its query.
+// holdsSecret reports whether text repeats a secret part of endpoint, the end
+// of its path or a value of its query, or as much of the start of one as
+// secretStart bytes.
 func holdsSecret(text, endpoint string) bool {
 	u, err := url.Parse(endpoint)
 	if err != nil {
@@ -192,14 +260,17 @@ func holdsSecret(text, endpoint string) bool {
 	for _, values := range u.Query() { // and decoded
 		secrets = append(secrets, values...)
 	}
-	// A short one is a fixed word of the service's, such as "w".
-	return slices.ContainsFunc(secrets, func(s string) bool { return len(s) >= 8 && strings.Contains(text, s) })
+	// A shorter one is a fixed word of the service's, such as "w".
+	return slices.ContainsFunc(secrets, func(s string) bool {
+		return len(s) >= secretStart && strings.Contains(text, s[:secretStart])
+	})
 }
 
 // payload is n as a push carries it, in at most maxPayload bytes. The body is
 // cut to make room, measured as JSON, which escapes some characters into
 // several bytes. A link can't be cut, so one that leaves no room even beside
-// an empty body is left out: the app still has it in the history.
+// an empty body is left out and the payload marked cut: the app still has it
+// in the history.
 func payload(n Notification) ([]byte, error) {
 	p := Payload{
 		V: 1, ID: n.ID, Title: n.Title, Body: n.Body, Link: n.Link, Priority: n.Priority, App: n.App,
@@ -223,10 +294,11 @@ func payload(n Notification) ([]byte, error) {
 	if len(body) > 0 {
 		cutTo(0)
 	}
-	if over() {
-		p.Link = ""
+	left := false // the link was left out
+	if over() && p.Link != "" {
+		p.Link, left = "", true
 	}
-	p.Body, p.Cut = n.Body, false
+	p.Body, p.Cut = n.Body, left
 	if len(body) > 0 && over() {
 		// The first length that is too long; the one before it fits.
 		long := sort.Search(len(body), cutTo)
