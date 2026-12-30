@@ -511,9 +511,9 @@ func (s *Server) Listen(origin, path string) error {
 	return s.serve(origin, l, &listener{path: path}, s.handler)
 }
 
-// tokenHeader is the header a request to a loopback listener carries its
+// TokenHeader is the header a request to a loopback listener carries its
 // token in.
-const tokenHeader = "X-Nearhost-Token"
+const TokenHeader = "X-Nearhost-Token"
 
 // noToken is what a request to a loopback listener without its token is
 // told. Only the skill's script reads the token file, so an old copy of it
@@ -588,7 +588,7 @@ func newToken() (string, error) {
 func requireToken(ln *listener, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		want := []byte(*ln.token.Load())
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get(tokenHeader)), want) != 1 {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(TokenHeader)), want) != 1 {
 			fail(w, http.StatusUnauthorized, report.Errorf(report.AgentNoToken, "%s", noToken))
 			return
 		}

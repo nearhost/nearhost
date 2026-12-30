@@ -259,6 +259,9 @@ const (
 	NotifyTokenExists          Code = "notify.token-exists"
 	NotifyTokenUnknown         Code = "notify.token-unknown"
 	NotifyTokenFile            Code = "notify.token-file"
+	NotifyNotPushed            Code = "notify.not-pushed"
+	NotifyPushRequired         Code = "notify.push-required"
+	NotifyTokenMade            Code = "notify.token-made"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -548,6 +551,9 @@ var catalogRows = []catalogRow{
 	{NotifyTokenExists, Error, 409, "A token that sends notifications already has the name asked for."},
 	{NotifyTokenUnknown, Error, 404, "No token that sends notifications has the name asked for."},
 	{NotifyTokenFile, Error, 500, "Nearhost could not read or understand notify-tokens.json, which holds the hashes of the tokens that send notifications, so no token works and it left the file as it is."},
+	{NotifyNotPushed, Warning, 0, "A notification was listed, but no push of it reached a device."},
+	{NotifyPushRequired, Error, 409, "A notification sent with --require-push was listed, but no push of it reached a device."},
+	{NotifyTokenMade, Info, 0, "A token that sends notifications was made, and is shown only this once."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is a different release from this copy."},
