@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -18,8 +17,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/nearhost/nearhost/internal/agentapi"
 	"github.com/nearhost/nearhost/internal/config"
@@ -38,7 +39,16 @@ var (
 	// notifySendLimit is for one Nearhost to answer a send, which it does
 	// within 10 seconds, or a call about the tokens.
 	notifySendLimit = 12 * time.Second
+	// notifyInputLimit is for a piped body that was not asked for with -: a
+	// pipe that stays open must not hold an alert back.
+	notifyInputLimit = 5 * time.Second
 )
+
+// notifyToTerminal reports whether out is a terminal. Tests replace it.
+var notifyToTerminal = func(out io.Writer) bool {
+	f, ok := out.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
 
 // notifyDataWithin is how long standard input that is a pipe has to give
 // something or close, before there is taken to be no body: cron and systemd
@@ -58,9 +68,12 @@ func newNotifyCmd() *cobra.Command {
 		Use:   "notify <title> [body]",
 		Short: "Send a notification to your devices",
 		Long: `Send a notification to your paired devices and to Nearhost's list of
-notifications. The body is the second argument, or else what is piped or
-redirected in; with - as the body it is read from standard input until that
-ends. A title over 200 characters or a body over 4,000 is cut.
+notifications. A title over 200 characters or a body over 4,000 is cut.
+
+The body is the second argument, or else what is piped or redirected in, for
+which it waits up to 5 seconds; with - as the body it waits for all of it. In
+a loop that reads its own standard input, add </dev/null to the command, so
+that it leaves the loop's lines alone.
 
   nearhost notify "Build done"
   nearhost notify "Backup failed" "Exit status 1" --priority high --app backup
@@ -131,36 +144,84 @@ func runNotifySend(cmd *cobra.Command, f notifyFlags, args []string) error {
 	return nil
 }
 
-// notifyBody is the body in standard input, or "". Unless the user asked for
-// it with -, it is never waited for on a terminal or another device, nor on a
-// pipe that gives nothing within notifyDataWithin. Only as much is read as a
-// request may hold, which is far over what a body may.
+// notifyBody is the body in standard input, or "". Only as much is read as a
+// request may hold, which is far over what a body may. With asked, for -, all
+// of it is waited for. Without, a terminal or another device is not read, and
+// a pipe is left once it has given nothing for notifyDataWithin, or has not
+// ended within notifyInputLimit.
 func notifyBody(in io.Reader, asked bool) string {
-	wait := !asked
-	if file, ok := in.(*os.File); ok && wait {
+	bounded := !asked
+	if file, ok := in.(*os.File); ok && bounded {
 		info, err := file.Stat()
 		if err != nil || info.Mode()&os.ModeCharDevice != 0 {
 			return ""
 		}
-		wait = !info.Mode().IsRegular()
+		bounded = !info.Mode().IsRegular()
 	}
-	r := bufio.NewReader(in)
-	if wait {
-		ready := make(chan struct{})
-		go func() {
-			r.Peek(1)
-			close(ready)
-		}()
+	in = io.LimitReader(in, notify.MaxRequest)
+	// What was read before an error is sent: a cut alert beats a lost one.
+	var body []byte
+	if bounded {
+		body = readWhileOpen(in)
+	} else {
+		body, _ = io.ReadAll(in)
+	}
+	return strings.TrimRight(string(wholeRunes(body)), "\r\n")
+}
+
+// readWhileOpen is what in, a pipe that may never end, gives within the
+// limits of notifyBody.
+func readWhileOpen(in io.Reader) []byte {
+	chunks, done := make(chan []byte), make(chan struct{})
+	defer close(done)
+	// A read under way when time is up is left behind: the command ends
+	// without it.
+	go func() {
+		defer close(chunks)
+		buf := make([]byte, 4096)
+		for {
+			n, err := in.Read(buf)
+			if n > 0 {
+				select {
+				case chunks <- bytes.Clone(buf[:n]):
+				case <-done:
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	var body []byte
+	first, end := time.After(notifyDataWithin), time.After(notifyInputLimit)
+	for {
 		select {
-		case <-ready:
-		case <-time.After(notifyDataWithin):
-			// The read is left behind: the command ends without it.
-			return ""
+		case chunk, more := <-chunks:
+			if !more {
+				return body
+			}
+			body, first = append(body, chunk...), nil
+		case <-first:
+			return nil
+		case <-end:
+			return body
 		}
 	}
-	// What was read before an error is sent: a cut alert beats a lost one.
-	body, _ := io.ReadAll(io.LimitReader(r, notify.MaxRequest))
-	return strings.TrimRight(string(body), "\r\n")
+}
+
+// wholeRunes is b without the start of a character at its end, which is left
+// where reading stopped in the middle of one.
+func wholeRunes(b []byte) []byte {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return b[:i]
+			}
+			break
+		}
+	}
+	return b
 }
 
 // notifyHello is what a Nearhost says of itself that matters here.
@@ -451,7 +512,9 @@ type notifySent struct {
 	Core string `json:"core"`
 }
 
-// printNotified writes to out what a Nearhost answered.
+// printNotified writes to out what a Nearhost answered: with asJSON always,
+// and otherwise for a terminal alone, as cron mails whatever is written. A
+// warning or an error says what went wrong.
 func printNotified(out io.Writer, asJSON bool, to *notifyCore, r notify.Result) error {
 	if asJSON {
 		b, err := json.Marshal(notifySent{r, to.name()})
@@ -460,6 +523,9 @@ func printNotified(out io.Writer, asJSON bool, to *notifyCore, r notify.Result) 
 		}
 		_, err = out.Write(append(escapeUnprintable(b), '\n'))
 		return err
+	}
+	if !notifyToTerminal(out) {
+		return nil
 	}
 	var err error
 	switch {

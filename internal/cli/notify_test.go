@@ -21,8 +21,20 @@ import (
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
+var realNotifyToTerminal = notifyToTerminal
+
+// atTerminal has the command take its standard output to be a terminal, or
+// not.
+func atTerminal(t *testing.T, is bool) {
+	t.Helper()
+	old := notifyToTerminal
+	notifyToTerminal = func(io.Writer) bool { return is }
+	t.Cleanup(func() { notifyToTerminal = old })
+}
+
 // notifyMachine gives the test a home with an empty ~/.nearhost, and data and
-// config directories of its own, and returns ~/.nearhost.
+// config directories of its own, and returns ~/.nearhost. The command is at a
+// terminal.
 func notifyMachine(t *testing.T) string {
 	t.Helper()
 	home := testutil.TempDir(t, "n-")
@@ -30,6 +42,7 @@ func notifyMachine(t *testing.T) string {
 		t.Setenv(name, home)
 	}
 	t.Setenv("NEARHOST_SOCKET", "")
+	atTerminal(t, true)
 	dir := filepath.Join(home, transport.AgentDir)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -695,6 +708,100 @@ func TestNotifyReadsABodyFromStandardInput(t *testing.T) {
 			t.Errorf("body has %d characters", n)
 		}
 	})
+}
+
+// cron mails whatever is written, so the line that says all went well is for a
+// terminal alone.
+func TestNotifySaysItWentWellOnATerminalOnly(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer func(http.ResponseWriter, *http.Request, notify.Input)
+		args   []string
+		code   int
+		errs   string
+	}{
+		"sent": {answer: answerResult(1, notify.ReasonDelivered)},
+		"duplicate": {answer: func(w http.ResponseWriter, _ *http.Request, in notify.Input) {
+			json.NewEncoder(w).Encode(notify.Result{ID: in.ID, Duplicate: true, Delivered: 1})
+		}},
+		"low":      {answer: answerResult(0, notify.ReasonLow)},
+		"warned":   {answer: answerResult(0, notify.ReasonNoDevices), errs: "Warning:"},
+		"required": {answer: answerResult(0, notify.ReasonNoDevices), args: []string{"--require-push"}, code: 1, errs: "Error:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := notifyMachine(t)
+			// The check itself: a test's output is no terminal.
+			notifyToTerminal = realNotifyToTerminal
+			serveSender(t, dir, "a.sock", &sendingCore{machine: "laptop", push: true, answer: tc.answer})
+			out, errText, code := runNotify(t, nil, append([]string{"notify", "Hi"}, tc.args...)...)
+			if code != tc.code || out != "" {
+				t.Fatalf("code %d, stdout %q, stderr %q", code, out, errText)
+			}
+			if tc.errs == "" && errText != "" {
+				t.Errorf("stderr = %q", errText)
+			}
+			wantText(t, errText, tc.errs)
+			out, _, _ = runNotify(t, nil, append([]string{"notify", "Hi", "--json"}, tc.args...)...)
+			if !strings.Contains(out, `"core":"laptop"`) {
+				t.Errorf("--json printed %q", out)
+			}
+		})
+	}
+}
+
+func TestNotifyNeverHangsOnAnOpenPipe(t *testing.T) {
+	// open is a pipe that gives text and is never closed.
+	open := func(t *testing.T, text []byte) *os.File {
+		r, w := pipe(t)
+		go w.Write(text)
+		return r
+	}
+	for name, tc := range map[string]struct {
+		text []byte
+		want string
+	}{
+		"a line":                  {[]byte("one\n"), "one"},
+		"half a character":        {[]byte("caf\xc3"), "caf"},
+		"half a longer character": {[]byte("a \xf0\x9f\x98"), "a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortNotifyInput(t, 500*time.Millisecond)
+			if got := sentBody(t, open(t, tc.text)); strings.TrimSpace(got) != tc.want {
+				t.Errorf("body = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// It does not wait for the limit once it has all a request may hold.
+	t.Run("more than a request holds", func(t *testing.T) {
+		shortNotifyInput(t, time.Minute)
+		got := sentBody(t, open(t, bytes.Repeat([]byte("x"), 1<<20)))
+		if n := len([]rune(got)); n != 4000 {
+			t.Errorf("body has %d characters", n)
+		}
+	})
+}
+
+func shortNotifyInput(t *testing.T, limit time.Duration) {
+	t.Helper()
+	old := notifyInputLimit
+	notifyInputLimit = limit
+	t.Cleanup(func() { notifyInputLimit = old })
+}
+
+// The end of what was read is never half a character, however it was cut.
+func TestNotifyBodyKeepsWholeCharacters(t *testing.T) {
+	// The 64 KiB end falls inside the é.
+	text := strings.Repeat("x", notify.MaxRequest-1) + "é and more"
+	if got := notifyBody(strings.NewReader(text), true); got != text[:notify.MaxRequest-1] {
+		t.Errorf("body ends %q", got[len(got)-4:])
+	}
+}
+
+func TestNotifyHelpSaysHowStandardInputIsRead(t *testing.T) {
+	out, _, code := runNotify(t, nil, "notify", "--help")
+	if code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	wantText(t, out, "piped or redirected in", "5 seconds", "- as the body it waits for all of it", "</dev/null")
 }
 
 func TestNotifyTokensWithNoCore(t *testing.T) {
