@@ -180,8 +180,8 @@ type Backend interface {
 	RemoveDocuments(id string) error
 	// Inbox is the notifications as they are now.
 	Inbox() Inbox
-	// MarkNotificationsRead marks every notification read, here at once,
-	// and returns what tells the core, which blocks. When the core refuses,
+	// MarkNotificationsRead marks every notification Inbox gives read, here at
+	// once, and returns what tells the core, which blocks. When the core refuses,
 	// that returns why, with what the core says put back.
 	MarkNotificationsRead() (tell func(ctx context.Context) error)
 }
