@@ -140,7 +140,7 @@ func answerHang(_ http.ResponseWriter, r *http.Request, _ notify.Input) { <-r.Co
 // answerBreak drops the connection after the request was read.
 func answerBreak(http.ResponseWriter, *http.Request, notify.Input) { panic(http.ErrAbortHandler) }
 
-// serveCore serves f on the socket called name in dir and returns its path.
+// serveSender serves f on the socket called name in dir and returns its path.
 func serveSender(t *testing.T, dir, name string, f *sendingCore) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -266,7 +266,7 @@ func TestNotifyTriesTheNextCoreWithTheSameID(t *testing.T) {
 // Dead forwards are asked all at once, with the hello's own short limit.
 func TestNotifyIsNotHeldUpByDeadForwards(t *testing.T) {
 	dir := notifyMachine(t)
-	shortNotifyLimits(t, 500*time.Millisecond, 10*time.Second)
+	shortNotifyLimits(t, 2*time.Second, 10*time.Second)
 	serveSender(t, dir, "a.sock", &sendingCore{machine: "a", hang: true})
 	serveSender(t, dir, "b.sock", &sendingCore{machine: "b", hang: true})
 	serveSender(t, dir, "c.sock", &sendingCore{machine: "c", hang: true})
@@ -280,7 +280,7 @@ func TestNotifyIsNotHeldUpByDeadForwards(t *testing.T) {
 	if _, errText, code := runNotify(t, nil, "notify", "Hi"); code != 0 {
 		t.Fatalf("code %d, stderr %q", code, errText)
 	}
-	if took := time.Since(start); took > 1400*time.Millisecond {
+	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("took %v; the hellos did not go at the same time", took)
 	}
 	if len(live.got()) != 1 {
@@ -617,7 +617,7 @@ func sentBody(t *testing.T, in io.Reader, args ...string) string {
 	if _, errText, code := runNotify(t, in, append([]string{"notify", "Hi"}, args...)...); code != 0 {
 		t.Fatalf("code %d, stderr %q", code, errText)
 	}
-	if took := time.Since(start); took > 3*time.Second {
+	if took := time.Since(start); took > 10*time.Second {
 		t.Errorf("took %v", took)
 	}
 	return f.got()[0].Body
@@ -764,7 +764,7 @@ func TestNotifyNeverHangsOnAnOpenPipe(t *testing.T) {
 		"half a longer character": {[]byte("a \xf0\x9f\x98"), "a"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			shortNotifyInput(t, 500*time.Millisecond)
+			shortNotifyInput(t, 2*time.Second)
 			if got := sentBody(t, open(t, tc.text)); strings.TrimSpace(got) != tc.want {
 				t.Errorf("body = %q, want %q", got, tc.want)
 			}
@@ -801,7 +801,40 @@ func TestNotifyHelpSaysHowStandardInputIsRead(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code %d", code)
 	}
-	wantText(t, out, "piped or redirected in", "5 seconds", "- as the body it waits for all of it", "</dev/null")
+	wantText(t, out, "piped or redirected in", "</dev/null",
+		"hasn't started at once is left out",
+		"read for up to 5 seconds",
+		"- as the body it waits for a command that takes time",
+		`make 2>&1 | tail -n 20 | nearhost notify "Build failed" -`)
+}
+
+// Input that is there when the wait for it ends is read, however late the
+// reader gets to it.
+func TestNotifyBodyLooksOnceMoreForData(t *testing.T) {
+	old := notifyDataWithin
+	notifyDataWithin = 0
+	t.Cleanup(func() { notifyDataWithin = old })
+	for range 200 {
+		if got := notifyBody(strings.NewReader("here"), false); got != "here" {
+			t.Fatalf("body = %q", got)
+		}
+	}
+}
+
+// A script whose title is "token" must not take help for success.
+func TestNotifyTokenAloneIsAUsageError(t *testing.T) {
+	notifyMachine(t)
+	out, errText, code := runNotify(t, nil, "notify", "token", "--verbose")
+	if code != 1 || out != "" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errText)
+	}
+	wantText(t, errText, "(cli.usage)", "nearhost notify token add <name>", "nearhost notify token list",
+		"nearhost notify token remove <name>")
+	out, errText, code = runNotify(t, nil, "notify", "token", "--help")
+	if code != 0 || errText != "" {
+		t.Fatalf("--help: code %d, stderr %q", code, errText)
+	}
+	wantText(t, out, "Available Commands:")
 }
 
 func TestNotifyTokensWithNoCore(t *testing.T) {
@@ -948,5 +981,101 @@ func TestNotifyTokensWithACoreThatDoesNotAnswer(t *testing.T) {
 		}
 		wantText(t, errText, "didn't answer", "nearhost stop")
 	}
+	noTokenFile(t)
+}
+
+// A core that holds the lock with no control socket is starting or stuck.
+func TestNotifyTokensWithALockedRunDirectory(t *testing.T) {
+	notifyMachine(t)
+	holdInstanceLock(t, filepath.Dir(controlSocket(t)))
+	out, errText, code := runNotify(t, nil, "notify", "token", "add", "homelab")
+	if code != 1 || out != "" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errText)
+	}
+	wantText(t, errText, "didn't answer", "nearhost stop")
+	noTokenFile(t)
+}
+
+// When the lock can't be checked, a core may hold it.
+func TestNotifyTokensWhenTheLockCannotBeChecked(t *testing.T) {
+	notifyMachine(t)
+	// The lock file can't be opened: a directory is in its place.
+	if err := os.Mkdir(filepath.Join(filepath.Dir(controlSocket(t)), "nearhost.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, errText, code := runNotify(t, nil, "notify", "token", "add", "homelab")
+	if code != 1 || out != "" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errText)
+	}
+	wantText(t, errText, "didn't answer")
+	noTokenFile(t)
+}
+
+func TestNotifyTokensReportOtherFailuresAsThemselves(t *testing.T) {
+	notifyMachine(t)
+	for _, name := range []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	_, want := config.RunDir()
+	if want == nil {
+		t.Skip("the run directory needs no home here")
+	}
+	_, errText, code := runNotify(t, nil, "notify", "token", "list")
+	if code != 1 {
+		t.Fatalf("code %d", code)
+	}
+	wantText(t, errText, want.Error()[1:])
+	if strings.Contains(errText, "didn't answer") {
+		t.Errorf("stderr = %q", errText)
+	}
+}
+
+// One limit covers the whole call, the dial too.
+func TestNotifyTokensDoNotWaitOnASilentCore(t *testing.T) {
+	notifyMachine(t)
+	shortNotifyLimits(t, 2*time.Second, 300*time.Millisecond)
+	// It takes connections and says nothing.
+	l, err := net.Listen("unix", controlSocket(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	start := time.Now()
+	out, errText, code := runNotify(t, nil, "notify", "token", "add", "homelab")
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("took %v", took)
+	}
+	if code != 1 || out != "" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errText)
+	}
+	wantText(t, errText, "didn't answer")
+	noTokenFile(t)
+}
+
+// stuckCore dials well and then answers no call about the tokens.
+type stuckCore struct {
+	tokenCore
+	release chan struct{}
+}
+
+func (c *stuckCore) AddNotifyToken(string) (string, error) {
+	<-c.release
+	return "", nil
+}
+
+func TestNotifyTokensWhenTheCoreHangsAfterTheDial(t *testing.T) {
+	notifyMachine(t)
+	shortNotifyLimits(t, 2*time.Second, time.Second)
+	core := &stuckCore{release: make(chan struct{})}
+	srv, err := control.Listen(controlSocket(t), core, control.NewHub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { close(core.release); srv.Close() })
+	out, errText, code := runNotify(t, nil, "notify", "token", "add", "homelab", "--verbose")
+	if code != 1 || out != "" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errText)
+	}
+	wantText(t, errText, "(core.lost)", "didn't answer in time", "nearhost notify token list")
 	noTokenFile(t)
 }

@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +27,7 @@ import (
 	"github.com/nearhost/nearhost/internal/agentapi"
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
+	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
@@ -52,8 +55,12 @@ var notifyToTerminal = func(out io.Writer) bool {
 
 // notifyDataWithin is how long standard input that is a pipe has to give
 // something or close, before there is taken to be no body: cron and systemd
-// can leave one open that never gives anything.
-const notifyDataWithin = 200 * time.Millisecond
+// can leave one open that never gives anything. Tests change it.
+var notifyDataWithin = 200 * time.Millisecond
+
+// notifyLastLook is how long, once that is up, data that has arrived has to
+// be read: the reader may not have got to it yet.
+const notifyLastLook = 20 * time.Millisecond
 
 type notifyFlags struct {
 	in          notify.Input
@@ -70,14 +77,15 @@ func newNotifyCmd() *cobra.Command {
 		Long: `Send a notification to your paired devices and to Nearhost's list of
 notifications. A title over 200 characters or a body over 4,000 is cut.
 
-The body is the second argument, or else what is piped or redirected in, for
-which it waits up to 5 seconds; with - as the body it waits for all of it. In
-a loop that reads its own standard input, add </dev/null to the command, so
-that it leaves the loop's lines alone.
+The body is the second argument, or else what is piped or redirected in.
+Piped input that hasn't started at once is left out, and input that has is
+read for up to 5 seconds. With - as the body it waits for a command that takes
+time, and for all it writes. In a loop that reads its own standard input, add
+</dev/null to the command, so that it leaves the loop's lines alone.
 
   nearhost notify "Build done"
   nearhost notify "Backup failed" "Exit status 1" --priority high --app backup
-  tail -n 20 build.log | nearhost notify "Build failed" --link https://example.com/builds
+  make 2>&1 | tail -n 20 | nearhost notify "Build failed" - --link https://example.com/builds
 
 It sends to a Nearhost on this machine, its own or one connected to it over
 SSH, taking one that can push first, its own among those, and tries the next
@@ -203,7 +211,15 @@ func readWhileOpen(in io.Reader) []byte {
 			}
 			body, first = append(body, chunk...), nil
 		case <-first:
-			return nil
+			select {
+			case chunk, more := <-chunks:
+				if !more {
+					return body
+				}
+				body, first = append(body, chunk...), nil
+			case <-time.After(notifyLastLook):
+				return nil
+			}
 		case <-end:
 			return body
 		}
@@ -577,23 +593,54 @@ type notifyTokens interface {
 // openNotifyTokens is the running core, or the file of tokens when no core
 // runs. A core that runs but doesn't answer is an error: nothing else may
 // write the file while it does (see notify.Tokens).
-func openNotifyTokens() (notifyTokens, error) {
-	c, err := dialCore()
-	if err == nil {
-		return c, nil
+func openNotifyTokens(ctx context.Context) (notifyTokens, error) {
+	runDir, err := config.RunDir()
+	if err != nil {
+		return nil, err
 	}
-	// A core that is starting or stuck has no control socket that answers,
-	// but holds the lock.
-	if !errors.Is(err, control.ErrNotRunning) || instanceHeld(config.RunDir) {
-		return nil, report.Errorf(report.CoreLost, "Nearhost is running but didn't answer, so the tokens were left as they are.").
-			Step("Stop it:", "nearhost stop").
-			Then("Then run this again.").Wrap(err)
+	var client *control.Client
+	dialled := make(chan struct{})
+	// The dial takes no context. One still under way when ctx ends is left
+	// behind: the command ends without it.
+	go func() {
+		client, err = control.Dial(runDir)
+		close(dialled)
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, coreSilent(ctx.Err())
+	case <-dialled:
+	}
+	switch {
+	case err == nil:
+		return client, nil
+	case errors.Is(err, control.ErrNotRunning):
+		// A core that is starting or stuck has no control socket that answers,
+		// but holds the lock. One that can't be checked may be held.
+		held, lockErr := engine.InstanceRunning(runDir)
+		if held || lockErr != nil {
+			return nil, coreSilent(cmp.Or(lockErr, err))
+		}
+	default:
+		// What the core said, or a socket this user may not open.
+		if _, ok := report.As(err); ok || errors.Is(err, fs.ErrPermission) {
+			return nil, err
+		}
+		return nil, coreSilent(err)
 	}
 	path, err := config.NotifyTokensPath()
 	if err != nil {
 		return nil, err
 	}
 	return fileTokens{notify.OpenTokens(path, time.Now)}, nil
+}
+
+// coreSilent is the error when a core runs and can't be reached, so the file
+// of tokens is not touched.
+func coreSilent(err error) *report.Message {
+	return report.Errorf(report.CoreLost, "Nearhost is running but didn't answer, so the tokens were left as they are.").
+		Step("Stop it:", "nearhost stop").
+		Then("Then run this again.").Wrap(err)
 }
 
 // fileTokens is the file of tokens, used with no core running.
@@ -616,15 +663,23 @@ func (f fileTokens) RemoveNotifyToken(_ context.Context, name string) error {
 	return f.tokens.Remove(name)
 }
 
-// withNotifyTokens runs do on the tokens, within notifySendLimit.
+// withNotifyTokens runs do on the tokens, all within notifySendLimit.
 func withNotifyTokens(cmd *cobra.Command, do func(context.Context, notifyTokens) error) error {
-	tokens, err := openNotifyTokens()
+	ctx, cancel := context.WithTimeout(orBackground(cmd.Context()), notifySendLimit)
+	defer cancel()
+	tokens, err := openNotifyTokens(ctx)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(orBackground(cmd.Context()), notifySendLimit)
-	defer cancel()
-	return notRunningOr(do(ctx, tokens))
+	err = do(ctx, tokens)
+	// The call was made and no answer came, so the core may have done it.
+	var unanswered *url.Error
+	if errors.As(err, &unanswered) || errors.Is(err, context.DeadlineExceeded) {
+		return report.Errorf(report.CoreLost, "Nearhost is running but didn't answer in time.").
+			Step("See what became of the tokens:", "nearhost notify token list").
+			Step("If it stays stuck, stop it:", "nearhost stop").Wrap(err)
+	}
+	return notRunningOr(err)
 }
 
 func newNotifyTokenCmd() *cobra.Command {
@@ -635,7 +690,17 @@ func newNotifyTokenCmd() *cobra.Command {
 			"notifications to this machine's Nearhost over HTTPS. A token can do nothing\n" +
 			"else.",
 		Args: cobra.NoArgs,
-		RunE: groupRun,
+		// Help and success would tell a script whose title is "token" that it
+		// was sent.
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return groupRun(cmd, args)
+			}
+			return report.Errorf(report.CLIUsage, "nearhost notify token needs add, list or remove.").
+				Step("Make a token:", "nearhost notify token add <name>").
+				Step("List the tokens:", "nearhost notify token list").
+				Step("End one:", "nearhost notify token remove <name>")
+		},
 	}
 	cmd.AddCommand(&cobra.Command{
 		Use:   "add <name>",
