@@ -4841,7 +4841,9 @@ func runCalls(t *testing.T, shell scriptShell, home string, calls [][]string) []
 			"$results += @{ code = $LASTEXITCODE; stdout = \"$out\"; stderr = \"$err\" }\n"
 	}
 	driver += "[IO.File]::WriteAllText(" + psQuote(results) + ", (ConvertTo-Json -InputObject $results -Compress))\n"
-	file := filepath.Join(home, "driver.ps1")
+	// It has the script's own name, which must not make its arguments, given
+	// below, the script's.
+	file := filepath.Join(home, filepath.Base(path))
 	if err := os.WriteFile(file, []byte(driver), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -5171,9 +5173,14 @@ func TestScriptNotifyIsInTheSkill(t *testing.T) {
 	if !ok || !strings.Contains(section, "Run `<script> notify '<what happened>' --body '<one or two sentences>'`") {
 		t.Fatal("SKILL.md does not say how to notify")
 	}
+	// Without the quotes a shell splits an address at & or ;, and one with a
+	// quote in it would end them.
+	if !strings.Contains(section, "`--link '<url>'`") || strings.Contains(section, "--link <url>") || !strings.Contains(section, "`%27`") {
+		t.Error("the skill does not put the link in single quotes")
+	}
 	// An agent's shell runs `...` and $(...) between double quotes.
 	for _, line := range strings.Split(section, "\n") {
-		if strings.Contains(line, "<script> notify") && strings.Contains(line, `"`) {
+		if (strings.Contains(line, "<script> notify") || strings.Contains(line, "--link")) && strings.Contains(line, `"`) {
 			t.Errorf("the example has double quotes: %s", line)
 		}
 	}
@@ -5187,7 +5194,7 @@ func TestScriptNotifyIsInTheSkill(t *testing.T) {
 	if !strings.Contains(skill, "`notify` is the exception") {
 		t.Error("the introduction says the user decides everything")
 	}
-	for _, bullet := range []string{"**Exit status 2 from `notify`**", "**Exit status 4**", "**Exit status 5**"} {
+	for _, bullet := range []string{"**Exit status 2 from `notify`**", "**Exit status 4**", "**Exit status 5**", "**The script says nothing answers on `NEARHOST_SOCKET`**"} {
 		_, text, _ := strings.Cut(skill, "\n- "+bullet)
 		text, _, _ = strings.Cut(text, "\n- ")
 		if !strings.Contains(text, "`notify`") && !strings.Contains(bullet, "notify") || text == "" {
