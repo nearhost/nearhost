@@ -96,7 +96,7 @@ alarm.`,
 		RunE: func(cmd *cobra.Command, args []string) error { return runNotifySend(cmd, f, args) },
 	}
 	flags := cmd.Flags()
-	flags.StringVar(&f.priority, "priority", string(notify.Normal), "low, normal or high; low is listed without a push")
+	flags.StringVar(&f.priority, "priority", string(notify.Normal), "low, normal or high; low is listed without a push, unless it is the first with its --key since one that was pushed")
 	flags.StringVar(&f.in.App, "app", "", "the app or script it is about")
 	flags.StringVar(&f.in.Key, "key", "", "a newer notification with the same key replaces the older one")
 	flags.StringVar(&f.in.Link, "link", "", "an http or https address to open from it")
@@ -112,7 +112,7 @@ alarm.`,
 func runNotifySend(cmd *cobra.Command, f notifyFlags, args []string) error {
 	f.in.Title, f.in.Priority = args[0], notify.Priority(f.priority)
 	if f.requirePush && f.in.Priority == notify.Low {
-		return report.Errorf(report.CLIUsage, "--require-push can't go with --priority low, which is never pushed.")
+		return report.Errorf(report.CLIUsage, "--require-push can't go with --priority low, which is not always pushed.")
 	}
 	if len(args) == 2 && args[1] != "-" {
 		f.in.Body = args[1]

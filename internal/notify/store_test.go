@@ -3,6 +3,7 @@ package notify
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -542,4 +543,79 @@ func TestStoreSettlesPendingItReadsLate(t *testing.T) {
 			t.Errorf("%s = %+v (there: %t), want reason %q", id, n, ok, want)
 		}
 	}
+}
+
+// addMany adds count records made at created, in one save.
+func addMany(t *testing.T, s *Store, count int, created time.Time) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	records := slices.Clone(s.records)
+	for i := range count {
+		records = append(records, Notification{ID: fmt.Sprint("many", i), Source: leto, Created: created})
+	}
+	must(t, s.commit(records))
+}
+
+// The state is asked for every second, so its count waits for no save.
+func TestUnreadWaitsForNothing(t *testing.T) {
+	s, c, _ := tempStore(t)
+	add(t, s, c, Notification{ID: "a", Source: leto})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	got := make(chan int, 1)
+	go func() { got <- s.Unread() }()
+	select {
+	case n := <-got:
+		if n != 1 {
+			t.Errorf("Unread = %d, want 1", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Unread waits for the lock held during a save")
+	}
+}
+
+// Unread is what List shows as unread after every change, and as time alone
+// drops records.
+func TestUnreadIsRightAfterEveryChange(t *testing.T) {
+	s, c, path := tempStore(t)
+	check := func(when string, want int) {
+		t.Helper()
+		// Before List, which drops what has aged.
+		got, unread := s.Unread(), 0
+		for _, n := range s.List() {
+			if !n.Read {
+				unread++
+			}
+		}
+		if got != want || unread != want {
+			t.Errorf("%s: Unread = %d and List has %d, want %d", when, got, unread, want)
+		}
+	}
+	check("empty", 0)
+	add(t, s, c, Notification{ID: "old", Source: leto})
+	c.t = c.t.Add(time.Hour)
+	add(t, s, c, Notification{ID: "down", Source: leto, Key: "k"})
+	add(t, s, c, Notification{ID: "up", Source: leto, Key: "k"})
+	add(t, s, c, Notification{ID: "new", Source: leto})
+	check("with one replaced", 3)
+	must(t, second(s.MarkRead([]string{"up"})))
+	check("one read, whose key an unread one has", 2)
+	must(t, s.Update("new", func(n *Notification) { n.Read = true }))
+	check("one updated", 1)
+	s = OpenStore(path, c.now)
+	check("read again", 1)
+	c.t = c.t.Add(MaxAge - 30*time.Minute)
+	check("aged", 0)
+	addMany(t, s, MaxRecords+1, c.t)
+	check("over the limit", MaxRecords)
+	must(t, second(s.MarkRead(nil)))
+	check("all read", 0)
+	// A save that fails is a change all the same.
+	must(t, os.Remove(path))
+	must(t, os.Mkdir(path, 0o700))
+	if err := s.Add(Notification{ID: "unsaved", Source: leto, Created: c.t}); err == nil {
+		t.Error("no error from a save that can't be made")
+	}
+	check("not saved", 1)
 }

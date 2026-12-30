@@ -60,10 +60,11 @@ type Options struct {
 	// once for each new record, when it is in the history and before any push,
 	// so that a visible app can show it and call Shown. It is called once more
 	// for a record whose delivery was still pending when its sender was
-	// answered, when that delivery ends: a reader must take an ID it has seen
-	// as an update, not as a new notification. A record that a newer one with
-	// its key has replaced is not published again, as lists hide it, so an
-	// update always comes before the newer record.
+	// answered: when the first device has it, or when the delivery ends without
+	// one. A reader must take an ID it has seen as an update, not as a new
+	// notification. A record that a newer one with its key has replaced is not
+	// published again, as lists hide it, so an update always comes before the
+	// newer record.
 	//
 	// Every send waits for an update to be published, so Publish must not
 	// block, nor call Send, SendTest or Close. It may call Shown and
@@ -95,8 +96,14 @@ type Service struct {
 	active   map[string]*delivery // by record ID
 	visible  map[string]time.Time // when each device last said its app is visible
 	waits    map[wait]chan bool   // the devices given time to show a notification
-	own      []Notification       // from SendOwn, not yet accepted
+	own      []ownStep            // from SendOwn and End, not yet dealt with
 	draining bool                 // a goroutine is taking from own
+}
+
+// ownStep is one call of SendOwn, with n, or of End, with the ID to end.
+type ownStep struct {
+	n   Notification
+	end string
 }
 
 // delivery is one record on its way. Only the goroutine that delivers it uses
@@ -105,7 +112,8 @@ type delivery struct {
 	n        Notification
 	kept     Notification     // n as it was accepted or read; never changes
 	group    group            // what a newer record must share to replace this one
-	replaced chan struct{}    // closed, under Service.mu, once one has
+	over     chan struct{}    // closed, under Service.mu, once it is to be pushed no more
+	replaced bool             // a newer record has; under Service.accepting
 	timeout  <-chan time.Time // when to answer at the latest
 	answered chan struct{}
 	result   Result
@@ -231,13 +239,25 @@ func (s *Service) SendOwn(n Notification) {
 	}
 	n.Source.Kind = FromNearhost
 	n.Read, n.Delivered = false, 0
+	s.queueOwn(ownStep{n: n})
+}
 
+// End stops the pushes of the one of Nearhost's own notifications that SendOwn
+// was given with id, once what it asks has been answered. It stays in the
+// history, delivered or not as it is by then. End returns at once, and does
+// nothing for an ID that is not on its way. A push already under way can't be
+// called back.
+func (s *Service) End(id string) { s.queueOwn(ownStep{end: id}) }
+
+// queueOwn has drain deal with step after those queued before it, so that End
+// finds what was sent just before.
+func (s *Service) queueOwn(step ownStep) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return
 	}
-	s.own = append(s.own, n)
+	s.own = append(s.own, step)
 	if !s.draining {
 		s.draining = true
 		s.work.Go(s.drain)
@@ -245,7 +265,7 @@ func (s *Service) SendOwn(n Notification) {
 }
 
 // drain accepts and publishes what SendOwn queued, one after another, and
-// leaves the pushes to goroutines.
+// leaves the pushes to goroutines. It ends what End queued.
 func (s *Service) drain() {
 	for {
 		s.mu.Lock()
@@ -254,12 +274,19 @@ func (s *Service) drain() {
 			s.mu.Unlock()
 			return
 		}
-		n := s.own[0]
+		step := s.own[0]
 		s.own = s.own[1:]
+		if step.end != "" {
+			if d := s.active[step.end]; d != nil && d.group.source.Kind == FromNearhost {
+				d.endPushes()
+			}
+			s.mu.Unlock()
+			continue
+		}
 		s.mu.Unlock()
 
 		// Only a limit is an error, and none applies.
-		if d, known, _ := s.accept(n, false); !known {
+		if d, known, _ := s.accept(step.n, false); !known {
 			targets := s.publish(d)
 			s.work.Go(func() { s.deliver(d, targets) })
 		}
@@ -289,7 +316,7 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 		n.Reason = ReasonLow
 	}
 	d = &delivery{
-		n: n, kept: n, group: group{n.Source, n.App, n.Key}, replaced: make(chan struct{}),
+		n: n, kept: n, group: group{n.Source, n.App, n.Key}, over: make(chan struct{}),
 		timeout: time.After(answerWithin), answered: make(chan struct{}),
 	}
 	// An error means the record is kept for this run but was not saved: an
@@ -299,11 +326,14 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 	defer s.mu.Unlock()
 	// The records n replaces are pushed no more, or "down" could arrive after
 	// "recovered". Whether n is pushed as a recovery is already settled, so
-	// their ending can't change it.
-	if n.Key != "" {
+	// their ending can't change it. A low one that isn't pushed ends none: what
+	// is still on its way then is the recovery itself, which one device has and
+	// another has yet to get. The clients have had its update.
+	if n.Key != "" && n.Reason != ReasonLow {
 		for _, other := range s.active {
-			if other.group == d.group && !isClosed(other.replaced) {
-				close(other.replaced)
+			if other.group == d.group {
+				other.replaced = true
+				other.endPushes()
 			}
 		}
 	}
@@ -355,12 +385,27 @@ func (s *Service) known(id string) *delivery {
 	return d
 }
 
-// recovers reports whether n replaces a record that was pushed: the user must
-// hear of the recovery too. A record still pending counts, at worst for one
-// push too many.
+// recovers reports whether n, a low notification, is to be pushed: whether any
+// with its key was pushed since the last low one. The user must hear of the
+// recovery too, but once, and not of each routine "OK" after it. A record still
+// pending counts, at worst for one push too many; so does a low one, as n ends
+// its pushes. A low one that was to be pushed and reached nobody is passed over,
+// as the user has yet to hear of that recovery. Only the history is looked at:
+// what it has dropped, or what had another key, doesn't count.
 func (s *Service) recovers(n Notification) bool {
-	last, ok := s.o.Store.Latest(n.Source, n.App, n.Key)
-	return ok && (last.Delivered > 0 || last.Reason == ReasonPending)
+	for _, earlier := range s.o.Store.sharing(group{n.Source, n.App, n.Key}) {
+		switch {
+		case earlier.Reason == ReasonPending:
+			return true
+		case earlier.Priority != Low:
+			if earlier.Delivered > 0 {
+				return true
+			}
+		case earlier.Delivered > 0, earlier.Reason == ReasonLow, earlier.Reason == ReasonMuted:
+			return false
+		}
+	}
+	return false
 }
 
 // isClosed reports whether ch, which nothing is sent on, is closed.
@@ -370,6 +415,13 @@ func isClosed(ch <-chan struct{}) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// endPushes has d pushed no more. The caller holds Service.mu.
+func (d *delivery) endPushes() {
+	if !isClosed(d.over) {
+		close(d.over)
 	}
 }
 
@@ -391,6 +443,38 @@ func (s *Service) record(d *delivery, delivered int, reason Reason) {
 	d.n.Delivered, d.n.Reason = delivered, reason
 	// An error means it was not saved, as in accept.
 	_ = s.o.Store.Update(d.n.ID, func(n *Notification) { n.Delivered, n.Reason = delivered, reason })
+}
+
+// took notes that one more device has d. The first to have it after the senders
+// were told that it is pending is news for the clients too.
+func (s *Service) took(d *delivery) {
+	if d.n.Delivered > 0 || !d.toldPending() {
+		s.record(d, d.n.Delivered+1, ReasonDelivered)
+		return
+	}
+	s.update(d, 1, ReasonDelivered)
+}
+
+// toldPending reports whether the senders were told that d is pending. Only the
+// goroutine that delivers d may ask.
+func (d *delivery) toldPending() bool {
+	return isClosed(d.answered) && d.result.Reason == ReasonPending
+}
+
+// update records how the delivery of d stands and publishes it, unless a newer
+// record has replaced d's. One with its key is either accepted by now, or is
+// accepted after this update is published.
+func (s *Service) update(d *delivery, delivered int, reason Reason) {
+	s.accepting.Lock()
+	defer s.accepting.Unlock()
+	s.record(d, delivered, reason)
+	if d.replaced {
+		return
+	}
+	// As it is now: it may have been read meanwhile.
+	if n, ok := s.o.Store.Get(d.n.ID); ok {
+		s.o.Publish(n)
+	}
 }
 
 // publish works out which devices d goes to, and publishes it with the reason
@@ -463,7 +547,7 @@ func (s *Service) deliver(d *delivery, targets []target) {
 	steps := make(chan step, 2*len(targets)) // each sends at most two
 	n := d.n                                 // d.n changes as the steps come in
 	for _, t := range targets {
-		s.work.Go(func() { s.pushTo(n, d.replaced, t, steps) })
+		s.work.Go(func() { s.pushTo(n, d.over, t, steps) })
 	}
 	silent, open, muted, stopped := len(targets), len(targets), 0, false
 	for open > 0 {
@@ -476,7 +560,7 @@ func (s *Service) deliver(d *delivery, targets []target) {
 				open--
 			}
 			if news.delivered {
-				s.record(d, d.n.Delivered+1, ReasonDelivered)
+				s.took(d)
 			}
 			if news.muted {
 				muted++
@@ -492,37 +576,31 @@ func (s *Service) deliver(d *delivery, targets []target) {
 
 	var err error
 	if d.n.Reason == ReasonPending {
+		reason := ReasonPushFailed
+		if muted == len(targets) {
+			reason = ReasonMuted
+		}
 		switch {
 		case stopped:
 			err = errStopping() // left pending, for the next core to settle
-		case muted == len(targets):
-			s.record(d, 0, ReasonMuted)
+		case d.toldPending():
+			s.update(d, 0, reason)
 		default:
-			s.record(d, 0, ReasonPushFailed)
+			s.record(d, 0, reason)
 		}
 	}
 	d.answer(err)
 
-	// A newer record with the key is either accepted by now, and has replaced
-	// this one, or is accepted and published after this update.
-	s.accepting.Lock()
-	defer s.accepting.Unlock()
-	if d.result.Reason == ReasonPending && d.n.Reason != ReasonPending && !isClosed(d.replaced) {
-		// As it is now: it may have been read meanwhile.
-		if n, ok := s.o.Store.Get(d.n.ID); ok {
-			s.o.Publish(n)
-		}
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.active, d.n.ID)
 }
 
 // pushTo gets n to one device, by its app if that is visible or else by push,
-// and tells steps how it goes. It stops once replaced is closed, but a push
-// already under way then can't be called back: it may arrive after the newer
+// and tells steps how it goes. It stops once ended is closed, but a push
+// already under way then can't be called back: it may arrive after a newer
 // record's.
-func (s *Service) pushTo(n Notification, replaced <-chan struct{}, t target, steps chan<- step) {
+func (s *Service) pushTo(n Notification, ended <-chan struct{}, t target, steps chan<- step) {
 	end := step{first: true, done: true}
 	defer func() { steps <- end }()
 
@@ -534,7 +612,7 @@ func (s *Service) pushTo(n Notification, replaced <-chan struct{}, t target, ste
 	}
 	began := s.o.Now()
 	dead, renewals := "", 0 // the last endpoint that is gone or refused n
-	over := func() bool { return isClosed(replaced) || n.expiredAt(s.o.Now()) }
+	over := func() bool { return isClosed(ended) || n.expiredAt(s.o.Now()) }
 	for try := 0; ; {
 		if s.ctx.Err() != nil {
 			end.stopped = true
@@ -597,7 +675,7 @@ func (s *Service) pushTo(n Notification, replaced <-chan struct{}, t target, ste
 		}
 		select {
 		case <-time.After(next.Sub(now)):
-		case <-replaced:
+		case <-ended:
 		case <-s.ctx.Done():
 		}
 	}
