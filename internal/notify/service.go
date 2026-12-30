@@ -326,12 +326,12 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 	defer s.mu.Unlock()
 	// The records n replaces are pushed no more, or "down" could arrive after
 	// "recovered". Whether n is pushed as a recovery is already settled, so
-	// their ending can't change it. A low one that isn't pushed ends none: what
-	// is still on its way then is the recovery itself, which one device has and
-	// another has yet to get. The clients have had its update.
-	if n.Key != "" && n.Reason != ReasonLow {
+	// their ending can't change it. A low one that isn't pushed ends no low one:
+	// that is the recovery itself, which one device has and another has yet to
+	// get. The clients have had its update.
+	if n.Key != "" {
 		for _, other := range s.active {
-			if other.group == d.group {
+			if other.group == d.group && (n.Reason != ReasonLow || other.kept.Priority != Low) {
 				other.replaced = true
 				other.endPushes()
 			}

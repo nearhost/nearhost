@@ -609,6 +609,12 @@ func TestUnreadIsRightAfterEveryChange(t *testing.T) {
 	check("aged", 0)
 	addMany(t, s, MaxRecords+1, c.t)
 	check("over the limit", MaxRecords)
+	// Any call drops what is too old by a clock that jumped ahead.
+	c.t = c.t.Add(MaxAge + time.Hour)
+	s.List()
+	c.t = c.t.Add(-MaxAge - time.Hour)
+	check("the clock ahead and put right", 0)
+	addMany(t, s, MaxRecords, c.t)
 	must(t, second(s.MarkRead(nil)))
 	check("all read", 0)
 	// A save that fails is a change all the same.

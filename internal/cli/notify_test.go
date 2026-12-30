@@ -345,6 +345,22 @@ func TestNotifyLowPriorityWarnsOfNothing(t *testing.T) {
 	}
 }
 
+// A routine OK is pushed after a failure, so with no phone every one of them
+// comes to nothing: no news for the mail that cron sends of what is written.
+func TestNotifyLowPriorityNotPushedWarnsOfNothing(t *testing.T) {
+	for _, reason := range []notify.Reason{notify.ReasonNoDevices, notify.ReasonPushFailed, notify.ReasonPending} {
+		dir := notifyMachine(t)
+		serveSender(t, dir, "a.sock", &sendingCore{machine: "laptop", origin: config.LocalServer, answer: answerResult(0, reason)})
+		if _, errText, code := runNotify(t, nil, "notify", "Hi", "--priority", "low"); code != 0 || errText != "" {
+			t.Errorf("%s: code %d, stderr %q", reason, code, errText)
+		}
+		out, errText, code := runNotify(t, nil, "notify", "Hi", "--priority", "low", "--json")
+		if code != 0 || errText != "" || !strings.Contains(out, `"delivered":0,"reason":"`+string(reason)+`"`) {
+			t.Errorf("%s with --json: code %d, stdout %q, stderr %q", reason, code, out, errText)
+		}
+	}
+}
+
 func TestNotifyRefusesBeforeSending(t *testing.T) {
 	for name, args := range map[string][]string{
 		"low and require-push": {"notify", "Hi", "--priority", "low", "--require-push"},

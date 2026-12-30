@@ -164,8 +164,17 @@ func (s *Store) count() {
 	s.unread.Store(&unread)
 }
 
-// prune drops what the history no longer keeps. The caller holds s.mu.
-func (s *Store) prune() { s.records = s.kept(s.records) }
+// prune drops what the history no longer keeps. It counts again when it does,
+// or a clock that jumped ahead and was put right would leave unread what has
+// gone. The caller holds s.mu, or has the only reference to s.
+func (s *Store) prune() {
+	kept := s.kept(s.records)
+	if len(kept) == len(s.records) {
+		return
+	}
+	s.records = kept
+	s.count()
+}
 
 // commit makes records, in any order, the history and saves them. They are the history for
 // this run even when the save fails, so that alerts go on; the error says they

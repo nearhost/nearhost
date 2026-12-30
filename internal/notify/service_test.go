@@ -696,6 +696,30 @@ func TestRecoveryIsPushedOnce(t *testing.T) {
 		addMany(w.t, w.store, MaxRecords, time.Now())
 		w.wantResult(w.send(low("ok")), quiet("ok"))
 	})
+	// A failure that the walk doesn't find is still not pushed after its OK.
+	for name, between := range map[string]func(w *world){
+		"a failure over the limit is still tried": func(w *world) {
+			time.Sleep(time.Second)
+			addMany(w.t, w.store, MaxRecords, time.Now())
+		},
+		"a failure is still tried and the clock was set back": func(w *world) {
+			must(w.t, w.store.Add(Notification{ID: "ahead", Source: leto, Key: key, Priority: Low, Reason: ReasonLow, Created: time.Now().Add(time.Hour)}))
+			time.Sleep(time.Second)
+		},
+	} {
+		run(name, func(w *world) {
+			w.pusher.answer = retrying(1)
+			w.wantResult(w.send(Input{ID: "down", Key: key}), Result{ID: "down", Reason: ReasonPending})
+			between(w)
+			w.wantResult(w.send(low("ok")), quiet("ok"))
+			synctest.Wait()
+			if n := w.underWay(); n != 0 {
+				w.t.Errorf("%d deliveries go on", n)
+			}
+			time.Sleep(MaxAge / 100)
+			w.wantPushes("phone down") // the first try
+		})
+	}
 	// The second device must still hear of the recovery.
 	t.Run("a routine one ends no push", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {

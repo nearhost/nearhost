@@ -89,9 +89,9 @@ SSH, taking one that can push first, its own among those, and tries the next
 when one can't push. NEARHOST_SOCKET names the only one to use.
 
 It exits 0 once a Nearhost has listed the notification, with a warning when
-nothing was pushed, and 1 when none took it. With --require-push it also
-exits 1 when nothing was pushed, for a script with another way to raise the
-alarm.`,
+nothing was pushed, unless its priority is low, and 1 when none took it. With
+--require-push it also exits 1 when nothing was pushed, for a script with
+another way to raise the alarm.`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error { return runNotifySend(cmd, f, args) },
 	}
@@ -143,7 +143,9 @@ func runNotifySend(cmd *cobra.Command, f notifyFlags, args []string) error {
 	switch {
 	case f.requirePush:
 		return notPushed(report.Errorf, report.NotifyPushRequired, to, result.Reason)
-	case result.Reason != notify.ReasonLow:
+	case in.Priority != notify.Low && result.Reason != notify.ReasonLow:
+		// A low one is listed for the record. A routine "OK" from cron would
+		// otherwise send a mail each time while no device takes pushes.
 		report.To(cmd.Context(), notPushed(report.Warnf, report.NotifyNotPushed, to, result.Reason))
 	}
 	return nil
