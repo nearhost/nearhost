@@ -1,11 +1,14 @@
 package notify
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -211,37 +214,154 @@ func TestStoreUpdateOfAGoneRecord(t *testing.T) {
 	}
 }
 
-// A change that can't be saved is not kept in memory, so a sender's retry is
-// not taken for a duplicate.
-func TestStoreKeepsNothingItCannotSave(t *testing.T) {
+// History that can't be saved must not stop alerts: the change holds for
+// this run, and the error says it was not kept.
+func TestStoreHoldsWhatItCannotSave(t *testing.T) {
 	blocker := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c := newClock()
 	s := OpenStore(filepath.Join(blocker, "notifications.json"), c.now)
-	if err := s.Add(Notification{ID: "a", Created: c.t}); err == nil {
+	if err := s.Add(Notification{ID: "a", Source: leto, Key: "k", Created: c.t}); err == nil {
 		t.Fatal("Add under a file succeeded")
 	}
-	if _, ok := s.Get("a"); ok {
-		t.Error("the unsaved record was kept")
+	wantIDs(t, ids(s.List()), "a")
+	if _, ok := s.Get("a"); !ok {
+		t.Error("Get does not see the unsaved record")
+	}
+	if n, ok := s.Latest(leto, "", "k"); !ok || n.ID != "a" {
+		t.Errorf("Latest = %q, %v; want a", n.ID, ok)
+	}
+	if err := s.Update("a", func(n *Notification) { n.Delivered = 1 }); err == nil {
+		t.Error("Update under a file succeeded")
+	}
+	if n, _ := s.Get("a"); n.Delivered != 1 {
+		t.Errorf("Delivered = %d, want 1", n.Delivered)
+	}
+	changed, err := s.MarkRead(nil)
+	if err == nil {
+		t.Error("MarkRead under a file succeeded")
+	}
+	wantIDs(t, changed, "a")
+	if got := s.Unread(); got != 0 {
+		t.Errorf("Unread = %d, want 0", got)
+	}
+}
+
+// badFile writes a file that is no history at a new path.
+func badFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "notifications.json")
+	writeFile(t, path, content)
+	return path
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantFile(t *testing.T, path, content string) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != content {
+		t.Errorf("%s = %q, %v; want %q", filepath.Base(path), got, err, content)
 	}
 }
 
 func TestStoreSetsAsideABadFile(t *testing.T) {
 	c := newClock()
-	path := filepath.Join(t.TempDir(), "notifications.json")
-	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path := badFile(t, "not json")
 	s := OpenStore(path, c.now)
 	if got := s.List(); len(got) != 0 {
 		t.Errorf("List = %v, want nothing", ids(got))
 	}
-	bad, err := os.ReadFile(path + ".bad")
-	if err != nil || string(bad) != "not json" {
-		t.Errorf("notifications.json.bad = %q, %v; want the old file", bad, err)
+	wantFile(t, path+".bad", "not json")
+	if err := s.Problem(); err == nil || !strings.Contains(err.Error(), path+".bad") {
+		t.Errorf("Problem = %v, want it to name %s.bad", err, path)
 	}
 	add(t, s, c, Notification{ID: "a", Source: leto})
-	wantIDs(t, ids(OpenStore(path, c.now).List()), "a")
+	again := OpenStore(path, c.now)
+	wantIDs(t, ids(again.List()), "a")
+	if err := again.Problem(); err != nil {
+		t.Errorf("Problem of a good file = %v", err)
+	}
+}
+
+func TestStoreKeepsEarlierBadFiles(t *testing.T) {
+	c := newClock()
+	path := badFile(t, "first")
+	OpenStore(path, c.now)
+	writeFile(t, path, "second")
+	OpenStore(path, c.now)
+	writeFile(t, path, "third")
+	s := OpenStore(path, c.now)
+	wantFile(t, path+".bad", "first")
+	wantFile(t, path+".bad.2", "second")
+	wantFile(t, path+".bad.3", "third")
+	if err := s.Problem(); err == nil || !strings.Contains(err.Error(), path+".bad.3") {
+		t.Errorf("Problem = %v, want it to name the third file", err)
+	}
+}
+
+func TestStoreDoesNotOverwriteWhatItCannotSetAside(t *testing.T) {
+	rename = func(string, string) error { return errors.New("held") }
+	t.Cleanup(func() { rename = os.Rename })
+	c := newClock()
+	path := badFile(t, "not json")
+	s := OpenStore(path, c.now)
+	if err := s.Problem(); err == nil || !strings.Contains(err.Error(), "held") {
+		t.Errorf("Problem = %v, want the rename's error", err)
+	}
+	if err := s.Add(Notification{ID: "a", Created: c.t}); err == nil {
+		t.Error("Add succeeded over a file that could not be set aside")
+	}
+	wantFile(t, path, "not json")
+	wantIDs(t, ids(s.List()), "a")
+
+	rename = os.Rename
+	add(t, s, c, Notification{ID: "b"})
+	wantFile(t, path+".bad", "not json")
+	wantIDs(t, ids(OpenStore(path, c.now).List()), "b", "a")
+}
+
+func TestStoreLeavesAnUnreadableFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file mode that stops this user reading")
+	}
+	s, c, path := tempStore(t)
+	add(t, s, c, Notification{ID: "old", Source: leto})
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	s = OpenStore(path, c.now)
+	if err := s.Problem(); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("Problem = %v, want permission denied", err)
+	}
+	if err := s.Add(Notification{ID: "a", Created: c.t}); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("Add = %v, want permission denied", err)
+	}
+	wantIDs(t, ids(s.List()), "a")
+	if _, err := os.Stat(path + ".bad"); !os.IsNotExist(err) {
+		t.Errorf("the unreadable file was set aside: %v", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, path, string(before))
+
+	c.t = c.t.Add(time.Second)
+	add(t, s, c, Notification{ID: "b"})
+	if err := s.Problem(); err != nil {
+		t.Errorf("Problem after a good read = %v", err)
+	}
+	wantIDs(t, ids(OpenStore(path, c.now).List()), "b", "a", "old")
 }

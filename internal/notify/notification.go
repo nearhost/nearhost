@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nearhost/nearhost/internal/report"
@@ -98,13 +99,14 @@ var idPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
 // sender gave none. It refuses the rest with a notify.invalid error, which
 // never repeats a link or ID, as either may hold a secret.
 func Clean(in Input) (Input, error) {
-	in.Title = cut(safetext.Line(in.Title), maxTitle)
-	if in.Title == "" {
+	in.Title = safetext.Line(in.Title)
+	if visible(in.Title) == "" {
 		return Input{}, report.Errorf(report.NotifyInvalid, "A notification needs a title.")
 	}
+	in.Title = cut(in.Title, maxTitle)
 	in.Body = cut(safetext.Lines(in.Body), maxBody)
 	in.App = shorten(safetext.Line(in.App), maxName)
-	if strings.EqualFold(in.App, "nearhost") {
+	if strings.EqualFold(visible(in.App), "nearhost") {
 		return Input{}, report.Errorf(report.NotifyInvalid, "The app name Nearhost is kept for Nearhost's own notifications.")
 	}
 	in.Key = shorten(safetext.Line(in.Key), maxName)
@@ -134,6 +136,18 @@ func Clean(in Input) (Input, error) {
 		return Input{}, report.Errorf(report.NotifyInvalid, "The ID must be 1 to 64 letters, digits, dots, underscores, colons or hyphens.")
 	}
 	return in, nil
+}
+
+// visible returns s without its spaces and format characters, joiners among
+// them: what is left is what a reader can tell apart, so a title of nothing
+// else is blank and "Near\u200dhost" is Nearhost.
+func visible(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // goodLink reports whether link is safe to open from a notification: an http

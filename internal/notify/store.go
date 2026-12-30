@@ -3,6 +3,7 @@ package notify
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -24,37 +25,97 @@ type fileData struct {
 }
 
 // Store is the history file at one path. Only the running core writes it, so
-// it is read once, when opened. It is safe for concurrent use.
+// it is read when opened, and again only if that failed. It is safe for
+// concurrent use.
 type Store struct {
 	path string
 	now  func() time.Time
 
 	mu      sync.Mutex
 	records []Notification // newest first
+	blocked error          // why the file must not be written, for now
+	aside   error          // where a file that was no history went
 }
 
+// rename is os.Rename, replaced in tests to act as a file that can't be moved.
+var rename = os.Rename
+
 // OpenStore returns the store whose file is at path; now is the clock records
-// age by. A file that can't be read as a history is renamed with ".bad" on the
-// end and the store starts empty, because history must never stop alerts. The
-// file and its directory are made by the first Add.
+// age by. It never fails, because history must never stop alerts: Problem
+// says when the file couldn't be used. A file that isn't JSON is renamed with
+// ".bad" on the end and the store starts empty. A file that can't be read, or
+// set aside, is left alone and not written over: saves fail until a later one
+// can read it. The file and its directory are made by the first Add.
 func OpenStore(path string, now func() time.Time) *Store {
 	s := &Store{path: path, now: now}
-	data, err := os.ReadFile(path)
+	s.load()
+	return s
+}
+
+// load reads the file into the history, beside any records made since it was
+// last tried, and sets blocked while the file holds something that writing
+// would lose. The caller holds s.mu, or has the only reference to s.
+func (s *Store) load() {
+	s.blocked = nil
+	data, err := os.ReadFile(s.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return s
-	}
-	var d fileData
-	if err == nil {
-		err = json.Unmarshal(data, &d)
+		return
 	}
 	if err != nil {
-		// Should this fail too, the next save replaces the file.
-		_ = os.Rename(path, path+".bad")
-		return s
+		s.blocked = fmt.Errorf("read %s: %w", s.path, err)
+		return
 	}
-	s.records = d.Notifications
+	var d fileData
+	if err := json.Unmarshal(data, &d); err != nil {
+		bad, err := setAside(s.path)
+		if err != nil {
+			s.blocked = fmt.Errorf("%s is not a notification history and could not be renamed: %w", s.path, err)
+			return
+		}
+		s.aside = fmt.Errorf("%s was not a notification history, so it was renamed %s", s.path, bad)
+		return
+	}
+	for _, n := range d.Notifications {
+		if !slices.ContainsFunc(s.records, func(held Notification) bool { return held.ID == n.ID }) {
+			s.records = append(s.records, n)
+		}
+	}
 	sortNewestFirst(s.records)
-	return s
+}
+
+// setAside renames the file at path to the first of path.bad, path.bad.2 and
+// so on that is free, so an earlier one is kept, and returns that name.
+func setAside(path string) (string, error) {
+	bad := path + ".bad"
+	for i := 2; ; i++ {
+		_, err := os.Lstat(bad)
+		if errors.Is(err, fs.ErrNotExist) {
+			return bad, rename(path, bad)
+		}
+		if err != nil {
+			return "", err
+		}
+		bad = fmt.Sprintf("%s.bad.%d", path, i)
+	}
+}
+
+// Problem is why the history on disk couldn't be used: it can't be read or set
+// aside now, or it was set aside when read. It is nil otherwise.
+func (s *Store) Problem() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.blocked != nil {
+		return s.blocked
+	}
+	return s.aside
+}
+
+// retry reads the file again if it couldn't be used before. The caller holds
+// s.mu, and calls it before working out a change.
+func (s *Store) retry() {
+	if s.blocked != nil {
+		s.load()
+	}
 }
 
 // sortNewestFirst orders list by Created, keeping the order of records made at
@@ -78,28 +139,30 @@ func (s *Store) kept(records []Notification) []Notification {
 // prune drops what the history no longer keeps. The caller holds s.mu.
 func (s *Store) prune() { s.records = s.kept(s.records) }
 
-// commit saves records and only then makes them the history, so a change
-// that can't be saved is not half made. The caller holds s.mu.
+// commit makes records the history and saves them. They are the history for
+// this run even when the save fails, so that alerts go on; the error says they
+// were not kept. The caller holds s.mu.
 func (s *Store) commit(records []Notification) error {
-	records = s.kept(records)
-	data, err := json.Marshal(fileData{Notifications: records})
+	s.records = s.kept(records)
+	if s.blocked != nil {
+		return s.blocked
+	}
+	data, err := json.Marshal(fileData{Notifications: s.records})
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	if err := config.WriteFileAtomic(s.path, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
-	s.records = records
-	return nil
+	return config.WriteFileAtomic(s.path, append(data, '\n'), 0o600)
 }
 
-// Add puts n in the history.
+// Add puts n in the history. An error means n was not saved: List, Get and
+// Latest still have it for this run, and the caller should still send it.
 func (s *Store) Add(n Notification) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.retry()
 	records := append([]Notification{n}, s.records...)
 	sortNewestFirst(records)
 	return s.commit(records)
@@ -113,9 +176,11 @@ func (s *Store) index(id string) int {
 
 // Update changes the record with id by calling f on it. A record that has
 // gone from the history is left gone: f is not called and there is no error.
+// An error means the change holds for this run but was not saved.
 func (s *Store) Update(id string, f func(*Notification)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.retry()
 	i := s.index(id)
 	if i < 0 {
 		return nil
@@ -187,10 +252,12 @@ func (s *Store) Latest(src Source, app, key string) (Notification, bool) {
 }
 
 // MarkRead marks the records with ids as read, or every record when ids is
-// nil, and returns the IDs of those that were unread.
+// nil, and returns the IDs of those that were unread. An error means they are
+// read for this run but that was not saved.
 func (s *Store) MarkRead(ids []string) (changed []string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.retry()
 	s.prune()
 	records := slices.Clone(s.records)
 	for i, n := range records {
@@ -202,10 +269,7 @@ func (s *Store) MarkRead(ids []string) (changed []string, err error) {
 	if changed == nil {
 		return nil, nil
 	}
-	if err := s.commit(records); err != nil {
-		return nil, err
-	}
-	return changed, nil
+	return changed, s.commit(records)
 }
 
 // Unread counts the unread records List shows.
