@@ -251,6 +251,7 @@ func (b *clientBackend) stream(after, floor *uint64, connected func()) error {
 		return err
 	}
 	connected()
+	b.notes.attached()
 	b.fetchNotifications()
 	for e := range envs {
 		switch {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -241,6 +242,48 @@ func TestInboxJoinsFetchesAndTheStream(t *testing.T) {
 	}
 }
 
+// What a fetch brings in before its envelope is read is still announced by
+// that envelope, once. What a connection's first fetch holds never is.
+func TestInboxAnnouncesWhatAFetchBroughtFirst(t *testing.T) {
+	in := newInbox()
+	old, fresh := sent("old", 0), sent("fresh", 0)
+	in.attached()
+	in.fetched(in.fetching(), []notify.Notification{old})
+	in.fetched(in.fetching(), []notify.Notification{fresh, old})
+	if !in.came(fresh) {
+		t.Error("the fetch took its alert")
+	}
+	if in.came(fresh) || in.came(old) {
+		t.Error("announced again, or what was there at first")
+	}
+	// Attached again, one made meanwhile is in the first fetch.
+	missed := sent("missed", 0)
+	in.attached()
+	in.fetched(in.fetching(), []notify.Notification{missed, fresh, old})
+	if in.came(missed) || in.came(fresh) || in.came(old) {
+		t.Error("reconnecting replayed one")
+	}
+}
+
+// The list is held to the core's own limits, as it tells of nothing it drops.
+func TestInboxTrimsToTheCoresLimits(t *testing.T) {
+	in := newInbox()
+	in.fetched(in.fetching(), []notify.Notification{sent("kept", time.Minute), sent("aged", notify.MaxAge+time.Minute)})
+	if got := listed(in.view(0)); got != "kept*" {
+		t.Errorf("with one too old: %q", got)
+	}
+	for i := range notify.MaxRecords {
+		in.came(sent(fmt.Sprint(i), 0))
+	}
+	v := in.view(0)
+	if len(v.Notifications) != notify.MaxRecords || v.Unread != notify.MaxRecords || len(in.held) != notify.MaxRecords {
+		t.Errorf("%d listed, %d unread, %d held", len(v.Notifications), v.Unread, len(in.held))
+	}
+	if slices.ContainsFunc(v.Notifications, func(n notify.Notification) bool { return n.ID == "kept" }) {
+		t.Error("the oldest stayed")
+	}
+}
+
 // The list is fetched again when the stream attaches again and after a
 // reset, and what a fetch brings in is not an arrival. After a reset, the
 // envelopes the state taken then already covers still count.
@@ -379,8 +422,12 @@ func TestInboxFetchesAgainOnEveryAttach(t *testing.T) {
 	cut()
 	mu.Unlock()
 	waitInbox(t, b, "b* a*")
-	if got := arrived(b.props); got != "" {
-		t.Errorf("arrived %q", got)
+	// Its envelope, after the fetch that brought it: no replay either.
+	h.publish(sent("b", 0))
+	h.publish(sent("c", 0))
+	waitInbox(t, b, "c* b* a*")
+	if got := arrived(b.props); got != "c" {
+		t.Errorf("arrived %q, want c", got)
 	}
 }
 

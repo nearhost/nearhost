@@ -61,12 +61,17 @@ func (m *Model) gotNotification(n notify.Notification) tea.Cmd {
 }
 
 // unreadLines are Home's line for the notifications not read yet, or none.
+// It names N, and a click on it presses it, only once N opens the list.
 func (m *Model) unreadLines(width int) []string {
-	n := m.b.Inbox().Unread
-	if n == 0 {
+	in := m.b.Inbox()
+	if in.Unread == 0 {
 		return nil
 	}
-	return field("inbox", tagKey("N", plural(n, "unread notification")+" · "+styleBeacon.Render("N")), width)
+	text := plural(in.Unread, "unread notification")
+	if in.Listed {
+		text = tagKey("N", text+" · "+styleBeacon.Render("N"))
+	}
+	return field("inbox", text, width)
 }
 
 // openNotifications opens the list of notifications, on a core that has one.
@@ -90,7 +95,7 @@ const notificationList = "notification"
 const notificationIndent = 4
 
 // notificationsForm lists the notifications, newest first, and shows the
-// whole body of one the list has cut. It reads them from the backend each
+// whole of one. It reads them from the backend each
 // time, so one that arrives while it is open shows.
 type notificationsForm struct {
 	m *Model
@@ -98,7 +103,7 @@ type notificationsForm struct {
 	// stands in once it has gone.
 	sel string
 	at  int
-	// reading is set while the selected notification's whole body is shown,
+	// reading is set while the whole of the selected notification is shown,
 	// scrolled down top lines.
 	reading bool
 	top     int
@@ -106,6 +111,12 @@ type notificationsForm struct {
 	err string
 	// from and to are the lines of the selected item, as lines last drew it.
 	from, to int
+	// scroll is the list's first line in view. It moves only to keep the
+	// selection in view, and clicked, set from a click to the next key,
+	// leaves a clicked item that is partly in view where it is: the second
+	// click of a double-click must find it there.
+	scroll  int
+	clicked bool
 }
 
 // notificationsReadMsg is what the core said to marking all read.
@@ -156,13 +167,21 @@ func linkTarget(link string) (to string, page, ok bool) {
 // width is the cells the list's lines take in its box.
 func (f *notificationsForm) width() int { return f.m.boxInner(f) }
 
-// cut reports whether the list shows only a part of n's body.
+// cut reports whether the list shows only a part of n's title or body.
 func (f *notificationsForm) cut(n notify.Notification) bool {
-	return ansi.StringWidth(prose(n.Body)) > f.width()-notificationIndent
+	room := f.width() - notificationIndent
+	return ansi.StringWidth(prose(n.Title)) > room || ansi.StringWidth(prose(n.Body)) > room
 }
 
-// enter opens the selected notification's link or, without one, shows its
-// whole body where the list has cut it.
+// read shows the whole of the selected notification.
+func (f *notificationsForm) read() {
+	if _, at := f.selected(); at >= 0 {
+		f.reading, f.top, f.err = true, 0, ""
+	}
+}
+
+// enter opens the selected notification's link or, without one, shows the
+// whole of it where the list has cut it.
 func (f *notificationsForm) enter() tea.Cmd {
 	list, at := f.selected()
 	if at < 0 {
@@ -173,8 +192,8 @@ func (f *notificationsForm) enter() tea.Cmd {
 	to, page, ok := linkTarget(n.Link)
 	switch {
 	case !ok:
-		if f.cut(n) {
-			f.reading, f.top = true, 0
+		if !f.reading && f.cut(n) {
+			f.read()
 		}
 		return nil
 	case page:
@@ -210,15 +229,18 @@ func (f *notificationsForm) update(msg tea.Msg) tea.Cmd {
 	if !ok {
 		return nil
 	}
-	f.selected() // the body being read may have gone
+	f.clicked = false
+	f.selected() // the one being read may have gone
 	if f.reading {
 		switch km.String() {
 		case "up", "k":
 			f.top = max(f.top-1, 0)
 		case "down", "j":
 			f.top++ // viewFrom stops it at the end
-		case "esc":
-			f.reading = false
+		case "enter":
+			return f.enter()
+		case "esc", "space":
+			f.reading, f.err = false, ""
 		}
 		return nil
 	}
@@ -229,6 +251,8 @@ func (f *notificationsForm) update(msg tea.Msg) tea.Cmd {
 		f.move(1)
 	case "enter":
 		return f.enter()
+	case "space":
+		f.read()
 	case "r":
 		return f.markRead()
 	case "esc":
@@ -238,43 +262,87 @@ func (f *notificationsForm) update(msg tea.Msg) tea.Cmd {
 }
 
 // click selects the clicked notification; the second click of a double-click
-// does what enter does.
+// does what enter does, when the first selected that one and it still is.
 func (f *notificationsForm) click(a action, double bool) tea.Cmd {
 	if a.kind != actItem || a.list != notificationList {
 		return nil
 	}
-	f.sel, f.err = a.id, ""
+	again := f.sel == a.id
+	f.sel, f.clicked = a.id, true
 	f.selected()
-	if double {
+	if double && again {
 		return f.enter()
 	}
+	f.err = ""
 	return nil
+}
+
+// from says who sent n, as "app on source".
+func from(n notify.Notification) string {
+	app, source := prose(n.App), prose(n.Source.Name)
+	if app == "" && n.Source.Kind == notify.FromNearhost {
+		app = "Nearhost"
+	}
+	switch {
+	case app == "":
+		return source
+	case source != "":
+		return app + " on " + source
+	}
+	return app
 }
 
 // about says who sent n and how long ago, and High where it is, in width
 // cells; the sender is what is cut.
 func (f *notificationsForm) about(n notify.Notification, width int) string {
-	app, source := prose(n.App), prose(n.Source.Name)
-	if app == "" && n.Source.Kind == notify.FromNearhost {
-		app = "Nearhost"
-	}
-	from := app
-	switch {
-	case app == "":
-		from = source
-	case source != "":
-		from += " on " + source
-	}
-	tail := age(f.m.now(), n.Created)
-	if from != "" {
+	who, tail := from(n), age(f.m.now(), n.Created)
+	if who != "" {
 		tail = " · " + tail
 	}
 	high := ""
 	if n.Priority == notify.High {
 		tail, high = tail+" · ", "High"
 	}
-	from = ansi.Truncate(from, max(width-ansi.StringWidth(tail+high), 0), "…")
-	return styleDim.Render(from+tail) + styleAmber.Render(high)
+	who = ansi.Truncate(who, max(width-ansi.StringWidth(tail+high), 0), "…")
+	return styleDim.Render(who+tail) + styleAmber.Render(high)
+}
+
+// whole is all of n: its title, who sent it, its age and priority, its body
+// and its link.
+func (f *notificationsForm) whole(n notify.Notification, width int) []string {
+	out := wrap(styleTitle.Render(prose(n.Title)), width)
+	priority := "Normal"
+	switch n.Priority {
+	case notify.High:
+		priority = "High"
+	case notify.Low:
+		priority = "Low"
+	}
+	parts := []string{age(f.m.now(), n.Created), priority}
+	if who := from(n); who != "" {
+		parts = append([]string{who}, parts...)
+	}
+	for _, l := range wrap(strings.Join(parts, " · "), width) {
+		out = append(out, styleDim.Render(l))
+	}
+	if n.Body != "" {
+		out = append(out, "")
+		for _, l := range strings.Split(n.Body, "\n") {
+			out = append(out, wrap(clean(l), width)...)
+		}
+	}
+	if link := oneLine(n.Link); link != "" {
+		// Tagged as the notification, so that no part of a wrapped address
+		// is opened as if it were the whole: a double-click here does what
+		// enter does.
+		out = append(out, "")
+		out = append(out, tagLines(notificationList, n.ID, wrap(link, width), width)...)
+	}
+	if f.err != "" {
+		out = append(out, "")
+		out = append(out, errorLines(f.err, width)...)
+	}
+	return out
 }
 
 // lines draws the list, or the whole of the notification being read.
@@ -284,12 +352,7 @@ func (f *notificationsForm) lines(width int) []string {
 		return []string{"No notifications yet."}
 	}
 	if f.reading {
-		n := list[at]
-		out := append(wrap(styleTitle.Render(prose(n.Title)), width), f.about(n, width), "")
-		for _, l := range strings.Split(n.Body, "\n") {
-			out = append(out, wrap(clean(l), width)...)
-		}
-		return out
+		return f.whole(list[at], width)
 	}
 	var out []string
 	room := width - notificationIndent
@@ -324,14 +387,19 @@ func (f *notificationsForm) lines(width int) []string {
 }
 
 // viewFrom is the first of the total lines the box shows in its room lines:
-// as far down as the body has been scrolled, or as far as keeps the selected
-// item whole.
+// as far down as the whole view has been scrolled, or where the list was,
+// moved as little as brings the selected item into view.
 func (f *notificationsForm) viewFrom(total, room int) int {
 	if f.reading {
 		f.top = min(f.top, total-room)
 		return f.top
 	}
-	return min(max(f.to-room, 0), f.from, total-room)
+	held := f.clicked && f.err == "" && f.from < f.scroll+room && f.to > f.scroll
+	if !held {
+		f.scroll = min(max(f.scroll, f.to-room), f.from)
+	}
+	f.scroll = max(min(f.scroll, total-room), 0)
+	return f.scroll
 }
 
 func (f *notificationsForm) heading() heading {
@@ -346,7 +414,11 @@ func (f *notificationsForm) keys() []footerItem {
 	list, at := f.selected()
 	switch {
 	case f.reading:
-		return []footerItem{{"↑↓", "scroll"}, {"esc", "back"}}
+		items := []footerItem{{"↑↓", "scroll"}}
+		if _, _, ok := linkTarget(list[at].Link); ok {
+			items = append(items, footerItem{"enter", "open"})
+		}
+		return append(items, footerItem{"esc/space", "back"})
 	case at < 0:
 		return []footerItem{{"esc", "close"}}
 	}
@@ -356,6 +428,7 @@ func (f *notificationsForm) keys() []footerItem {
 	} else if f.cut(list[at]) {
 		items = append(items, footerItem{"enter", "read"})
 	}
+	items = append(items, footerItem{"space", "view"})
 	if f.m.b.Inbox().Unread > 0 {
 		items = append(items, footerItem{"r", "mark all read"})
 	}

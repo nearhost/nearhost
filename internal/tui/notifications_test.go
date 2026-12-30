@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -184,7 +185,7 @@ func TestNotificationsEnterShowsACutBody(t *testing.T) {
 	}
 
 	press(m, "enter")
-	wantScreen(t, m, "Tests failed", "line 00 of the log", "esc back")
+	wantScreen(t, m, "Tests failed", "line 00 of the log", "esc/space back")
 	wantRow(t, m, "line 01 of the log")
 	for range 100 {
 		press(m, "down")
@@ -211,7 +212,7 @@ func TestNotificationsMarkAllRead(t *testing.T) {
 	press(m, "N")
 	cmd := press(m, "r")
 	// It shows before the core has answered.
-	if s := screen(m); strings.Contains(s, "●") && strings.Contains(s, "● One") || strings.Contains(s, "unread") {
+	if s := screen(m); strings.Contains(s, "● One") || strings.Contains(s, "● Two") || strings.Contains(s, "unread") {
 		t.Errorf("still unread:\n%s", s)
 	}
 	run(m, cmd)
@@ -340,6 +341,7 @@ func TestNotificationsCleansWhatSendersWrite(t *testing.T) {
 	n.App = "ap\x1b[31mp\r" + strings.Repeat("界", 80)
 	n.Source.Name = "so\x1b]8;;https://evil.example\x07urce"
 	n.Body = "one\x1b[?1049l\ttwo\u2066\n\x07" + strings.Repeat("🙂字", 400)
+	n.Link = "javascript:\x1b[2J\u202eowned\x07"
 	for _, width := range []int{80, 100} {
 		m, _ := notesModel(t, n)
 		m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
@@ -362,7 +364,7 @@ func TestNotificationsCleansWhatSendersWrite(t *testing.T) {
 		wantScreen(t, m, "AB 宽🙂", "High")
 		check("list")
 		press(m, "enter")
-		wantScreen(t, m, "esc back")
+		wantScreen(t, m, "esc/space back")
 		check("body")
 		_, cmd := m.Update(notifiedMsg{n})
 		got := raws(cmd)
@@ -408,6 +410,157 @@ func TestNotificationsHelpFitsTheSmallestWindow(t *testing.T) {
 	}
 	if n := len(strings.Split(s, "\n")); n != 20 {
 		t.Errorf("%d lines", n)
+	}
+}
+
+// linked are n notifications, each with a link and a body.
+func linked(n int) []notify.Notification {
+	var ns []notify.Notification
+	for i := range n {
+		x := note(fmt.Sprint(i), fmt.Sprintf("number %02d", i), time.Duration(i)*time.Minute)
+		x.Link, x.Body = fmt.Sprintf("https://ci.example/%02d", i), "The body."
+		ns = append(ns, x)
+	}
+	return ns
+}
+
+// rowOf is the line of the screen that holds text, or -1.
+func rowOf(m *Model, text string) int {
+	return slices.IndexFunc(strings.Split(screen(m), "\n"), func(l string) bool { return strings.Contains(l, text) })
+}
+
+// A click in a scrolled list selects without moving the list, so the second
+// click of a double-click is on the same notification and opens its link.
+func TestNotificationsDoubleClickInAScrolledList(t *testing.T) {
+	m, f := notesModel(t, linked(30)...)
+	press(m, "N")
+	for range 20 {
+		press(m, "down")
+	}
+	// Every title in view, the topmost and the lowest included.
+	var shown []string
+	for i := range 30 {
+		if title := fmt.Sprintf("number %02d", i); rowOf(m, title) >= 0 {
+			shown = append(shown, title)
+		}
+	}
+	for _, title := range []string{shown[0], shown[len(shown)-1], shown[1]} {
+		f.mu.Lock()
+		f.opened = nil
+		f.mu.Unlock()
+		press(m, "up")
+		press(m, "down")
+		x, y := find(t, m, title)
+		run(m, click(m, x, y))
+		if got := rowOf(m, title); got != y {
+			t.Fatalf("a click on %s moved it from line %d to %d:\n%s", title, y, got, screen(m))
+		}
+		wantOpened(t, f)
+		run(m, click(m, x, y))
+		wantOpened(t, f, "https://ci.example/"+strings.TrimPrefix(title, "number "))
+		m.mouse = mouseState{}
+	}
+}
+
+func TestNotificationsDoubleClickOpensOnlyWhatTheFirstClickSelected(t *testing.T) {
+	ns := linked(30)
+	m, f := notesModel(t, ns[1:]...)
+	press(m, "N")
+	// One arrives between the clicks, and moves another under the pointer.
+	x, y := find(t, m, "number 03")
+	run(m, click(m, x, y))
+	f.inbox = inboxOf(ns...)
+	run(m, click(m, x, y))
+	wantOpened(t, f)
+
+	// The selection moves on between the clicks: the second only selects.
+	m.mouse = mouseState{}
+	x, y = find(t, m, "number 03")
+	run(m, click(m, x, y))
+	press(m, "down")
+	run(m, click(m, x, y))
+	wantOpened(t, f)
+	if got := selectedTitle(m); got != "● number 03" {
+		t.Errorf("selected %q", got)
+	}
+}
+
+func TestNotificationsSpaceShowsTheWholeNotification(t *testing.T) {
+	long := note("1", "A title "+strings.Repeat("very ", 30)+"long to the end", 2*time.Minute)
+	long.Link = "https://ci.example/run/" + strings.Repeat("abcdefgh/", 12) + "last"
+	bare := note("2", "Another "+strings.Repeat("quite ", 20)+"long one", time.Hour)
+	bare.Priority = notify.Low
+	short := note("3", "Short", 3*time.Hour)
+	short.Priority = notify.High
+	m, f := notesModel(t, long, bare, short)
+	press(m, "N")
+	wantScreen(t, m, "↑↓ select · enter open · space view · r mark all read · esc close")
+
+	press(m, "space")
+	wantText(t, m, "very very long to the end", "ci on laptop · 2m · Normal", "enter open", "esc/space back")
+	if s := strings.ReplaceAll(screenText(m), " ", ""); !strings.Contains(s, long.Link) {
+		t.Errorf("the link is not shown as text:\n%s", screen(m))
+	}
+	run(m, press(m, "enter"))
+	wantOpened(t, f, long.Link)
+	// A double-click on any line of the link opens the whole of it.
+	f.opened = nil
+	x, y := find(t, m, "/last")
+	run(m, click(m, x, y))
+	wantOpened(t, f)
+	run(m, click(m, x, y))
+	wantOpened(t, f, long.Link)
+	press(m, "space")
+	wantScreen(t, m, "esc close")
+
+	// Without a link, a title cut short is enough for enter.
+	f.opened = nil
+	press(m, "down")
+	wantScreen(t, m, "enter read")
+	press(m, "enter")
+	wantText(t, m, "quite quite long one", "1h · Low", "esc/space back")
+	if s := screen(m); strings.Contains(s, "enter open") {
+		t.Errorf("offers to open:\n%s", s)
+	}
+	press(m, "enter")
+	wantScreen(t, m, "esc/space back")
+	press(m, "esc")
+
+	press(m, "down")
+	if s := screen(m); strings.Contains(s, "enter read") {
+		t.Errorf("offers to read what is shown whole:\n%s", s)
+	}
+	press(m, "enter")
+	wantScreen(t, m, "esc close")
+	press(m, "space")
+	wantText(t, m, "Short", "ci on laptop · 3h · High", "esc/space back")
+	wantOpened(t, f)
+}
+
+func TestNotificationsWholeViewSaysWhyAPathDoesNotOpen(t *testing.T) {
+	n := note("1", "Approve", time.Minute)
+	n.Link = "/approve/abc"
+	m, f := notesModel(t, n)
+	f.webPort = 0
+	press(m, "N")
+	press(m, "space")
+	wantText(t, m, "/approve/abc")
+	run(m, press(m, "enter"))
+	wantOpened(t, f)
+	wantText(t, m, "Nearhost's page isn't up, so this can't be opened.")
+}
+
+// Until N works, Home gives the count alone.
+func TestNotificationsHomeLineBeforeTheList(t *testing.T) {
+	m, f := notesModel(t)
+	f.inbox = Inbox{Unread: 3}
+	wantScreen(t, m, "3 unread notifications")
+	if s := screen(m); strings.Contains(s, "· N") {
+		t.Errorf("names a key that does nothing:\n%s", s)
+	}
+	x, y := find(t, m, "3 unread notifications")
+	if a, ok := tagAt(m.screenLines(), point{x, y}); ok {
+		t.Errorf("drawn as a control: %+v", a)
 	}
 }
 

@@ -23,6 +23,11 @@ type inbox struct {
 	// though an update of it comes before the list does.
 	since time.Time
 	held  map[string]notify.Notification // by ID
+	// old are the IDs that are no news: those the stream has announced, and
+	// those a connection's first fetch held. first is set until that fetch
+	// is answered.
+	old   map[string]bool
+	first bool
 	// read are the IDs known to be read, held or not yet. None is ever
 	// unread again.
 	read map[string]bool
@@ -46,8 +51,16 @@ type inbox struct {
 func newInbox() *inbox {
 	return &inbox{
 		since: time.Now(), held: map[string]notify.Notification{},
-		read: map[string]bool{}, marking: map[string]bool{},
+		old: map[string]bool{}, read: map[string]bool{}, marking: map[string]bool{},
 	}
+}
+
+// attached notes that the stream has attached: the next list is the first of
+// this connection.
+func (in *inbox) attached() {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.first = true
 }
 
 // fetching starts a fetch of the list, and returns its number.
@@ -65,6 +78,12 @@ func (in *inbox) fetched(n uint64, list []notify.Notification) {
 	defer in.mu.Unlock()
 	if n != in.latest {
 		return
+	}
+	if in.first {
+		for _, note := range list {
+			in.old[note.ID] = true
+		}
+		in.first = false
 	}
 	clear(in.held)
 	for _, note := range append(list, in.meanwhile...) {
@@ -101,11 +120,13 @@ func (in *inbox) wantsFetch() bool {
 }
 
 // came takes a notification from the stream, and reports whether it has just
-// arrived: it is new here, unread, and not from before the interface began.
+// arrived: the stream has not announced it, no connection began with it, it is
+// unread, and it is not from before the interface began.
 func (in *inbox) came(note notify.Notification) bool {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	_, had := in.held[note.ID]
+	old := in.old[note.ID]
+	in.old[note.ID] = true
 	if in.waiting {
 		in.meanwhile = append(in.meanwhile, note)
 	}
@@ -113,7 +134,7 @@ func (in *inbox) came(note notify.Notification) bool {
 		return false
 	}
 	in.shown = nil
-	return !had && !in.isReadLocked(note) && !note.Created.Before(in.since)
+	return !old && !in.isReadLocked(note) && !note.Created.Before(in.since)
 }
 
 // putLocked holds note, in place of any held with its ID, and of an older
@@ -201,6 +222,19 @@ func (in *inbox) view(unread int) tui.Inbox {
 		slices.SortFunc(v.Notifications, func(a, b notify.Notification) int {
 			return cmp.Or(b.Created.Compare(a.Created), cmp.Compare(b.ID, a.ID))
 		})
+		// The core drops those over its limits without a word, so they are
+		// dropped here as it would.
+		keep, oldest := min(len(v.Notifications), notify.MaxRecords), time.Now().Add(-notify.MaxAge)
+		for keep > 0 && v.Notifications[keep-1].Created.Before(oldest) {
+			keep--
+		}
+		for _, note := range v.Notifications[keep:] {
+			delete(in.held, note.ID)
+			if !note.Read {
+				v.Unread--
+			}
+		}
+		v.Notifications = v.Notifications[:keep]
 		in.shown = &v
 	}
 	return *in.shown

@@ -389,6 +389,10 @@ func TestEveryControlIsTagged(t *testing.T) {
 		press(m, "up")
 		press(m, "enter")
 		checkTagged(t, "a whole notification", m)
+		press(m, "esc")
+		press(m, "down")
+		press(m, "space")
+		checkTagged(t, "a whole notification with a link", m)
 		m.form = nil
 		f.inbox = inboxOf()
 		press(m, "N")
