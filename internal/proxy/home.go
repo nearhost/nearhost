@@ -80,8 +80,9 @@ func (h *Home) Provision(caddy.Context) error { return nil }
 // ServeHTTP implements caddyhttp.MiddlewareHandler. Paths below /d/ go to
 // the documents handler SetDocuments stored, which sets its own headers; a
 // successful answer there at hostname.PageHost also gives the browser the
-// page cookie, as the link proves it was given a document. Pairing's paths
-// and the API's go to their own handlers. The web app, set by SetApp, answers
+// page cookie, as the link proves it was given a document. Pairing's paths,
+// the API's and those that take notifications in ntfy's format (see serveNtfy)
+// go to their own handlers. The web app, set by SetApp, answers
 // every other GET and HEAD at the page hosts, other than the server's own
 // paths, and any other method there is not allowed; with none set, the page
 // hosts say the build has no app (see serveApp). /?k=<secret> gives the
@@ -116,6 +117,10 @@ func (h *Home) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Han
 	// Matched escaped, as the app's server paths are.
 	if isAPIPath(r.URL.EscapedPath()) {
 		h.serveAPI(w, r)
+		return nil
+	}
+	if isNtfyPath(r.URL.EscapedPath()) {
+		h.serveNtfy(w, r)
 		return nil
 	}
 	a := currentApp()

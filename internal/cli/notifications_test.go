@@ -1,19 +1,23 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -495,5 +499,99 @@ func TestDevicesWithABrokenPushFile(t *testing.T) {
 	}
 	if err := o.RevokeDevice("iPad"); err != nil {
 		t.Errorf("RevokeDevice = %v", err)
+	}
+}
+
+// A running, networked core makes a token on its control socket, and takes
+// what is sent with it at the network host, in either format, until the token
+// is removed.
+func TestCoreTakesNotificationsWithAToken(t *testing.T) {
+	u := newUpRun(t, &config.Config{
+		Projects: []config.Project{localProject("web", testutil.Upstream(t, "web"), true)},
+		Network:  &config.Network{Domain: "lab.example.dev", Certificates: "ca"},
+	})
+	u.noHosts = true
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	u.start()
+	u.waitFor("Serving until interrupted")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := u.control()
+
+	if list, err := c.NotifyTokens(ctx); err != nil || len(list) != 0 {
+		t.Fatalf("NotifyTokens at first = %v, %v", list, err)
+	}
+	token, err := c.AddNotifyToken(ctx, "server")
+	if err != nil || token == "" {
+		t.Fatalf("AddNotifyToken: %v", err)
+	}
+	_, err = c.AddNotifyToken(ctx, "server")
+	if m, ok := report.As(err); !ok || m.Code != report.NotifyTokenExists {
+		t.Errorf("a second AddNotifyToken: %v", err)
+	}
+	if list, err := c.NotifyTokens(ctx); err != nil || len(list) != 1 || list[0].Name != "server" || list[0].Created.IsZero() || !list[0].LastUsed.IsZero() {
+		t.Errorf("NotifyTokens = %+v, %v, want one never used", list, err)
+	}
+
+	const host = "nearhost.lab.example.dev"
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(u.webPort))
+	// send writes a request as raw bytes, as a client that sends Latin-1
+	// headers does, and returns the status.
+	send := func(path, headers, body string) int {
+		t.Helper()
+		// The core's own CA signed the certificate; what is under test is
+		// what is sent.
+		conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: host, InsecureSkipVerify: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(20 * time.Second))
+		fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\nAuthorization: Bearer %s\r\n%sContent-Length: %d\r\n\r\n%s",
+			path, host, u.webPort, token, headers, len(body), body)
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := send("/ntfy/alerts", "Title: B\xfcro\r\n", "exit 1"); code != http.StatusOK {
+		t.Errorf("POST /ntfy/alerts = %d", code)
+	}
+	if code := send("/api/v1/notifications", "Content-Type: application/json\r\n", `{"title": "Build done", "app": "ci"}`); code != http.StatusOK {
+		t.Errorf("POST /api/v1/notifications = %d", code)
+	}
+	if code := send("/api/v1/push/test", "Content-Type: application/json\r\n", "{}"); code != http.StatusUnauthorized {
+		t.Errorf("POST /api/v1/push/test with a sender's token = %d, want 401", code)
+	}
+	list, err := c.Notifications(ctx)
+	if err != nil || len(list.Notifications) != 2 {
+		t.Fatalf("Notifications = %+v, %v, want two", list, err)
+	}
+	for i, want := range []notify.Notification{{Title: "Build done", App: "ci"}, {Title: "Büro", App: "alerts", Body: "exit 1"}} {
+		n := list.Notifications[i]
+		if n.Title != want.Title || n.App != want.App || n.Body != want.Body || n.Source != (notify.Source{Kind: notify.FromToken, Name: "server"}) {
+			t.Errorf("notification %d = %+v, want %+v from the token", i, n, want)
+		}
+	}
+	if list, err := c.NotifyTokens(ctx); err != nil || len(list) != 1 || list[0].LastUsed.IsZero() {
+		t.Errorf("NotifyTokens = %+v, %v, want it used", list, err)
+	}
+
+	if err := c.RemoveNotifyToken(ctx, "server"); err != nil {
+		t.Fatal(err)
+	}
+	if code := send("/ntfy/alerts", "", "x"); code != http.StatusUnauthorized {
+		t.Errorf("a send with a removed token = %d, want 401", code)
+	}
+	if m, ok := report.As(c.RemoveNotifyToken(ctx, "server")); !ok || m.Code != report.NotifyTokenUnknown {
+		t.Errorf("a second RemoveNotifyToken: %v", m)
+	}
+	if err := u.stop(); err != nil {
+		t.Fatalf("up returned %v", err)
+	}
+	if strings.Contains(u.out.String(), token) {
+		t.Error("the output holds the token")
 	}
 }

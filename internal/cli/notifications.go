@@ -21,6 +21,7 @@ type notifications struct {
 	*notify.Service
 	history *notify.Store
 	push    *notify.PushStore
+	tokens  *notify.Tokens
 	// networked is whether networked mode is on, and paired the IDs of the
 	// paired devices, as the service has them.
 	networked func() bool
@@ -58,8 +59,13 @@ func (n *notifications) kept(device string, err error) error {
 	return report.Errorf(report.NotifyDeviceNeeded, "This device is no longer paired.")
 }
 
-// openNotifications makes the core's notification service, over the history
-// and push file in the data directory, publishing each notification on hub.
+// Check returns the name of a sender's token. With Send it makes the service
+// what the network host sends through.
+func (n *notifications) Check(token string) (string, bool) { return n.tokens.Check(token) }
+
+// openNotifications makes the core's notification service, over the history,
+// push file and tokens in the data directory, publishing each notification on
+// hub.
 // eng and paired hold the run's engine and its open devices store, each nil
 // until there is one; onAtStart is whether the config read at start turns
 // networked mode on. problem is the warning to report when the history on
@@ -73,6 +79,10 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 		return nil, nil, err
 	}
 	pushPath, err := config.PushPath()
+	if err != nil {
+		return nil, nil, err
+	}
+	tokensPath, err := config.NotifyTokensPath()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -128,7 +138,10 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 		},
 		Now: time.Now,
 	})
-	return &notifications{Service: svc, history: history, push: push, networked: networked, paired: pairedIDs}, problem, nil
+	return &notifications{
+		Service: svc, history: history, push: push, tokens: notify.OpenTokens(tokensPath, time.Now),
+		networked: networked, paired: pairedIDs,
+	}, problem, nil
 }
 
 // Notifications is the history, newest first.
@@ -184,16 +197,24 @@ func (o *coreOps) TestPush(ctx context.Context, device string) (notify.Result, e
 	return o.notes.SendTest(ctx, device)
 }
 
-// NotifyTokens can't list the senders' tokens yet: there are none.
+// NotifyTokens lists the tokens that send notifications.
 func (o *coreOps) NotifyTokens() ([]control.NotifyToken, error) {
-	return nil, control.ErrUnimplemented
+	held, err := o.notes.tokens.List()
+	if err != nil {
+		return nil, err
+	}
+	list := make([]control.NotifyToken, len(held))
+	for i, t := range held {
+		list[i] = control.NotifyToken(t)
+	}
+	return list, nil
 }
 
-// AddNotifyToken can't make a token yet.
-func (o *coreOps) AddNotifyToken(string) (string, error) { return "", control.ErrUnimplemented }
+// AddNotifyToken makes a token called name and returns it, this once.
+func (o *coreOps) AddNotifyToken(name string) (string, error) { return o.notes.tokens.Add(name) }
 
-// RemoveNotifyToken can't end a token yet.
-func (o *coreOps) RemoveNotifyToken(string) error { return control.ErrUnimplemented }
+// RemoveNotifyToken ends the token called name.
+func (o *coreOps) RemoveNotifyToken(name string) error { return o.notes.tokens.Remove(name) }
 
 // devicePush is how pushes to the device with id go; nil when it never
 // subscribed. It is nil too when the push file can't be read, which must not

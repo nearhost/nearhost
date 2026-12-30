@@ -10,10 +10,6 @@ import (
 	"github.com/nearhost/nearhost/internal/report"
 )
 
-// maxNotificationBody bounds the body of a notification: more than maxBody,
-// as the longest body written as \u escapes is about 48 KiB.
-const maxNotificationBody = 64 << 10
-
 // Notifier sends the notifications agents and scripts ask for, as
 // *notify.Service does.
 type Notifier interface {
@@ -24,19 +20,6 @@ type Notifier interface {
 	CanPush() bool
 }
 
-// notificationRequest is what a sender gives. A field this core doesn't know
-// is ignored, so that an older core accepts a newer sender, and so is a
-// source: the socket says who is sending.
-type notificationRequest struct {
-	ID       string          `json:"id"`
-	Title    string          `json:"title"`
-	Body     string          `json:"body"`
-	Link     string          `json:"link"`
-	Priority notify.Priority `json:"priority"`
-	App      string          `json:"app"`
-	Key      string          `json:"key"`
-}
-
 // notify sends a notification from the machine whose socket it arrived on,
 // named by its server's name, or for this machine by its host name. It needs
 // no reviewer, and holds no lock of the server's while the send waits.
@@ -45,17 +28,15 @@ func (s *Server) notify(w http.ResponseWriter, r *http.Request) {
 		noSuchCall(w, r)
 		return
 	}
-	var req notificationRequest
-	if !readBodyWithin(w, r, &req, maxNotificationBody, `{"title": "Build done"}`) {
+	var in notify.Input
+	if !readBodyWithin(w, r, &in, notify.MaxRequest, `{"title": "Build done"}`) {
 		return
 	}
 	src := notify.Source{Kind: notify.FromMachine, Name: origin(r)}
 	if src.Name == config.LocalServer {
 		src.Name = s.hostName()
 	}
-	result, err := s.opts.Notifier.Send(r.Context(), src, notify.Input{
-		ID: req.ID, Title: req.Title, Body: req.Body, Link: req.Link, Priority: req.Priority, App: req.App, Key: req.Key,
-	})
+	result, err := s.opts.Notifier.Send(r.Context(), src, in)
 	if err != nil {
 		// A sender that hung up hears nothing.
 		if r.Context().Err() == nil {
@@ -74,9 +55,8 @@ func failSend(w http.ResponseWriter, err error) {
 	if e, ok := report.Lookup(m.Code); ok && e.Status != 0 {
 		status = e.Status
 	}
-	if m.Code == report.NotifyLimited {
-		seconds, _ := m.Data["seconds"].(int)
-		w.Header().Set("Retry-After", strconv.Itoa(max(seconds, 1)))
+	if seconds := notify.RetryAfter(err); seconds > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
 	}
 	fail(w, status, m)
 }

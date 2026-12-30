@@ -56,11 +56,21 @@ const (
 	ReasonPending      Reason = "pending"
 )
 
-// Input is what a sender gives.
+// MaxRequest bounds the body of a request to send a notification: the longest
+// body written as \u escapes is about 48 KiB.
+const MaxRequest = 64 << 10
+
+// Input is what a sender gives, and the JSON it is sent as. A field this core
+// doesn't know is ignored, so that an older core accepts a newer sender, and so
+// is a source: how a notification arrived says who sent it.
 type Input struct {
-	ID, Title, Body, Link string
-	Priority              Priority // "" is Normal
-	App, Key              string
+	ID       string   `json:"id,omitempty"`
+	Title    string   `json:"title"`
+	Body     string   `json:"body,omitempty"`
+	Link     string   `json:"link,omitempty"`
+	Priority Priority `json:"priority,omitempty"` // "" is Normal
+	App      string   `json:"app,omitempty"`
+	Key      string   `json:"key,omitempty"`
 }
 
 // Notification is one record of the history.
@@ -160,6 +170,13 @@ func visible(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// TakesLink reports whether link is one Clean takes, for a sender whose
+// notification should go without its link rather than be refused.
+func TakesLink(link string) bool {
+	link = strings.TrimSpace(link)
+	return utf8.RuneCountInString(link) <= maxLink && goodLink(link)
 }
 
 // goodLink reports whether link is safe to open from a notification: an http
