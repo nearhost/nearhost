@@ -392,6 +392,32 @@ func TestNotifyWithNoCore(t *testing.T) {
 	wantText(t, errText, "Nearhost is not running.", "(core.not-running)", "nearhost -d", "Or open its interface:")
 }
 
+// Only a missing ~/.nearhost means there are no cores.
+func TestNotifyWhenItCannotReadTheSockets(t *testing.T) {
+	dir := notifyMachine(t)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	_, errText, code := runNotify(t, nil, "notify", "Hi", "--verbose")
+	if code != 1 {
+		t.Fatalf("no directory: code %d, stderr %q", code, errText)
+	}
+	wantText(t, errText, "(core.not-running)")
+
+	// A file in its place can't be read as one, even by root.
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, errText, code = runNotify(t, nil, "notify", "Hi", "--verbose")
+	if code != 1 {
+		t.Fatalf("code %d, stderr %q", code, errText)
+	}
+	wantText(t, errText, "Nearhost can't read", transport.AgentDir, "(notify.sockets-unreadable)")
+	if strings.Contains(errText, "not running") {
+		t.Errorf("stderr = %q", errText)
+	}
+}
+
 func TestNotifyWhenNoCoreTakesIt(t *testing.T) {
 	dir := notifyMachine(t)
 	shortNotifyLimits(t, 2*time.Second, 500*time.Millisecond)
@@ -810,9 +836,11 @@ func TestNotifyHelpSaysHowStandardInputIsRead(t *testing.T) {
 // Input that is there when the wait for it ends is read, however late the
 // reader gets to it.
 func TestNotifyBodyLooksOnceMoreForData(t *testing.T) {
-	old := notifyDataWithin
-	notifyDataWithin = 0
-	t.Cleanup(func() { notifyDataWithin = old })
+	within, last := notifyDataWithin, notifyLastLook
+	// The wait is over at once, and the last look is long enough for the
+	// reader to be scheduled on the busiest machine.
+	notifyDataWithin, notifyLastLook = 0, time.Minute
+	t.Cleanup(func() { notifyDataWithin, notifyLastLook = within, last })
 	for range 200 {
 		if got := notifyBody(strings.NewReader("here"), false); got != "here" {
 			t.Fatalf("body = %q", got)

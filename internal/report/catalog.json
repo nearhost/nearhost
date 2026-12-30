@@ -1293,6 +1293,12 @@
       "summary": "A token that sends notifications was made, and is shown only this once."
     },
     {
+      "code": "notify.sockets-unreadable",
+      "level": "error",
+      "status": 500,
+      "summary": "nearhost notify could not read ~/.nearhost, where the sockets it sends to are."
+    },
+    {
       "code": "doctor.not-checked",
       "level": "info",
       "summary": "nearhost doctor could not run a check, and says what it did not check."

@@ -262,6 +262,7 @@ const (
 	NotifyNotPushed            Code = "notify.not-pushed"
 	NotifyPushRequired         Code = "notify.push-required"
 	NotifyTokenMade            Code = "notify.token-made"
+	NotifySocketsUnreadable    Code = "notify.sockets-unreadable"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -554,6 +555,7 @@ var catalogRows = []catalogRow{
 	{NotifyNotPushed, Warning, 0, "A notification was listed, but no push of it reached a device."},
 	{NotifyPushRequired, Error, 409, "A notification sent with --require-push was listed, but no push of it reached a device."},
 	{NotifyTokenMade, Info, 0, "A token that sends notifications was made, and is shown only this once."},
+	{NotifySocketsUnreadable, Error, 500, "nearhost notify could not read ~/.nearhost, where the sockets it sends to are."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is a different release from this copy."},

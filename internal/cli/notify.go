@@ -5,8 +5,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -54,8 +56,8 @@ var notifyToTerminal = func(out io.Writer) bool {
 var notifyDataWithin = 200 * time.Millisecond
 
 // notifyLastLook is how long, once that is up, data that has arrived has to
-// be read: the reader may not have got to it yet.
-const notifyLastLook = 20 * time.Millisecond
+// be read: the reader may not have got to it yet. Tests change it.
+var notifyLastLook = 20 * time.Millisecond
 
 type notifyFlags struct {
 	in          notify.Input
@@ -356,7 +358,11 @@ func notifyPaths() ([]string, error) {
 	}
 	dir := filepath.Join(home, transport.AgentDir)
 	// With no directory there is no Nearhost, which the caller says.
-	entries, _ := os.ReadDir(dir)
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, report.Errorf(report.NotifySocketsUnreadable, "Nearhost can't read %s.", printable(dir)).
+			Then("Check that it is a folder you may read, then send it again.").Wrap(err)
+	}
 	var paths []string
 	for _, e := range entries {
 		if ext := filepath.Ext(e.Name()); ext == ".sock" || ext == ".addr" {
