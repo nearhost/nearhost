@@ -23,7 +23,9 @@ const (
 	// KindShown tells of a document shown without asking.
 	KindShown = "shown"
 	// KindReset says the client missed envelopes: it fetches the state
-	// again, and goes on with the envelopes numbered after the reset's.
+	// again, and goes on with the envelopes numbered after the reset's. The
+	// state holds no notifications, so a client that keeps them fetches the
+	// history again too.
 	KindReset = "reset"
 	// KindConfig says a new config was applied: the projects, their routes
 	// and servers may have changed, so the client fetches the state again.
@@ -33,7 +35,8 @@ const (
 	// has seen, by its ID, as it is now. It is in the history by then.
 	KindNotification = "notification"
 	// KindRead says the notifications with the envelope's IDs were marked as
-	// read. A notification is never unread again.
+	// read. A notification is never unread again. It can come before the
+	// envelope of a notification it is about.
 	KindRead = "read"
 )
 

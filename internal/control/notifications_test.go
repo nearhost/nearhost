@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -203,8 +204,6 @@ func TestPushRoutesActOnTheGatesDevice(t *testing.T) {
 	g := gate(t, s)
 	hc := newClient(s.l.Addr().String()).http
 
-	// As much of another device's name as a body can hold.
-	other := `"device":"` + g.id["iPad"] + `","deviceID":"` + g.id["iPad"] + `","DeviceID":"` + g.id["iPad"] + `",`
 	sub := asJSON(t, subscription(t, "https://web.push.apple.com/secret"))
 	for _, tc := range []struct {
 		method, path, body string
@@ -247,15 +246,6 @@ func TestPushRoutesActOnTheGatesDevice(t *testing.T) {
 			t.Errorf("%s from the iPhone = %d %s, want %d", where, code, body, tc.code)
 		}
 		want := []string{tc.want + " " + g.id["iPhone"] + tc.rest}
-		if tc.body != "" {
-			// The schema has no such members, so the validator is not asked.
-			r := httptest.NewRequest(tc.method, tc.path, strings.NewReader("{"+other+tc.body[1:]))
-			w := httptest.NewRecorder()
-			s.netMux.ServeHTTP(w, r)
-			if w.Code != http.StatusConflict {
-				t.Errorf("%s naming a device in its body = %d, want 409", where, w.Code)
-			}
-		}
 		if got := b.recorded(); !slices.Equal(got, want) {
 			t.Errorf("%s: the backend recorded %q, want %q", where, got, want)
 		}
@@ -263,9 +253,61 @@ func TestPushRoutesActOnTheGatesDevice(t *testing.T) {
 		b.log = nil
 		b.nmu.Unlock()
 	}
+}
 
-	if d, err := b.push.Device(g.id["iPad"]); err != nil || !d.Confirmed.IsZero() || len(d.Settings.Off) != 0 {
-		t.Errorf("the other device was changed: %+v, %v", d, err)
+// A paired device that names another in a request's body still acts on
+// itself alone.
+func TestABodyCannotNameAnotherDevice(t *testing.T) {
+	b := newNotesFake(t)
+	s, _ := serveNetwork(t, b)
+	g := gate(t, s)
+	// The schema has no member for a device, so its validator, which would
+	// report the bodies below, is left out: the gate and handlers are the same.
+	proxy.SetAPI(networkGate(dispatch(s.netMux, networkPrefix)))
+	phone, pad := g.id["iPhone"], g.id["iPad"]
+	device := func(id string) notify.PushDevice {
+		t.Helper()
+		d, err := b.push.Device(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if err := b.push.Subscribe(pad, subscription(t, "https://web.push.apple.com/pad")); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.push.SetSettings(pad, notify.Settings{Off: []string{"opened"}}); err != nil {
+		t.Fatal(err)
+	}
+	before := device(pad)
+
+	send := func(method, path, body string, want int) {
+		t.Helper()
+		body = `{"device":"` + pad + `","deviceID":"` + pad + `","DeviceID":"` + pad + `","id":"` + pad + `"` + body + `}`
+		if code, answer := g.do("iPhone", method, path, body); code != want {
+			t.Errorf("%s %s = %d %s, want %d", method, path, code, answer, want)
+		}
+	}
+	const endpoint = "https://web.push.apple.com/phone"
+	send("POST", "/v1/notifications/n1/shown", "", 204)
+	send("POST", "/v1/notifications/presence", `,"visible":true`, 204)
+	sub := asJSON(t, subscription(t, endpoint))
+	send("PUT", "/v1/push/subscription", ","+strings.Trim(sub, "{}"), 204)
+	send("PUT", "/v1/push/settings", `,"off":["problems"],"muted":[]`, 204)
+	if d := device(phone); d.Sub == nil || d.Sub.Endpoint != endpoint || !slices.Equal(d.Settings.Off, []string{"problems"}) {
+		t.Errorf("the sender's own state = %+v, want what it sent", d)
+	}
+	send("POST", "/v1/push/test", "", 200)
+	send("DELETE", "/v1/push/subscription", "", 204)
+	if d := device(phone); d.Sub != nil {
+		t.Errorf("the sender is still subscribed: %+v", d)
+	}
+	if after := device(pad); !reflect.DeepEqual(after, before) {
+		t.Errorf("the other device went from %+v to %+v", before, after)
+	}
+	want := []string{"shown " + phone + " n1", "visible " + phone + " true", "subscribe " + phone, "settings " + phone, "test " + phone, "unsubscribe " + phone}
+	if got := b.recorded(); !slices.Equal(got, want) {
+		t.Errorf("the backend recorded %q, want %q", got, want)
 	}
 }
 

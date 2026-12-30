@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,8 +21,41 @@ type notifications struct {
 	*notify.Service
 	history *notify.Store
 	push    *notify.PushStore
-	// networked is whether networked mode is on, as the service has it.
+	// networked is whether networked mode is on, and paired the IDs of the
+	// paired devices, as the service has them.
 	networked func() bool
+	paired    func() ([]string, error)
+	pruning   sync.WaitGroup // forgetUnpaired's goroutine
+}
+
+// Close is the service's, and waits for forgetUnpaired too.
+func (n *notifications) Close() {
+	n.Service.Close()
+	n.pruning.Wait()
+}
+
+// forgetUnpaired drops, in the background, what is held for the pushes of
+// devices revoked while no core ran. Only a core that has started may call it,
+// before Close: until then the push file may be another core's. When it can't
+// be done nothing is lost, as only paired devices are pushed to.
+func (n *notifications) forgetUnpaired() {
+	n.pruning.Go(func() { _ = n.push.Prune(n.paired) })
+}
+
+// kept returns err, from a change to what is held for the device's pushes,
+// or an error when the device is no longer paired. A request that passed the
+// gate just before the device was revoked can end after RevokeDevice has
+// forgotten it, so what it kept is forgotten here.
+func (n *notifications) kept(device string, err error) error {
+	if err != nil {
+		return err
+	}
+	ids, err := n.paired()
+	if err != nil || slices.Contains(ids, device) {
+		return nil // the change was made, and may be the device's
+	}
+	_ = n.push.Forget(device)
+	return report.Errorf(report.NotifyDeviceNeeded, "This device is no longer paired.")
 }
 
 // openNotifications makes the core's notification service, over the history
@@ -58,30 +93,31 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 		}
 		return onAtStart
 	}
-	svc := notify.New(notify.Options{
-		Store:  history,
-		Push:   push,
-		Pusher: &notify.Pusher{Keys: push.Keys},
-		// With no store open, as while the page is not served, the devices
-		// are read from the file, as for the control API.
-		Paired: func() ([]string, error) {
-			store := paired.Load()
-			if store == nil {
-				var err error
-				if store, err = offlineDevices(); err != nil {
-					return nil, err
-				}
-			}
-			list, err := store.List()
-			if err != nil {
+	// With no store open, as while the page is not served, the devices are
+	// read from the file, as for the control API.
+	pairedIDs := func() ([]string, error) {
+		store := paired.Load()
+		if store == nil {
+			var err error
+			if store, err = offlineDevices(); err != nil {
 				return nil, err
 			}
-			ids := make([]string, len(list))
-			for i, d := range list {
-				ids[i] = d.ID
-			}
-			return ids, nil
-		},
+		}
+		list, err := store.List()
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, len(list))
+		for i, d := range list {
+			ids[i] = d.ID
+		}
+		return ids, nil
+	}
+	svc := notify.New(notify.Options{
+		Store:     history,
+		Push:      push,
+		Pusher:    &notify.Pusher{Keys: push.Keys},
+		Paired:    pairedIDs,
 		Networked: networked,
 		Core:      core,
 		// A hub never waits for a client: one that reads too slowly loses
@@ -92,7 +128,7 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 		},
 		Now: time.Now,
 	})
-	return &notifications{Service: svc, history: history, push: push, networked: networked}, problem, nil
+	return &notifications{Service: svc, history: history, push: push, networked: networked, paired: pairedIDs}, problem, nil
 }
 
 // Notifications is the history, newest first.
@@ -132,7 +168,7 @@ func (o *coreOps) PushInfo(device string) (control.PushInfo, error) {
 
 // SubscribePush keeps sub as where the device takes pushes.
 func (o *coreOps) SubscribePush(device string, sub notify.Subscription) error {
-	return o.notes.push.Subscribe(device, sub)
+	return o.notes.kept(device, o.notes.push.Subscribe(device, sub))
 }
 
 // UnsubscribePush stops pushes to the device, keeping its settings.
@@ -140,7 +176,7 @@ func (o *coreOps) UnsubscribePush(device string) error { return o.notes.push.Uns
 
 // SetPushSettings replaces the device's choices.
 func (o *coreOps) SetPushSettings(device string, v notify.Settings) error {
-	return o.notes.push.SetSettings(device, v)
+	return o.notes.kept(device, o.notes.push.SetSettings(device, v))
 }
 
 // TestPush pushes a test to the device.

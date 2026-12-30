@@ -605,3 +605,45 @@ func TestForget(t *testing.T) {
 		t.Errorf("the other device is held as %+v", d)
 	}
 }
+
+// A subscription its push service ended leaves why, in place of any older
+// error, until the device subscribes again.
+func TestGoneSaysWhy(t *testing.T) {
+	s, _, _ := tempPush(t)
+	for _, older := range []string{"", "403 Forbidden"} {
+		must(t, s.Subscribe("phone", browserSub(t, oldEndpoint)))
+		if d := held(t, s, "phone"); d.LastError != "" {
+			t.Fatalf("a new subscription has LastError %q", d.LastError)
+		}
+		must(t, s.Result("phone", oldEndpoint, older))
+		must(t, s.Gone("phone", oldEndpoint))
+		if d := held(t, s, "phone"); d.Sub != nil || d.LastError != "The push service ended this device's subscription." {
+			t.Fatalf("after Gone, device = %+v", d)
+		}
+	}
+}
+
+// Prune forgets the devices that are not paired, and none when which are
+// paired isn't known.
+func TestPrune(t *testing.T) {
+	s, c, path := tempPush(t)
+	must(t, s.Prune(func() ([]string, error) { return nil, nil }))
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("pruning nothing made the file: %v", err)
+	}
+	for _, id := range []string{"phone", "revoked"} {
+		must(t, s.Subscribe(id, browserSub(t, oldEndpoint)))
+	}
+	unread := errors.New("unreadable")
+	if err := s.Prune(func() ([]string, error) { return nil, unread }); !errors.Is(err, unread) {
+		t.Errorf("Prune = %v, want %v", err, unread)
+	}
+	if d := held(t, OpenPushStore(path, c.now), "revoked"); d.Sub == nil {
+		t.Fatal("a device was forgotten without knowing which are paired")
+	}
+	must(t, s.Prune(func() ([]string, error) { return []string{"phone", "new"}, nil }))
+	again := OpenPushStore(path, c.now)
+	if held(t, again, "revoked").Sub != nil || held(t, again, "phone").Sub == nil {
+		t.Error("Prune didn't forget just the revoked device")
+	}
+}

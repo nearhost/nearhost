@@ -313,13 +313,15 @@ func (s *PushStore) Unsubscribe(deviceID string) error {
 }
 
 // Gone drops deviceID's subscription after its push service said endpoint is
-// no more. A subscription made since, at another endpoint, is left.
+// no more, and keeps that as the device's LastError. A subscription made
+// since, at another endpoint, is left.
 func (s *PushStore) Gone(deviceID, endpoint string) error {
 	return s.change(deviceID, func(d *PushDevice) bool {
 		if d.Sub == nil || d.Sub.Endpoint != endpoint {
 			return false
 		}
 		d.unsubscribe()
+		d.LastError = "The push service ended this device's subscription."
 		return true
 	})
 }
@@ -353,6 +355,32 @@ func (s *PushStore) Forget(deviceID string) error {
 	d := *s.data
 	d.Devices = maps.Clone(d.Devices)
 	delete(d.Devices, deviceID)
+	return s.save(d)
+}
+
+// Prune forgets every device held that is not among those paired returns, and
+// none when that is an error. It calls paired with the store locked, so a
+// device that pairs and subscribes meanwhile is not taken for one that is
+// not paired; paired must not use the store.
+func (s *PushStore) Prune(paired func() ([]string, error)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil {
+		return err
+	}
+	if len(s.data.Devices) == 0 {
+		return nil
+	}
+	ids, err := paired()
+	if err != nil {
+		return err
+	}
+	d := *s.data
+	d.Devices = maps.Clone(d.Devices)
+	maps.DeleteFunc(d.Devices, func(id string, _ PushDevice) bool { return !slices.Contains(ids, id) })
+	if len(d.Devices) == len(s.data.Devices) {
+		return nil
+	}
 	return s.save(d)
 }
 

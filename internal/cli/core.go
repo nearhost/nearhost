@@ -276,6 +276,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		closePage = sync.OnceFunc(func() { proxy.SetAPI(nil) })
 	}
 	defer closePage()
+	notes.forgetUnpaired()
 
 	// Each request is said where the core's events are, with where to
 	// answer it. The agent API tells the queue with its lock held, so the

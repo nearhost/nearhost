@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -320,16 +321,8 @@ func TestDevicePushes(t *testing.T) {
 		t.Errorf("push of a device that never subscribed = %+v, want none", p)
 	}
 
-	key, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const endpoint = "https://web.push.apple.com/secret"
-	if err := o.SubscribePush(id, notify.Subscription{
-		Endpoint: endpoint,
-		P256dh:   base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()),
-		Auth:     base64.RawURLEncoding.EncodeToString(make([]byte, 16)),
-	}); err != nil {
+	if err := o.SubscribePush(id, testSubscription(t, endpoint)); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := o.PushInfo(id); err != nil || info.Endpoint != endpoint || !slices.Equal(info.Settings.Off, []string{"opened"}) {
@@ -343,6 +336,18 @@ func TestDevicePushes(t *testing.T) {
 	}
 	if err := o.UnsubscribePush(id); err != nil {
 		t.Fatal(err)
+	}
+	if p := pushOf(0); p == nil || p.LastError != "" {
+		t.Errorf("push of a device that unsubscribed = %+v, want no error", p)
+	}
+	if err := o.SubscribePush(id, testSubscription(t, endpoint)); err != nil {
+		t.Fatal(err)
+	}
+	if err := notes.push.Gone(id, endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if p := pushOf(0); p == nil || !strings.Contains(p.LastError, "ended") {
+		t.Errorf("push of a device whose subscription ended = %+v, want why", p)
 	}
 	if p := pushOf(0); p == nil || p.Subscribed || p.Confirmed.IsZero() {
 		t.Errorf("push of a device that unsubscribed = %+v, want it not subscribed, and when it was", p)
@@ -366,6 +371,90 @@ func TestDevicePushes(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), id) {
 		t.Errorf("push.json still has the revoked device (%v)", err)
+	}
+
+	// A write that passed the gate before the revocation, and ends after it,
+	// leaves nothing either.
+	for name, write := range map[string]func() error{
+		"SubscribePush":   func() error { return o.SubscribePush(id, testSubscription(t, endpoint)) },
+		"SetPushSettings": func() error { return o.SetPushSettings(id, notify.Settings{Off: []string{"opened"}}) },
+	} {
+		if m, ok := report.As(write()); !ok || m.Code != report.NotifyDeviceNeeded {
+			t.Errorf("%s of a revoked device = %v, want %s", name, m, report.NotifyDeviceNeeded)
+		}
+		if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), id) {
+			t.Errorf("%s of a revoked device was kept (%v)", name, err)
+		}
+	}
+}
+
+// testSubscription is one a browser could give for endpoint.
+func testSubscription(t *testing.T, endpoint string) notify.Subscription {
+	t.Helper()
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return notify.Subscription{
+		Endpoint: endpoint,
+		P256dh:   base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()),
+		Auth:     base64.RawURLEncoding.EncodeToString(make([]byte, 16)),
+	}
+}
+
+// A core forgets, as it starts, the pushes of a device revoked while none ran,
+// even with networked mode off. When it can't read which devices are paired
+// it forgets none.
+func TestCoreForgetsRevokedDevicesAtStart(t *testing.T) {
+	for _, readable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("readable=%v", readable), func(t *testing.T) {
+			u := newUpRun(t, &config.Config{Projects: []config.Project{localProject("web", testutil.Upstream(t, "web"), true)}})
+			u.noHosts = true
+			t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+			store, err := openDevices()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Pair(store.NewPairCode().Code, "iPad", "192.168.77.9"); err != nil {
+				t.Fatal(err)
+			}
+			list, err := store.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, err := config.PushPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			push := notify.OpenPushStore(path, time.Now)
+			for _, id := range []string{list[0].ID, "revoked"} {
+				if err := push.Subscribe(id, testSubscription(t, "https://web.push.apple.com/"+id)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !readable {
+				devicesPath, err := config.DevicesPath()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(devicesPath, []byte("not devices"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			u.start()
+			u.waitFor("Serving until interrupted")
+			if err := u.stop(); err != nil { // which waits for the pruning
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), list[0].ID) || strings.Contains(string(data), "revoked") == readable {
+				t.Errorf("push.json has the paired device: %v, the revoked one: %v",
+					strings.Contains(string(data), list[0].ID), strings.Contains(string(data), "revoked"))
+			}
+		})
 	}
 }
 

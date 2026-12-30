@@ -49,9 +49,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Everything a client mirrors.
+         * Everything a client mirrors, but for the notifications.
          * @description The state includes every envelope up to its `seq`, and may include
          *     some numbered after it. A client then follows `GET /v1/events?after=<seq>`.
+         *
+         *     It has the count of unread notifications but not the notifications. A
+         *     client that keeps those also fetches `GET /v1/notifications`, as that
+         *     operation says.
          */
         get: operations["getState"];
         put?: never;
@@ -127,6 +131,8 @@ export interface paths {
          *     the core no longer keeps them, or the client falls behind, it is sent
          *     an envelope of kind `reset` instead: the client fetches the state
          *     again and goes on with the envelopes numbered after the reset's.
+         *     The state holds no notifications, so a client that keeps them fetches
+         *     `GET /v1/notifications` again too, or it loses those it missed.
          *     A client also fetches the state again on an envelope of kind
          *     `config`, which the core sends after a new config was applied: the
          *     projects, their routes (`sites`) and servers may have changed.
@@ -1153,6 +1159,18 @@ export interface paths {
          * @description The history: at most 500 notifications, none older than 30 days, newest
          *     first. Of those with the same source, app and `key` it has only the
          *     newest. The answer comes whole, with no paging.
+         *
+         *     A client that keeps the notifications fetches this at start and after
+         *     every envelope of kind `reset`, each time once its event stream is
+         *     attached, so that none falls between the two. It takes the answer as
+         *     its new list, keeps as read those it knows to be read, and then
+         *     applies the `notification` and `read` envelopes that came while it
+         *     waited, by the rules of `Envelope`. An `id` it had seen before is
+         *     still no new alert.
+         *
+         *     The core sends nothing when it drops a notification for its age or
+         *     for the limit of 500, so a list kept for long can hold, and count,
+         *     more than this one and `State.unread` do until it is fetched again.
          */
         get: operations["listNotifications"];
         put?: never;
@@ -1539,7 +1557,7 @@ export interface components {
         PageURL: {
             url: string;
         };
-        /** @description Everything a client mirrors. */
+        /** @description Everything a client mirrors, but for the notifications, which `GET /v1/notifications` lists. */
         State: {
             info: components["schemas"]["Info"];
             /**
@@ -1589,7 +1607,11 @@ export interface components {
              * @description How many of the notifications `GET /v1/notifications` lists are
              *     unread, as of this state. No envelope carries the count: a client
              *     counts the list it keeps, or fetches the state again on each
-             *     envelope of kind `notification` or `read`.
+             *     envelope of kind `notification` or `read`. A client that keeps
+             *     the list fetches it at start and after each `reset`, once its
+             *     stream is attached. The core drops notifications over 500 or 30
+             *     days old without an envelope, so a list kept for long can count
+             *     more than this.
              */
             unread: number;
             /** @description The newer release the core has found, without "v". */
@@ -1804,7 +1826,10 @@ export interface components {
          *       the client knows to be read doesn't make it unread.
          *
          *     A `read` has the `ids` that were unread and now are read. They can
-         *     include ones the client doesn't list, as a newer one replaced them.
+         *     include ones the client doesn't list, as a newer one replaced them,
+         *     or ones it hasn't seen yet, as a `read` can come before the
+         *     `notification` it is about: the client remembers those IDs, and takes
+         *     such a notification as read when it comes.
          */
         Envelope: {
             /** Format: int64 */

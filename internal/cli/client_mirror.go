@@ -166,7 +166,9 @@ func (m *mirror) grants(server string) ([]grants.Grant, error) {
 }
 
 // unread is how many of the core's notifications are unread. The state is
-// fetched again on each envelope that changes it.
+// fetched again on each envelope that changes it, and after a reset. The mirror
+// keeps the count alone: one that kept the notifications would have to fetch
+// the history after a reset too.
 func (m *mirror) unread() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
