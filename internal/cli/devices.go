@@ -118,7 +118,12 @@ func offlineDevices() (*devices.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return devices.Open(path, []byte(strings.Repeat("-", 32))), nil
+	return devicesAt(path), nil
+}
+
+// devicesAt is offlineDevices for the file at path.
+func devicesAt(path string) *devices.Store {
+	return devices.Open(path, []byte(strings.Repeat("-", 32)))
 }
 
 // deviceAgo says when t was, to the day for an old time.

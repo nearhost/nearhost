@@ -104,6 +104,7 @@ var goTypes = map[string]reflect.Type{
 	"PushMute":            reflect.TypeFor[notify.Mute](),
 	"PushResult":          reflect.TypeFor[notify.Result](),
 	"DevicePush":          reflect.TypeFor[DevicePush](),
+	"PushStatus":          reflect.TypeFor[PushStatus](),
 	"NotifyToken":         reflect.TypeFor[NotifyToken](),
 	"NotifyTokenBody":     reflect.TypeFor[NotifyTokenBody](),
 	"NewNotifyToken":      reflect.TypeFor[NewNotifyToken](),

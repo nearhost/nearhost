@@ -261,6 +261,8 @@ const (
 	NotifyTokenFile            Code = "notify.token-file"
 	NotifyNotPushed            Code = "notify.not-pushed"
 	NotifyPushRequired         Code = "notify.push-required"
+	NotifyPushFailed           Code = "notify.push-failed"
+	NotifyPushOff              Code = "notify.push-off"
 	NotifyTokenMade            Code = "notify.token-made"
 	NotifySocketsUnreadable    Code = "notify.sockets-unreadable"
 )
@@ -554,6 +556,8 @@ var catalogRows = []catalogRow{
 	{NotifyTokenFile, Error, 500, "Nearhost could not read or understand notify-tokens.json, which holds the hashes of the tokens that send notifications, so no token works and it left the file as it is."},
 	{NotifyNotPushed, Warning, 0, "A notification was listed, but no push of it reached a device."},
 	{NotifyPushRequired, Error, 409, "A notification sent with --require-push was listed, but no push of it reached a device."},
+	{NotifyPushFailed, Warning, 0, "The last push to a paired device failed, or its push service ended its subscription."},
+	{NotifyPushOff, Warning, 0, "A device has subscribed to notifications, and networked mode is off, so none is pushed to it."},
 	{NotifyTokenMade, Info, 0, "A token that sends notifications was made, and is shown only this once."},
 	{NotifySocketsUnreadable, Error, 500, "nearhost notify could not read ~/.nearhost, where the sockets it sends to are."},
 

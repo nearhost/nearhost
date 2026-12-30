@@ -116,6 +116,18 @@ type Status struct {
 	// Network is how the core serves to other devices; nil when the config
 	// does not turn networked mode on.
 	Network *NetworkInfo `json:"network,omitempty"`
+	// Push is how pushes to the paired devices go; nil when there is nothing
+	// to say, and from a core older than it.
+	Push *PushStatus `json:"push,omitempty"`
+}
+
+// PushStatus is how pushes to the paired devices go, for status.
+type PushStatus struct {
+	// Problem is why the push file can't be used, or "".
+	Problem string `json:"problem,omitempty"`
+	// Devices are the paired devices that have subscribed at some time, in
+	// the order they are listed.
+	Devices []DevicePush `json:"devices"`
 }
 
 // NetworkInfo is how the core serves to the network.

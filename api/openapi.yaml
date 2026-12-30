@@ -2068,6 +2068,19 @@ components:
           type: string
           description: The newer release the core has found, without "v".
         network: {$ref: "#/components/schemas/NetworkInfo"}
+        push: {$ref: "#/components/schemas/PushStatus"}
+
+    PushStatus:
+      description: How pushes to the paired devices go. A core with nothing to say about push leaves it out.
+      type: object
+      additionalProperties: false
+      required: [devices]
+      properties:
+        problem: {type: string, description: "Why push.json can't be used."}
+        devices:
+          type: [array, "null"]
+          description: The paired devices that have subscribed at some time, in the order they are listed.
+          items: {$ref: "#/components/schemas/DevicePush"}
 
     ServerInfo:
       description: The state of one server, as the core last saw it.
@@ -3028,6 +3041,7 @@ components:
       additionalProperties: false
       required: [subscribed, confirmed, last_push, last_error]
       properties:
+        name: {type: string, description: "The device's name, in the list in Status."}
         subscribed: {type: boolean, description: "Whether it takes pushes now."}
         confirmed: {type: string, format: date-time, description: "When its app last confirmed a subscription, also one that has ended."}
         last_push: {type: string, format: date-time, description: "When a push service last accepted a push for it, which doesn't prove it arrived; `0001-01-01T00:00:00Z` for never."}

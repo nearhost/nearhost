@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -192,6 +193,9 @@ type doctorBackend struct {
 	// firewallReady reports whether the firewall lets other devices in;
 	// nil skips the row. Windows only.
 	firewallReady func() bool
+	// pushFiles are the files doctor reads about notifications; nil skips
+	// what needs them.
+	pushFiles func() (pushFiles, error)
 }
 
 // systemDoctor is the production backend. Only NewRoot wires it in, with
@@ -237,6 +241,7 @@ func systemDoctor(lookup hosts.Lookup) doctorBackend {
 		tokenPresent:  dnsTokenPresent,
 		servedCert:    servedCert,
 		firewallReady: firewall.Ready,
+		pushFiles:     systemPushFiles,
 	}
 }
 
@@ -379,21 +384,24 @@ func runChecks(cmd *cobra.Command, b doctorBackend, flags serveFlags, st *doctor
 		add(c)
 	}
 	st.slowMany("local CA", func() []check { return checkCA(b.trust) }, add)
-	if cfg != nil && cfg.NetworkOn() {
-		st.slowMany("network", func() []check {
-			var status control.Status
-			if coreAnswered && b.dial != nil {
-				cctx, cancel := context.WithTimeout(ctx, coreCallTimeout)
-				defer cancel()
-				if c, err := b.dial(); err == nil {
-					if got, err := c.Status(cctx); err == nil {
-						status = got
-					}
-				}
+	// status is the running core's, or the zero Status when none answered.
+	status := sync.OnceValue(func() control.Status {
+		if !coreAnswered || b.dial == nil {
+			return control.Status{}
+		}
+		cctx, cancel := context.WithTimeout(ctx, coreCallTimeout)
+		defer cancel()
+		if c, err := b.dial(); err == nil {
+			if got, err := c.Status(cctx); err == nil {
+				return got
 			}
-			return checkNetwork(ctx, b, cfg, status)
-		}, add)
+		}
+		return control.Status{}
+	})
+	if cfg != nil && cfg.NetworkOn() {
+		st.slowMany("network", func() []check { return checkNetwork(ctx, b, cfg, status()) }, add)
 	}
+	st.slowMany("push", func() []check { return checkPush(b, cfg, coreAnswered, status) }, add)
 	if b.goos == "windows" && b.sshAgentService != nil {
 		add(checkSSHAgentService(b))
 	}

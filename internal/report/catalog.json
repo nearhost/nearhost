@@ -1288,6 +1288,16 @@
       "summary": "A notification sent with --require-push was listed, but no push of it reached a device."
     },
     {
+      "code": "notify.push-failed",
+      "level": "warning",
+      "summary": "The last push to a paired device failed, or its push service ended its subscription."
+    },
+    {
+      "code": "notify.push-off",
+      "level": "warning",
+      "summary": "A device has subscribed to notifications, and networked mode is off, so none is pushed to it."
+    },
+    {
       "code": "notify.token-made",
       "level": "info",
       "summary": "A token that sends notifications was made, and is shown only this once."
