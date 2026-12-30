@@ -286,7 +286,7 @@ func TestReviewerForwardsDocRequest(t *testing.T) {
 	expires := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
 	r.ReviewDocument(agentapi.DocRequest{ID: "d1", Origin: "mini", Requester: "claude-code", Session: "s1",
 		Label: "plan", Root: "/code/app", Doc: "plans/x.md", CanAlways: true, NewRoot: true, Expires: expires})
-	r.Shown("mini", "claude-code", "plans/y.md")
+	r.Shown("mini", "claude-code", "plans/y.md", "")
 
 	_, _, _, docs, shown := to.Waiting()
 	if len(docs) != 1 || len(shown) != 1 {

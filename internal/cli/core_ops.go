@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -76,6 +77,15 @@ type coreOps struct {
 	now func() time.Time
 	// reload lets one Apply run at a time, the watcher's included.
 	reload sync.Mutex
+	// onAdded, when set, is told the names of the projects an Apply added that
+	// the user didn't save through the core; see addedProjects. It is called
+	// with reload held and must not block. It is set before anything applies.
+	onAdded func(names []string)
+	// saving are the projects the user saves through the core.
+	saving nameSet
+	// before are the projects of the last config that was applied from a file
+	// that was there, under reload; nil until one was.
+	before []config.Project
 	// acceptSaving, when set, runs inside AcceptChange's save. Tests use it
 	// to re-read meanwhile; it is nil otherwise.
 	acceptSaving func()
@@ -107,8 +117,23 @@ func (o *coreOps) Apply(ctx context.Context, cfg *config.Config) error {
 // applyLocked is Apply, with o.reload held.
 func (o *coreOps) applyLocked(ctx context.Context, cfg *config.Config) error {
 	_, statErr := os.Stat(o.path)
+	if o.before == nil {
+		o.before = o.eng.Config().Projects
+	}
+	// Read before the apply: a proposal accepted for one of the projects is
+	// answered just after the project is saved.
+	waiting := o.approvals.Pending()
 	if err := o.eng.Apply(ctx, cfg); err != nil {
 		return err
+	}
+	// A missing file loads as no projects, and when it is back they are not
+	// new.
+	if statErr == nil {
+		added := o.addedProjects(cfg, waiting)
+		o.before = slices.Clone(cfg.Projects)
+		if len(added) > 0 && o.onAdded != nil {
+			o.onAdded(added)
+		}
 	}
 	if o.applied != nil {
 		o.applied()
@@ -120,6 +145,58 @@ func (o *coreOps) applyLocked(ctx context.Context, cfg *config.Config) error {
 		o.eng.Events().Publish(reportEvent(report.Notef(report.AgentsGrantsPruned, "%s", msg)))
 	}
 	return nil
+}
+
+// addedProjects is the names of the projects of cfg that the last config
+// lacked, without those the user knows of: saved through the core, accepted
+// from an agent's proposal, which waits in waiting if it isn't answered yet, or
+// only renamed, as the engine takes a new name at the server and path of a
+// project that has gone.
+func (o *coreOps) addedProjects(cfg *config.Config, waiting []control.Approval) []string {
+	last := &config.Config{Projects: o.before}
+	var added []string
+	for _, p := range cfg.Projects {
+		saved := o.saving.remove(p.Name)
+		if _, known := last.Project(p.Name); known || saved {
+			continue
+		}
+		renamed := slices.ContainsFunc(o.before, func(q config.Project) bool {
+			_, kept := cfg.Project(q.Name)
+			return !kept && q.Server == p.Server && q.Path == p.Path
+		})
+		proposed := slices.ContainsFunc(waiting, func(a control.Approval) bool {
+			return a.Proposal != nil && a.Proposal.Origin == p.Server && a.Proposal.Path == p.Path
+		})
+		if !renamed && !proposed {
+			added = append(added, p.Name)
+		}
+	}
+	return added
+}
+
+// nameSet is a set of names that is safe for concurrent use. The zero value is
+// empty.
+type nameSet struct {
+	mu    sync.Mutex
+	names map[string]bool
+}
+
+func (s *nameSet) add(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.names == nil {
+		s.names = map[string]bool{}
+	}
+	s.names[name] = true
+}
+
+// remove takes name out and reports whether it was in.
+func (s *nameSet) remove(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was := s.names[name]
+	delete(s.names, name)
+	return was
 }
 
 // Reload loads the config file and applies it now. A file that does not
@@ -254,7 +331,10 @@ func (o *coreOps) ReconnectServer(_ context.Context, name string) error {
 
 // AcceptProposal accepts the proposal id and takes it off the queue. The
 // agent API refuses no answer to a proposal, so it always ends.
-func (o *coreOps) AcceptProposal(id, name string) { o.acceptProposal(id, name) }
+func (o *coreOps) AcceptProposal(id, name string) {
+	o.saving.add(name) // the interface saved it, and has it applied next
+	o.acceptProposal(id, name)
+}
 
 // acceptProposal is AcceptProposal, reporting whether the proposal was
 // still waiting to be answered.

@@ -276,7 +276,7 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 	s.openDocLocked(rec, url, netURL, "", opened)
 	out := s.viewDocLocked(rec, false)
 	if s.reviewer != nil {
-		s.reviewer.Shown(o, req.Requester, res.Doc)
+		s.reviewer.Shown(o, req.Requester, res.Doc, url)
 	}
 	s.mu.Unlock()
 	reply(w, http.StatusCreated, out)

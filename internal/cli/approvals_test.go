@@ -148,7 +148,7 @@ func TestNoticesAreNotPending(t *testing.T) {
 	q, pub, _ := newQueue(t, clock)
 	p := agentapi.Passthrough{ID: "o1", Origin: "mini", Requester: "claude-code", Remote: 5173, Local: 5173}
 	q.Opened(p)
-	q.Shown("mini", "claude-code", "plan.md")
+	q.Shown("mini", "claude-code", "plan.md", "")
 	envs := pub.all()
 	if len(envs) != 2 {
 		t.Fatalf("published %+v", envs)
@@ -440,7 +440,7 @@ func TestApprovalsTellOnAdd(t *testing.T) {
 	q.Review(agentapi.Proposal{ID: "a1", Expires: clock.now().Add(time.Minute)})
 	q.ReviewDocument(agentapi.DocRequest{ID: "d1", Expires: clock.now().Add(time.Minute)})
 	q.Opened(agentapi.Passthrough{ID: "o1"})
-	q.Shown("mini", "claude-code", "plan.md")
+	q.Shown("mini", "claude-code", "plan.md", "")
 	if want := []string{"p1", "a1", "d1"}; !slices.Equal(added, want) {
 		t.Errorf("onAdd told of %v, want %v", added, want)
 	}

@@ -1318,6 +1318,9 @@ func TestPassthroughReplyHasTheNetworkURL(t *testing.T) {
 	if st != 201 || hasNetworkURL(out) || out["url"] != e.p.netURL || !isLocalURL(out["local_url"]) {
 		t.Fatalf("opened by token: %d %v", st, out)
 	}
+	if n := e.r.notices(); len(n) != 1 || n[0].NetworkURL != e.p.netURL {
+		t.Fatalf("the reviewer was told of %+v, want the network URL", n)
+	}
 	// Asking again for the same port, after the name changed, gives the new one.
 	e.p.mu.Lock()
 	for id, p := range e.p.live {

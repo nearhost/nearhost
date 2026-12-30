@@ -15,8 +15,12 @@ const openGrace = 500 * time.Millisecond
 var opener = openCommand
 
 // standIn, when set, opens URLs in the opener's place. Only the e2e build
-// sets it (e2e.go), so a journey never opens a browser.
+// (e2e.go) and tests, through StandIn, set it, so neither opens a browser.
 var standIn func(url string) error
+
+// StandIn makes OpenURL call open and start nothing. It is for the TestMain of
+// a package whose code can reach OpenURL, and is called before anything does.
+func StandIn(open func(url string) error) { standIn = open }
 
 // OpenURL opens url with the system's opener and returns once the opener has
 // started. Some openers, such as xdg-open without a desktop environment, run

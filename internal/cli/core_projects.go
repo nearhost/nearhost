@@ -113,6 +113,8 @@ func (o *coreOps) saveProject(ctx context.Context, in control.ProjectBody, editi
 		return control.ProjectSetup{}, err
 	}
 
+	// The user knows of the project they save, however it is applied.
+	o.saving.add(p.Name)
 	var missing []nearhostrc.Item
 	var stored config.Project
 	err = o.saveConfig(func(cfg *config.Config) error {
@@ -135,6 +137,9 @@ func (o *coreOps) saveProject(ctx context.Context, in control.ProjectBody, editi
 		stored = *q
 		return nil
 	})
+	if err != nil {
+		o.saving.remove(p.Name)
+	}
 	if errors.Is(err, errNeedsApproval) {
 		lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
 		defer cancel()

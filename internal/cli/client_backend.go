@@ -317,7 +317,7 @@ func (b *clientBackend) take(e control.Envelope) {
 		}
 	case control.KindShown:
 		if e.Shown != nil {
-			r.Shown(e.Shown.Origin, e.Shown.Requester, e.Shown.Doc)
+			r.Shown(e.Shown.Origin, e.Shown.Requester, e.Shown.Doc, "")
 		}
 	case control.KindEnded:
 		// The first answer wins: a request answered in another window, or
@@ -735,7 +735,7 @@ func (r reviewer) ReviewDocument(d agentapi.DocRequest) {
 }
 
 // Shown tells the interface of a document opened without asking.
-func (r reviewer) Shown(origin, requester, doc string) { r.to.Shown(origin, requester, doc) }
+func (r reviewer) Shown(origin, requester, doc, _ string) { r.to.Shown(origin, requester, doc) }
 
 // Ended takes back from the interface a request that waits no longer.
 func (r reviewer) Ended(id string) { r.to.Ended(id) }

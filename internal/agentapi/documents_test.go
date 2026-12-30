@@ -461,7 +461,7 @@ func TestDocumentAlways(t *testing.T) {
 	if n := len(e.r.docPrompts()); n != 1 {
 		t.Fatalf("%d prompts", n)
 	}
-	if got := e.r.shownDocs(); len(got) != 1 || got[0] != [3]string{"apollo", "claude-code", "spec.md"} {
+	if got := e.r.shownDocs(); len(got) != 1 || got[0] != [3]string{"apollo", "claude-code", "spec.md"} || e.r.shownURLs[0] != "https://localhost:6327/d/tree/spec.md" {
 		t.Fatalf("shown %v", got)
 	}
 	if p := e.r.docPrompts()[0]; p.NewRoot {

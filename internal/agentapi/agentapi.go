@@ -175,8 +175,9 @@ type Reviewer interface {
 	ReviewDocument(r DocRequest)
 	// Shown tells the user of a document opened in the browser without
 	// asking: with an Always allow token, or in a tree already served for
-	// its requester. doc is relative to its tree's root.
-	Shown(origin, requester, doc string)
+	// its requester. doc is relative to its tree's root, and url its address
+	// on Nearhost's page.
+	Shown(origin, requester, doc, url string)
 	// Ended is told once for every proposal, passthrough request and document
 	// request the reviewer was shown, when it stops waiting, however it ended:
 	// answered, withdrawn, held, expired or the server closing.
