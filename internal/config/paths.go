@@ -127,6 +127,25 @@ func DNSTokenPath() (string, error) {
 	return filepath.Join(d, "dns-token"), nil
 }
 
+// NotificationsPath is the history of notifications, in DataDir, mode 0600.
+func NotificationsPath() (string, error) { return dataFile("notifications.json") }
+
+// PushPath is the file of push keys and subscriptions, in DataDir, mode 0600.
+func PushPath() (string, error) { return dataFile("push.json") }
+
+// NotifyTokensPath is the file of the tokens that may send notifications,
+// which holds their hashes only. It is in DataDir, mode 0600.
+func NotifyTokensPath() (string, error) { return dataFile("notify-tokens.json") }
+
+// dataFile is the file called name in DataDir.
+func dataFile(name string) (string, error) {
+	d, err := DataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, name), nil
+}
+
 // caddyDirs are where Caddy's storage lives now, in DataDir, and where
 // Nearhost 0.7 and earlier kept it, in Dir.
 func caddyDirs() (current, old string, err error) {
