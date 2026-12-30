@@ -56,9 +56,11 @@ const (
 	ReasonPending      Reason = "pending"
 )
 
-// MaxRequest bounds the body of a request to send a notification: the longest
-// body written as \u escapes is about 48 KiB.
-const MaxRequest = 64 << 10
+// MaxRequest bounds the body of a request to send a notification. Some senders
+// write each character outside ASCII as \u escapes, 12 bytes for an emoji, so
+// the longest fields come to 77 KB: 4,000 characters of body, 2,048 of link,
+// 200 of title and 64 each of app and key, and the ID and the JSON round them.
+const MaxRequest = 128 << 10
 
 // Input is what a sender gives, and the JSON it is sent as. A field this core
 // doesn't know is ignored, so that an older core accepts a newer sender, and so

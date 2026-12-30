@@ -150,7 +150,7 @@ func TestSenderAPIRefusals(t *testing.T) {
 	s := setSenders(t)
 	for _, c := range []struct{ name, body, code string }{
 		{"not JSON", `{"title": `, "control.bad-request"},
-		{"over 64 KiB", `{"title": "t", "body": "` + strings.Repeat("x", 65<<10) + `"}`, "control.bad-request"},
+		{"over 128 KiB", `{"title": "t", "body": "` + strings.Repeat("x", 128<<10) + `"}`, "control.bad-request"},
 		{"no title", `{"body": "b"}`, "notify.invalid"},
 		{"the reserved app", `{"title": "t", "app": "NearHost"}`, "notify.invalid"},
 		{"link", `{"title": "t", "link": "file:///etc/passwd"}`, "notify.invalid"},
@@ -169,6 +169,24 @@ func TestSenderAPIRefusals(t *testing.T) {
 	wantProblem(t, "past the limit", w, http.StatusTooManyRequests, "notify.rate-limited")
 	if w.Header().Get("Retry-After") == "" {
 		t.Error("a 429 has no Retry-After")
+	}
+}
+
+// Every field at its longest is taken, all emoji and written as \u escapes, as
+// Python's json.dumps writes anything outside ASCII.
+func TestSenderAPITakesTheLongestInput(t *testing.T) {
+	s := setSenders(t)
+	emoji := func(n int) string { return strings.Repeat(`\ud83d\ude00`, n) }
+	id := strings.Repeat("i", 64)
+	body := `{"id": "` + id + `", "title": "` + emoji(200) + `", "body": "` + emoji(4000) + `", "link": "/` + emoji(2047) +
+		`", "priority": "normal", "app": "` + emoji(64) + `", "key": "` + emoji(64) + `"}`
+	if w := serveNet(t, netHome(), apiSend(s.token, body)); w.Code != http.StatusOK {
+		t.Fatalf("status %d, body %s", w.Code, w.Body.String())
+	}
+	n := s.only(t, "the longest input")
+	kept := func(n int) string { return strings.Repeat("\U0001F600", n) }
+	if n.ID != id || n.Title != kept(200) || n.Body != kept(4000) || n.Link != "/"+kept(2047) || n.App != kept(64) || n.Key != kept(64) {
+		t.Errorf("kept %d, %d, %d, %d and %d bytes of the title, body, link, app and key", len(n.Title), len(n.Body), len(n.Link), len(n.App), len(n.Key))
 	}
 }
 
@@ -561,7 +579,7 @@ func TestNtfyRefusals(t *testing.T) {
 		r.Header.Set(h, "30m")
 		wantNtfyError(t, h+" with JSON", serveNet(t, netHome(), r), http.StatusBadRequest)
 	}
-	long := strings.Repeat("x", 64<<10+1)
+	long := strings.Repeat("x", 128<<10+1)
 	wantNtfyError(t, "a long text", serveNet(t, netHome(), ntfySend(s.token, "/ntfy/alerts", long)), http.StatusRequestEntityTooLarge)
 	wantNtfyError(t, "long JSON", serveNet(t, netHome(), ntfySend(s.token, "/ntfy", `{"topic": "alerts", "message": "`+long+`"}`)), http.StatusRequestEntityTooLarge)
 	s.wantNone(t, "refused sends")
@@ -585,9 +603,9 @@ func TestNtfyRefusals(t *testing.T) {
 	}
 }
 
-// A body of exactly 64 KiB is taken, and cut as any other.
+// A body of exactly 128 KiB is taken, and cut as any other.
 func TestNtfyTakesALongText(t *testing.T) {
-	if n := sendText(t, strings.Repeat("x", 64<<10)); len([]rune(n.Body)) != 4000 || !strings.HasSuffix(n.Body, "…") {
+	if n := sendText(t, strings.Repeat("x", 128<<10)); len([]rune(n.Body)) != 4000 || !strings.HasSuffix(n.Body, "…") {
 		t.Errorf("the body has %d characters", len([]rune(n.Body)))
 	}
 }

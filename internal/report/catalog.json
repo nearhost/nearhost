@@ -810,7 +810,7 @@
       "code": "proxy.api-sign-in",
       "level": "error",
       "status": 401,
-      "summary": "A request to Nearhost's API had neither the page's cookie nor a paired device's, or one that sends a notification had no sender's token."
+      "summary": "A request to Nearhost's API had neither the page's cookie nor a paired device's, or one that sends a notification had no valid sender's token."
     },
     {
       "code": "proxy.api-write-refused",

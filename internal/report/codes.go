@@ -470,7 +470,7 @@ var catalogRows = []catalogRow{
 	{ProxyNotFound, Error, 404, "Nearhost's page at a project's domain has nothing at the path asked for."},
 	{ProxyMethodNotAllowed, Error, 405, "A request used a method that path of Nearhost's page does not take."},
 	{ProxyForbidden, Error, 403, "Nearhost's page refused a request."},
-	{ProxyAPISignIn, Error, 401, "A request to Nearhost's API had neither the page's cookie nor a paired device's, or one that sends a notification had no sender's token."},
+	{ProxyAPISignIn, Error, 401, "A request to Nearhost's API had neither the page's cookie nor a paired device's, or one that sends a notification had no valid sender's token."},
 	{ProxyAPIWriteRefused, Error, 403, "Nearhost's API refused a change that lacked the page's origin, its token or a JSON body."},
 	{PairCodeInvalid, Error, 400, "The pairing code typed on a device is wrong, has been used or has expired."},
 	{PairLinkUsed, Error, 403, "The link that signs a paired device in to a site has been used or has expired."},

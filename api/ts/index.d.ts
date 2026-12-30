@@ -4229,7 +4229,7 @@ export interface operations {
             };
             /**
              * @description A member is missing or not allowed (`notify.invalid`), or the body
-             *     is not JSON or is over 64 KiB (`control.bad-request`).
+             *     is not JSON or is over 128 KiB (`control.bad-request`).
              */
             400: {
                 headers: {
@@ -4240,8 +4240,8 @@ export interface operations {
                 };
             };
             /**
-             * @description The request has no sender's token, or is not at the network host
-             *     (`proxy.api-sign-in`).
+             * @description The request has no valid sender's token, or is not at the network
+             *     host (`proxy.api-sign-in`).
              */
             401: {
                 headers: {

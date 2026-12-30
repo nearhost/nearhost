@@ -3,6 +3,7 @@ package notify
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -304,21 +305,30 @@ func TestTokensFileThatCannotBeRead(t *testing.T) {
 	token := addToken(t, s, "server")
 	good, err := os.ReadFile(path)
 	must(t, err)
-	for _, bad := range []string{"", "null", "[]", "not JSON " + token, `{"tokens": 1}`} {
+	hash := hashToken(token)
+	record := func(name, second string) string {
+		return `{"tokens": [{"name": "server", "hash": "` + hash + `"}, {"name": "` + name + `", "hash": "` + second + `"}]}`
+	}
+	for i, bad := range []string{
+		"", "null", "[]", "not JSON " + token, `{"tokens": 1}`, `{"tokens": [{}]}`, `{"tokens": [null]}`,
+		record("", hash), record("a b", hash), record("a/"+token, hash), record(strings.Repeat("a", 33), hash),
+		record("backup", ""), record("backup", hash[1:]), record("backup", hash+"0"), record("backup", strings.ToUpper(hash)),
+		record("backup", token), record("backup", "g"+hash[1:]),
+	} {
 		must(t, os.WriteFile(path, []byte(bad), 0o600))
 		if _, ok := s.Check(token); ok {
-			t.Errorf("a token passes with the file %.10q", bad)
+			t.Errorf("a token passes with bad file %d", i)
 		}
 		_, listErr := s.List()
 		_, addErr := s.Add("backup")
 		for what, err := range map[string]error{"List": listErr, "Add": addErr, "Remove": s.Remove("server")} {
-			wantCode(t, what, err, report.NotifyTokenFile)
-			if err != nil && strings.Contains(err.Error(), token) {
+			wantCode(t, fmt.Sprintf("%s with bad file %d", what, i), err, report.NotifyTokenFile)
+			if err != nil && (strings.Contains(err.Error(), token) || strings.Contains(err.Error(), hash[1:])) {
 				t.Errorf("%s: the error quotes the file", what)
 			}
 		}
 		if data, err := os.ReadFile(path); err != nil || string(data) != bad {
-			t.Errorf("the file %.10q was written over", bad)
+			t.Errorf("bad file %d was written over", i)
 		}
 	}
 	must(t, os.WriteFile(path, good, 0o600))
@@ -334,6 +344,27 @@ func TestTokensFileThatCannotBeRead(t *testing.T) {
 	}
 	_, err = s.List()
 	wantCode(t, "List of a folder", err, report.NotifyTokenFile)
+}
+
+// A name that Add has come to refuse doesn't spoil a file that has it: its
+// other tokens pass, and it can be removed.
+func TestTokensFileWithADottedName(t *testing.T) {
+	s, c, path := tempTokens(t)
+	token := addToken(t, s, "server")
+	data, err := os.ReadFile(path)
+	must(t, err)
+	old := strings.Replace(string(data), `"tokens": [`, `"tokens": [{"name": "..", "hash": "`+hashToken("old")+`", "created": "2026-12-30T12:00:00Z"},`, 1)
+	must(t, os.WriteFile(path, []byte(old), 0o600))
+	s = OpenTokens(path, c.now)
+	if name, ok := s.Check(token); !ok || name != "server" {
+		t.Errorf("Check = %q, %v", name, ok)
+	}
+	must(t, s.Remove(".."))
+	list, err := s.List()
+	must(t, err)
+	if len(list) != 1 || list[0].Name != "server" {
+		t.Errorf("List = %+v, want server alone", list)
+	}
 }
 
 // What a sender's JSON may hold.

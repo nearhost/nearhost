@@ -29,7 +29,10 @@ const (
 	touchEvery = time.Minute
 )
 
-var tokenName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
+var (
+	tokenName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
+	tokenHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 // TokenInfo is a sender's token without its secret.
 type TokenInfo struct {
@@ -44,6 +47,13 @@ type tokenRecord struct {
 	Name    string    `json:"name"`
 	Hash    string    `json:"hash"`
 	Created time.Time `json:"created"`
+}
+
+// usable reports whether r is a record Add could have made. The names it alone
+// refuses, . and .., count as usable, so that a file with one still opens and
+// the token can be removed.
+func (r tokenRecord) usable() bool {
+	return tokenName.MatchString(r.Name) && tokenHash.MatchString(r.Hash)
 }
 
 type tokensData struct {
@@ -103,7 +113,8 @@ func (t *Tokens) read() ([]tokenRecord, error) {
 	var d tokensData
 	// Unmarshal takes null without an error, so the object is checked for.
 	// Its error is left out, as it can quote the file.
-	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) || json.Unmarshal(data, &d) != nil {
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) || json.Unmarshal(data, &d) != nil ||
+		slices.ContainsFunc(d.Tokens, func(r tokenRecord) bool { return !r.usable() }) {
 		return nil, t.fileError("Nearhost can't understand %s, so it is left as it is.", nil)
 	}
 	return d.Tokens, nil
@@ -159,7 +170,7 @@ func (t *Tokens) lastUsed(r tokenRecord) time.Time {
 }
 
 // hashStart is as much of r's hash as tells it from another token of its name.
-func hashStart(r tokenRecord) string { return r.Hash[:min(len(r.Hash), 16)] }
+func hashStart(r tokenRecord) string { return r.Hash[:16] }
 
 // touch keeps that the token r, one of tokens, was used now, and forgets those
 // that are gone. An error is left out: a send goes on without it. The time is

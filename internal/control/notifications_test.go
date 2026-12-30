@@ -353,6 +353,30 @@ func TestPushRoutesRefuseBadBodies(t *testing.T) {
 	}
 }
 
+// A presence that doesn't say whether the app is visible is refused, and
+// changes nothing.
+func TestPresenceNeedsVisible(t *testing.T) {
+	b := newNotesFake(t)
+	s, _ := serveNetwork(t, b)
+	g := gate(t, s)
+	// The schema's validator, which would report the bodies, is left out.
+	proxy.SetAPI(networkGate(dispatch(s.netMux, networkPrefix)))
+	for _, body := range []string{`{}`, `{"visible":null}`, `null`, `{"visible":"yes"}`} {
+		if code, answer := g.do("iPhone", "POST", "/v1/notifications/presence", body); code != 400 || !strings.Contains(answer, `"control.bad-request"`) {
+			t.Errorf("%s = %d %s, want 400 control.bad-request", body, code, answer)
+		}
+	}
+	if got := b.recorded(); len(got) != 0 {
+		t.Errorf("the backend recorded %q", got)
+	}
+	if code, answer := g.do("iPhone", "POST", "/v1/notifications/presence", `{"visible":false}`); code != 204 {
+		t.Errorf("visible: false = %d %s, want 204", code, answer)
+	}
+	if got, want := b.recorded(), []string{"visible " + g.id["iPhone"] + " false"}; !slices.Equal(got, want) {
+		t.Errorf("the backend recorded %q, want %q", got, want)
+	}
+}
+
 // The history is listed with its unread count, and marking read tells the
 // other apps which changed, once.
 func TestNotificationsAreListedAndMarkedRead(t *testing.T) {
