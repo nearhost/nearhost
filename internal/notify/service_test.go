@@ -81,6 +81,7 @@ type world struct {
 	t         *testing.T
 	store     *Store
 	push      *PushStore
+	storePath string
 	pushPath  string
 	pusher    *fakePusher
 	networked bool
@@ -98,7 +99,7 @@ func newWorld(t *testing.T, devices ...string) *world {
 	t.Helper()
 	dir := t.TempDir()
 	w := &world{t: t, pushPath: filepath.Join(dir, "push.json"), networked: true, paired: devices, pusher: &fakePusher{began: time.Now()}}
-	w.store = OpenStore(filepath.Join(dir, "notifications.json"), time.Now)
+	w.storePath = filepath.Join(dir, "notifications.json")
 	w.push = OpenPushStore(w.pushPath, time.Now)
 	for _, d := range devices {
 		must(t, w.push.Subscribe(d, browserSub(t, endpointBase+d)))
@@ -108,8 +109,10 @@ func newWorld(t *testing.T, devices ...string) *world {
 	return w
 }
 
-// open makes the service, as a core does when it starts.
+// open reads the files and makes the service, as a core does when it starts.
 func (w *world) open() {
+	w.store = OpenStore(w.storePath, time.Now)
+	w.push = OpenPushStore(w.pushPath, time.Now)
 	w.Service = New(Options{
 		Store: w.store, Push: w.push, Pusher: w.pusher, Core: "core-1", Now: time.Now,
 		Paired: func() ([]string, error) {
@@ -425,7 +428,9 @@ func TestLowRecoveryIsPushed(t *testing.T) {
 			time.Sleep(time.Second)
 			w.wantResult(w.send(up), Result{ID: "up", Reason: ReasonPending})
 			time.Sleep(time.Minute)
-			w.wantPushes("phone down", "phone down", "phone up", "phone up")
+			w.wantPushes("phone down", "phone up", "phone up")
+			w.wantRecord("down", 0, ReasonPushFailed)
+			w.wantRecord("up", 1, ReasonDelivered)
 		})
 	})
 	t.Run("not pushed", func(t *testing.T) {
@@ -437,6 +442,66 @@ func TestLowRecoveryIsPushed(t *testing.T) {
 			time.Sleep(time.Second)
 			w.wantResult(w.send(up), Result{ID: "up", Reason: ReasonLow})
 			w.wantPushes()
+		})
+	})
+}
+
+// TestReplacedRecordIsNotPushed is a newer record with the key of one that is
+// still on its way: "down" must not arrive after "recovered".
+func TestReplacedRecordIsNotPushed(t *testing.T) {
+	down := Input{ID: "down", Priority: High, App: "sync", Key: "k"}
+	up := Input{ID: "up", Priority: Low, App: "sync", Key: "k"}
+	t.Run("between retries", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone", "tablet")
+			began := time.Now()
+			w.pusher.answer = func(_ context.Context, device string, _ int) (Outcome, error) {
+				if device == "tablet" || time.Since(began) >= 130*time.Second {
+					return Took, nil
+				}
+				return Retry, errors.New("couldn't reach the push service")
+			}
+			w.send(down)
+			time.Sleep(150 * time.Second)
+			w.wantResult(w.send(up), Result{ID: "up", Delivered: 2})
+			synctest.Wait()
+			w.Service.mu.Lock()
+			active := len(w.active)
+			w.Service.mu.Unlock()
+			if active != 0 {
+				t.Errorf("%d deliveries go on, want the waiting retry ended at once", active)
+			}
+			time.Sleep(time.Hour)
+			w.wantPushes("phone down", "phone down", "phone down", "phone down", "phone down", "phone up", "tablet down", "tablet up")
+			w.wantRecord("down", 1, ReasonDelivered)
+		})
+	})
+	t.Run("before the first push", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.SetVisible("phone", true)
+			sent := make(chan Result, 1)
+			go func() { sent <- w.send(down) }()
+			time.Sleep(time.Second)
+			w.wantResult(w.send(up), Result{ID: "up", Delivered: 1})
+			w.wantResult(<-sent, Result{ID: "down", Reason: ReasonPushFailed})
+			w.wantPushes("phone up")
+		})
+	})
+	t.Run("another key, app or source", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.pusher.answer = retrying(1)
+			w.send(Input{ID: "a", App: "sync", Key: "k"})
+			w.send(Input{ID: "b", App: "sync", Key: "other"})
+			w.send(Input{ID: "c", App: "backup", Key: "k"})
+			w.sendFrom(Source{Kind: FromToken, Name: "leto"}, Input{ID: "d", App: "sync", Key: "k"})
+			w.send(Input{ID: "e", App: "sync"})
+			w.send(Input{ID: "f", App: "sync"})
+			time.Sleep(time.Minute)
+			for _, id := range []string{"a", "b", "c", "d", "e", "f"} {
+				w.wantRecord(id, 1, ReasonDelivered)
+			}
 		})
 	})
 }
@@ -647,7 +712,7 @@ func TestRetriesLookAgain(t *testing.T) {
 		"unsubscribed": {func(w *world) { must(w.t, w.push.Unsubscribe("phone")) }, []string{"phone a"}, ReasonPushFailed},
 		"muted": {func(w *world) {
 			must(w.t, w.push.SetSettings("phone", Settings{Muted: []Mute{{Source: leto, All: true}}}))
-		}, []string{"phone a"}, ReasonPushFailed},
+		}, []string{"phone a"}, ReasonMuted},
 		"subscribed anew": {func(w *world) {
 			must(w.t, w.push.Subscribe("phone", browserSub(w.t, endpointBase+"new")))
 		}, []string{"new a", "phone a"}, ReasonDelivered},
@@ -675,6 +740,94 @@ func TestRetriesLookAgain(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestMutedDuringRetriesBesideAFailure is one device muted and one that never
+// took the push: that one is why it reached nobody.
+func TestMutedDuringRetriesBesideAFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone", "tablet")
+		w.pusher.answer = retrying(-1)
+		w.send(Input{ID: "a"})
+		must(t, w.push.SetSettings("phone", Settings{Muted: []Mute{{Source: leto, All: true}}}))
+		time.Sleep(time.Hour)
+		w.wantRecord("a", 0, ReasonPushFailed)
+	})
+}
+
+// TestRenewedWhilePushed is a device that subscribes anew while a push to its
+// old endpoint is under way.
+func TestRenewedWhilePushed(t *testing.T) {
+	for name, outcome := range map[string]Outcome{"gone": Gone, "refused": Refused} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t, "phone")
+				w.pusher.answer = func(_ context.Context, device string, _ int) (Outcome, error) {
+					if device == "new" {
+						return Took, nil
+					}
+					must(t, w.push.Subscribe("phone", browserSub(t, endpointBase+"new")))
+					return outcome, errors.New("not taken")
+				}
+				w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Delivered: 1})
+				w.wantPushes("new a", "phone a")
+				if got := w.pusher.times(); !slices.Equal(got, []time.Duration{0, 0}) {
+					t.Fatalf("pushed after %v, want both at once", got)
+				}
+				if d := held(t, w.push, "phone"); d.Sub == nil || d.LastError != "" {
+					t.Fatalf("the new subscription is %+v", d)
+				}
+			})
+		})
+	}
+	t.Run("over and over", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			renewed := 0
+			w.pusher.answer = func(context.Context, string, int) (Outcome, error) {
+				renewed++
+				must(t, w.push.Subscribe("phone", browserSub(t, fmt.Sprint(endpointBase, renewed))))
+				return Gone, errors.New("no more")
+			}
+			w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Reason: ReasonPushFailed})
+			w.wantPushes("1 a", "2 a", "3 a", "phone a")
+		})
+	})
+	t.Run("not known for a while", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.pusher.answer = func(context.Context, string, int) (Outcome, error) {
+				w.setPaired(errors.New("can't read it"), "phone")
+				return Refused, errors.New("answered 403")
+			}
+			w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Reason: ReasonPending})
+			w.setPaired(nil, "phone")
+			time.Sleep(time.Hour)
+			w.wantPushes("phone a") // the endpoint that refused it is not tried again
+			w.wantRecord("a", 0, ReasonPushFailed)
+		})
+	})
+}
+
+// TestRetryLeavesTimeAfterAnAnswer is a push service that never answers, which
+// each try takes 10 seconds to find out.
+func TestRetryLeavesTimeAfterAnAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		w.pusher.answer = func(context.Context, string, int) (Outcome, error) {
+			time.Sleep(10 * time.Second)
+			return Retry, errors.New("the push service didn't answer in time")
+		}
+		w.send(Input{ID: "a"})
+		time.Sleep(time.Hour)
+		var want []time.Duration
+		for _, s := range []int{0, 15, 30, 45, 120, 240, 360, 480, 600} {
+			want = append(want, time.Duration(s)*time.Second)
+		}
+		if got := w.pusher.times(); !slices.Equal(got, want) {
+			t.Fatalf("pushed after %v, want %v", got, want)
+		}
+	})
 }
 
 func TestExpires(t *testing.T) {
@@ -729,7 +882,6 @@ func TestUnreadablePushFileStillLists(t *testing.T) {
 		w := newWorld(t, "phone")
 		must(t, os.WriteFile(w.pushPath, []byte("not JSON"), 0o600))
 		w.Close()
-		w.push = OpenPushStore(w.pushPath, time.Now)
 		w.open()
 		w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Reason: ReasonPushFailed})
 		w.wantPublished("a 0 push-failed")
@@ -752,7 +904,7 @@ func TestDiskFaultStillPushes(t *testing.T) {
 		// Its directory is a file.
 		blocked := filepath.Join(t.TempDir(), "file")
 		must(t, os.WriteFile(blocked, nil, 0o600))
-		w.store = OpenStore(filepath.Join(blocked, "notifications.json"), time.Now)
+		w.storePath = filepath.Join(blocked, "notifications.json")
 		w.open()
 		w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Delivered: 1})
 		w.wantRecord("a", 1, ReasonDelivered)
@@ -880,7 +1032,6 @@ func TestNewSettlesPending(t *testing.T) {
 			must(t, w.store.Add(n))
 		}
 		w.open()
-		w.store = OpenStore(w.store.path, time.Now) // as saved
 		w.wantRecord("none", 0, ReasonPushFailed)
 		w.wantRecord("one", 1, ReasonDelivered)
 		w.wantRecord("muted", 0, ReasonMuted)
@@ -934,11 +1085,13 @@ func TestSendOwn(t *testing.T) {
 	t.Run("in order", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			w := newWorld(t, "phone")
-			w.pusher.answer = taking(time.Second)
 			w.SendOwn(Notification{ID: "down", Title: "x", Key: "server:leto"})
 			w.SendOwn(Notification{ID: "up", Title: "x", Key: "server:leto", Priority: Low})
 			time.Sleep(time.Minute)
-			w.wantPushes("phone down", "phone up")
+			// Whether down is still pushed depends on how soon up replaces it.
+			if sent := w.pusher.sent(); !slices.Contains(sent, "phone up") {
+				t.Fatalf("pushes = %v, want one for up", sent)
+			}
 			w.wantPublished("down 0 pending", "up 0 pending")
 			wantIDs(t, ids(w.store.List()), "up")
 		})

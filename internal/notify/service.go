@@ -15,14 +15,14 @@ const (
 	// answerWithin is the longest a sender waits to hear what became of its
 	// notification.
 	answerWithin = 10 * time.Second
-	// visibleFor is how long an app that said it is visible is believed.
-	visibleFor = 45 * time.Second
-	// showWithin is how long a visible app has to say it showed a
-	// notification. A phone that locked a moment ago still looks visible, so
-	// one that says nothing is pushed to.
-	showWithin = 3 * time.Second
 	// retryFor is how long after the first try a push is tried again.
 	retryFor = 10 * time.Minute
+	// retryGap is the least time between an answer, or the lack of one, and
+	// the next try.
+	retryGap = 5 * time.Second
+	// maxRenewals is how many times one delivery follows a device to a new
+	// endpoint, so that one renewing over and over ends.
+	maxRenewals = 3
 )
 
 // retryAt is when a push is tried again after the first try. Then it is tried
@@ -86,13 +86,12 @@ type Service struct {
 	draining bool                 // a goroutine is taking from own
 }
 
-// wait names the time given to one device to show one notification.
-type wait struct{ device, id string }
-
 // delivery is one record on its way. Only the goroutine that delivers it uses
 // n; the result and err are set before answered is closed.
 type delivery struct {
 	n        Notification
+	group    group            // what a newer record must share to replace this one
+	replaced chan struct{}    // closed, under Service.mu, once one has
 	timeout  <-chan time.Time // when to answer at the latest
 	answered chan struct{}
 	result   Result
@@ -105,12 +104,9 @@ type target struct {
 	shown  chan bool // true once it showed the notification, false once hidden; nil for one that is not visible
 }
 
-// New returns a service, having settled what a core that stopped left pending:
-// its retries don't go on.
+// New returns a service. The retries of a core that stopped don't go on: the
+// store settles what it left pending as it reads it.
 func New(o Options) *Service {
-	// An error means the change holds but was not saved, and history must not
-	// stop alerts.
-	_ = o.Store.settlePending()
 	ctx, stop := context.WithCancel(context.Background())
 	return &Service{
 		o: o, ctx: ctx, stop: stop, limits: newLimiter(),
@@ -119,8 +115,8 @@ func New(o Options) *Service {
 }
 
 // Close cancels the pushes under way and the retries, and waits for them and
-// for every call. A record still pending stays so in the history, for New to
-// settle. Later sends are refused.
+// for every call. A record still pending stays so in the history, which settles
+// it when it is next read. Later sends are refused.
 func (s *Service) Close() {
 	s.mu.Lock()
 	s.closed = true
@@ -146,7 +142,9 @@ func errStopping() error {
 }
 
 // Send sends in from src and says what became of it, waiting at most
-// answerWithin for each device's first answer. An ID that is known sends
+// answerWithin for each device's first answer. That covers the pushes and a
+// visible app's time to show it, but not Networked, Paired or Publish: a slow
+// one of those makes Send slower. An ID that is known sends
 // nothing: its result is that of the first send, once there is one. When ctx
 // ends Send returns, but the delivery goes on.
 func (s *Service) Send(ctx context.Context, src Source, in Input) (Result, error) {
@@ -253,12 +251,25 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 	if n.Priority == Low && !s.recovers(n) {
 		n.Reason = ReasonLow
 	}
-	d = &delivery{n: n, timeout: time.After(answerWithin), answered: make(chan struct{})}
+	d = &delivery{
+		n: n, group: group{n.Source, n.App, n.Key}, replaced: make(chan struct{}),
+		timeout: time.After(answerWithin), answered: make(chan struct{}),
+	}
 	// An error means the record is kept for this run but was not saved: an
 	// alert outlives a disk fault.
 	_ = s.o.Store.Add(n)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The records n replaces are pushed no more, or "down" could arrive after
+	// "recovered". Whether n is pushed as a recovery is already settled, so
+	// their ending can't change it.
+	if n.Key != "" {
+		for _, other := range s.active {
+			if other.group == d.group && !isClosed(other.replaced) {
+				close(other.replaced)
+			}
+		}
+	}
 	s.active[n.ID] = d
 	return d, false, nil
 }
@@ -269,7 +280,7 @@ func (s *Service) known(id string) *delivery {
 	s.mu.Lock()
 	d := s.active[id]
 	s.mu.Unlock()
-	if d != nil && !d.isAnswered() {
+	if d != nil && !isClosed(d.answered) {
 		return d
 	}
 	if n, ok := s.o.Store.Get(id); ok {
@@ -288,9 +299,10 @@ func (s *Service) recovers(n Notification) bool {
 	return ok && (last.Delivered > 0 || last.Reason == ReasonPending)
 }
 
-func (d *delivery) isAnswered() bool {
+// isClosed reports whether ch, which nothing is sent on, is closed.
+func isClosed(ch <-chan struct{}) bool {
 	select {
-	case <-d.answered:
+	case <-ch:
 		return true
 	default:
 		return false
@@ -300,7 +312,7 @@ func (d *delivery) isAnswered() bool {
 // answer tells the senders how the delivery stands, or err. Only the first
 // call counts.
 func (d *delivery) answer(err error) {
-	if !d.isAnswered() {
+	if !isClosed(d.answered) {
 		d.result, d.err = Result{ID: d.n.ID, Delivered: d.n.Delivered, Reason: d.n.Reason}, err
 		close(d.answered)
 	}
@@ -377,6 +389,7 @@ type step struct {
 	first     bool // the first from this device
 	done      bool // nothing more will come
 	delivered bool
+	muted     bool // the device muted it meanwhile
 	stopped   bool // Close ended it
 }
 
@@ -386,9 +399,9 @@ func (s *Service) deliver(d *delivery, targets []target) {
 	steps := make(chan step, 2*len(targets)) // each sends at most two
 	n := d.n                                 // d.n changes as the steps come in
 	for _, t := range targets {
-		s.work.Go(func() { s.pushTo(n, t, steps) })
+		s.work.Go(func() { s.pushTo(n, d.replaced, t, steps) })
 	}
-	silent, open, stopped := len(targets), len(targets), false
+	silent, open, muted, stopped := len(targets), len(targets), 0, false
 	for open > 0 {
 		select {
 		case news := <-steps:
@@ -401,6 +414,9 @@ func (s *Service) deliver(d *delivery, targets []target) {
 			if news.delivered {
 				s.record(d, d.n.Delivered+1, ReasonDelivered)
 			}
+			if news.muted {
+				muted++
+			}
 			stopped = stopped || news.stopped
 		case <-d.timeout:
 			d.answer(nil)
@@ -412,9 +428,12 @@ func (s *Service) deliver(d *delivery, targets []target) {
 
 	var err error
 	if d.n.Reason == ReasonPending {
-		if stopped {
-			err = errStopping() // left pending, for New
-		} else {
+		switch {
+		case stopped:
+			err = errStopping() // left pending, for the next core to settle
+		case muted == len(targets):
+			s.record(d, 0, ReasonMuted)
+		default:
 			s.record(d, 0, ReasonPushFailed)
 		}
 	}
@@ -431,8 +450,10 @@ func (s *Service) deliver(d *delivery, targets []target) {
 }
 
 // pushTo gets n to one device, by its app if that is visible or else by push,
-// and tells steps how it goes.
-func (s *Service) pushTo(n Notification, t target, steps chan<- step) {
+// and tells steps how it goes. It stops once replaced is closed, but a push
+// already under way then can't be called back: it may arrive after the newer
+// record's.
+func (s *Service) pushTo(n Notification, replaced <-chan struct{}, t target, steps chan<- step) {
 	end := step{first: true, done: true}
 	defer func() { steps <- end }()
 
@@ -443,19 +464,22 @@ func (s *Service) pushTo(n Notification, t target, steps chan<- step) {
 		return
 	}
 	began := s.o.Now()
-	for try := 0; ; try++ {
+	dead, renewals := "", 0 // the last endpoint that is gone or refused n
+	for try := 0; ; {
 		if s.ctx.Err() != nil {
 			end.stopped = true
 			return
 		}
-		if n.expiredAt(s.o.Now()) {
+		if isClosed(replaced) || n.expiredAt(s.o.Now()) {
 			return
 		}
 		var err error
 		if again {
 			// It may have been revoked, muted or subscribed anew.
-			var ok bool
-			if device, ok, err = s.lookAgain(device.DeviceID, n); err == nil && !ok {
+			var reason Reason
+			device, reason, err = s.lookAgain(device.DeviceID, n)
+			if reason != ReasonPending || err == nil && device.Sub.Endpoint == dead {
+				end.muted = reason == ReasonMuted
 				return
 			}
 		}
@@ -470,16 +494,28 @@ func (s *Service) pushTo(n Notification, t target, steps chan<- step) {
 		if s.ctx.Err() != nil {
 			continue // the push was called off, which is no answer
 		}
+		again = true
 		if outcome != Retry {
-			return
+			// The device may have subscribed anew during the push: the new
+			// endpoint is tried at once.
+			dead = device.Sub.Endpoint
+			if renewals++; renewals > maxRenewals {
+				return
+			}
+			continue
 		}
 
 		after := retryEvery * time.Duration(try-len(retryAt)+2)
 		if try < len(retryAt) {
 			after = retryAt[try]
 		}
+		try++
+		now := s.o.Now()
 		next := began.Add(after)
-		if after > retryFor || n.expiredAt(next) {
+		if soonest := now.Add(retryGap); next.Before(soonest) {
+			next = soonest
+		}
+		if next.Sub(began) > retryFor || n.expiredAt(next) {
 			return
 		}
 		if end.first {
@@ -487,25 +523,28 @@ func (s *Service) pushTo(n Notification, t target, steps chan<- step) {
 			steps <- step{first: true}
 		}
 		select {
-		case <-time.After(next.Sub(s.o.Now())):
+		case <-time.After(next.Sub(now)):
+		case <-replaced:
 		case <-s.ctx.Done():
 		}
-		again = true
 	}
 }
 
-// lookAgain is the device with id as it is now, and whether n may still be
-// pushed to it.
-func (s *Service) lookAgain(id string, n Notification) (PushDevice, bool, error) {
+// lookAgain is the device with id as it is now, with ReasonPending if n may
+// still be pushed to it, or else why not. An error means that isn't known.
+func (s *Service) lookAgain(id string, n Notification) (PushDevice, Reason, error) {
 	devices, err := s.subscribed()
 	if err != nil {
-		return PushDevice{DeviceID: id}, false, err
+		return PushDevice{DeviceID: id}, ReasonPending, err
 	}
 	i := slices.IndexFunc(devices, func(d PushDevice) bool { return d.DeviceID == id })
-	if i < 0 || !devices[i].Settings.allow(n) {
-		return PushDevice{DeviceID: id}, false, nil
+	switch {
+	case i < 0:
+		return PushDevice{DeviceID: id}, ReasonNoDevices, nil
+	case !devices[i].Settings.allow(n):
+		return devices[i], ReasonMuted, nil
 	}
-	return devices[i], true, nil
+	return devices[i], ReasonPending, nil
 }
 
 // pushOnce pushes n to device and keeps the outcome with its subscription. A
@@ -524,76 +563,6 @@ func (s *Service) pushOnce(ctx context.Context, device PushDevice, n Notificatio
 		_ = s.o.Push.Result(device.DeviceID, device.Sub.Endpoint, err.Error())
 	}
 	return outcome, err
-}
-
-// SetVisible says whether the app on the device is open and in view. An app
-// that stays so says it again within visibleFor. One that is hidden no longer
-// has time to show anything: what it was given is pushed at once.
-func (s *Service) SetVisible(deviceID string, visible bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.o.Now()
-	for id, seen := range s.visible {
-		if now.Sub(seen) > visibleFor {
-			delete(s.visible, id)
-		}
-	}
-	if visible {
-		s.visible[deviceID] = now
-		return
-	}
-	delete(s.visible, deviceID)
-	for w := range s.waits {
-		if w.device == deviceID {
-			s.endWait(w, false)
-		}
-	}
-}
-
-// Shown says that the app on the device showed the notification with id. It
-// counts only while the device is given time to, so not after a push.
-func (s *Service) Shown(deviceID, id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.endWait(wait{deviceID, id}, true)
-}
-
-// endWait ends w, if it hasn't ended, telling it whether the notification was
-// shown. The caller holds s.mu.
-func (s *Service) endWait(w wait, shown bool) {
-	if ch, ok := s.waits[w]; ok {
-		delete(s.waits, w)
-		ch <- shown // it has room, and w can't be ended twice
-	}
-}
-
-// expectShown starts a wait for the device to show the notification with id.
-// It returns nil when the app there is not visible.
-func (s *Service) expectShown(deviceID, id string) chan bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	seen, ok := s.visible[deviceID]
-	if !ok || s.o.Now().Sub(seen) > visibleFor {
-		return nil
-	}
-	ch := make(chan bool, 1)
-	s.waits[wait{deviceID, id}] = ch
-	return ch
-}
-
-// wasShown gives t showWithin to show the notification with id, and reports
-// whether it did.
-func (s *Service) wasShown(t target, id string) bool {
-	select {
-	case shown := <-t.shown:
-		return shown
-	case <-time.After(showWithin):
-	case <-s.ctx.Done():
-	}
-	s.mu.Lock()
-	s.endWait(wait{t.device.DeviceID, id}, false)
-	s.mu.Unlock()
-	return <-t.shown // true if it was shown just before the wait ended
 }
 
 // CanPush reports whether a push could reach a device now: this core is
