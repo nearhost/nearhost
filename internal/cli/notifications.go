@@ -29,8 +29,13 @@ type notifications struct {
 	pruning   sync.WaitGroup // forgetUnpaired's goroutine
 }
 
+// notesClosing runs as a core is about to close its notification service. It
+// does nothing; tests replace it, to see that nothing then still sends.
+var notesClosing = func() {}
+
 // Close is the service's, and waits for forgetUnpaired too.
 func (n *notifications) Close() {
+	notesClosing()
 	n.Service.Close()
 	n.pruning.Wait()
 }

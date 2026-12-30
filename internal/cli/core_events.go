@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -66,9 +64,11 @@ type coreEvents struct {
 	eng     eventsEngine
 	pending func() []control.Approval // what waits for an answer now
 	send    func(notify.Notification) // the service's SendOwn
+	// latest is the newest record of a key in the history (Store.Latest).
+	latest  func(src notify.Source, app, key string) (notify.Notification, bool)
 	now     func() time.Time
-	machine string         // this machine's name, the source of what is sent
-	homes   *regexp.Regexp // see withoutHome
+	machine string // this machine's name, the source of what is sent
+	homes   homes
 
 	requests chan struct{} // of one: there may be a new request
 	notices  chan func()   // run on the goroutine
@@ -79,7 +79,8 @@ type coreEvents struct {
 	changes  map[string]string // the hash of the .nearhostrc told of, by project
 	projects map[string]*projectWatch
 	servers  map[string]*serverWatch
-	looked   time.Time // the last look at everything
+	looked   time.Time      // the last look at everything
+	waiting  []engine.Event // taken off the bus by a look, oldest first
 }
 
 // projectWatch is what coreEvents knows of a project.
@@ -88,8 +89,10 @@ type projectWatch struct {
 	message string
 	// cut is set for an error that is only a start cut short, as by the user
 	// stopping the project or editing it.
-	cut  bool
-	told bool // the user was told it failed, and not yet that it runs again
+	cut bool
+	// told is whether the user was told it failed, in this run or an earlier
+	// one, and not yet that it runs again.
+	told bool
 }
 
 // serverWatch is what coreEvents knows of a server.
@@ -98,21 +101,21 @@ type serverWatch struct {
 	up   time.Time // since when it is seen connected; zero when it isn't
 	down time.Time // since when it is tried without being connected; zero when it isn't
 	used bool      // it was connected, so it counts as down when it no longer is
-	told bool      // the user was told it is unreachable, and not yet that it is back
+	told bool      // as a project's: that it is unreachable, and not yet that it is back
 }
 
-func newCoreEvents(eng eventsEngine, pending func() []control.Approval, send func(notify.Notification), now func() time.Time) *coreEvents {
+func newCoreEvents(eng eventsEngine, pending func() []control.Approval, send func(notify.Notification), latest func(src notify.Source, app, key string) (notify.Notification, bool), now func() time.Time) *coreEvents {
 	machine := eng.MachineName()
 	if machine == "" {
 		machine = "this machine" // as the agent API names it
 	}
 	home, _ := os.UserHomeDir()
 	return &coreEvents{
-		eng: eng, pending: pending, send: send,
+		eng: eng, pending: pending, send: send, latest: latest,
 		// Without the monotonic clock, which stops on some systems while the
 		// machine sleeps, so a sleep shows on each.
 		now:     func() time.Time { return now().Round(0) },
-		machine: machine, homes: homePattern(home),
+		machine: machine, homes: newHomes(home),
 		requests: make(chan struct{}, 1), notices: make(chan func(), noticesBuffer),
 		told: map[string]bool{}, changes: map[string]string{},
 		projects: map[string]*projectWatch{}, servers: map[string]*serverWatch{},
@@ -122,8 +125,8 @@ func newCoreEvents(eng eventsEngine, pending func() []control.Approval, send fun
 // startCoreEvents sends the notifications of the run of eng until ctx ends or
 // stop is called; stop returns once nothing more is sent. It may be called more
 // than once.
-func startCoreEvents(ctx context.Context, eng *engine.Engine, queue *approvals, send func(notify.Notification)) (e *coreEvents, stop func()) {
-	e = newCoreEvents(eng, queue.Pending, send, time.Now)
+func startCoreEvents(ctx context.Context, eng *engine.Engine, queue *approvals, notes *notifications) (e *coreEvents, stop func()) {
+	e = newCoreEvents(eng, queue.Pending, notes.SendOwn, notes.history.Latest, time.Now)
 	ctx, cancel := context.WithCancel(ctx)
 	states, unsubscribe := eng.Events().Subscribe(eventBuffer)
 	ticker := time.NewTicker(eventsLook)
@@ -205,6 +208,7 @@ func (e *coreEvents) later(f func()) {
 // each tick find, until ctx ends.
 func (e *coreEvents) run(ctx context.Context, states <-chan engine.Event, ticks <-chan time.Time) {
 	e.ctx, e.looked = ctx, e.now()
+	e.remember()
 	e.sync()
 	for ctx.Err() == nil {
 		select { // the requests first, whatever else waits
@@ -212,6 +216,12 @@ func (e *coreEvents) run(ctx context.Context, states <-chan engine.Event, ticks 
 			e.tellRequests()
 			continue
 		default:
+		}
+		if len(e.waiting) > 0 { // older than what is still on the bus
+			ev := e.waiting[0]
+			e.waiting = e.waiting[1:]
+			e.event(ev)
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -227,6 +237,30 @@ func (e *coreEvents) run(ctx context.Context, states <-chan engine.Event, ticks 
 	}
 }
 
+// remember takes the failures that an earlier run told, and whose recovery none
+// did, as told, for what is still in the config: a restart of the core doesn't
+// repeat them. A history that can't be read has none.
+func (e *coreEvents) remember() {
+	cfg := e.eng.Config()
+	for _, s := range cfg.Servers {
+		if e.toldEarlier(serverKey(s.Name)) {
+			e.servers[s.Name] = &serverWatch{host: s.SSHHost, told: true}
+		}
+	}
+	for _, p := range cfg.Projects {
+		if e.toldEarlier(projectKey(p.Name)) {
+			e.projects[p.Name] = &projectWatch{told: true}
+		}
+	}
+}
+
+// toldEarlier reports whether the newest of Nearhost's own records with key is
+// a failure; a recovery is Low.
+func (e *coreEvents) toldEarlier(key string) bool {
+	n, ok := e.latest(notify.Source{Kind: notify.FromNearhost, Name: e.machine}, "", key)
+	return ok && n.Event == notify.EventProblems && n.Priority != notify.Low
+}
+
 // tell sends n, unless the core is stopping: what fails then fails because of
 // that.
 func (e *coreEvents) tell(n notify.Notification) {
@@ -234,7 +268,7 @@ func (e *coreEvents) tell(n notify.Notification) {
 		return
 	}
 	n.Source.Name = e.machine
-	n.Title, n.Body = e.withoutHome(n.Title), e.withoutHome(n.Body)
+	n.Title, n.Body = e.homes.hide(n.Title), e.homes.hide(n.Body)
 	if !notify.TakesLink(n.Link) {
 		n.Link = ""
 	}
@@ -315,23 +349,48 @@ func (e *coreEvents) look(states <-chan engine.Event) {
 			e.tell(serverProblem(s.Name, " is unreachable", notify.Normal))
 		}
 	}
-	for _, p := range cfg.Projects {
-		st := e.eng.Status(p.Name)
+	statuses := make([]engine.ProjectStatus, len(cfg.Projects))
+	for i, p := range cfg.Projects {
+		statuses[i] = e.eng.Status(p.Name)
+	}
+	// Only now, so that an event as old as a status, or older, was either
+	// dropped or is among these.
+	stale := e.takeWaiting(states)
+	for i, p := range cfg.Projects {
+		st := statuses[i]
 		e.change(p.Name, st)
-		// With an event still waiting, st may be newer than it: the events
-		// then say what happened, in order. With none, a state that differs
-		// from the last event's is one the bus dropped.
-		w := e.projects[p.Name]
-		if len(states) == 0 && (w == nil || w.state != st.State) {
-			e.project(p.Name, st.State, st.Message, st.Problem)
+		if stale[p.Name] {
+			// st may be newer than the events that wait, which say what
+			// happened, in order, and are dealt with after this look.
 			continue
 		}
-		// The project failed while its server was away. A server just back
-		// starts it again, so the failure counts once it has had the time.
-		if w != nil && w.state == engine.StateError && !w.cut && !w.told && e.settled(p.Server, now) {
+		// A state that differs from the last event's is one the bus dropped.
+		w := e.state(p.Name, st.State, st.Message, st.Problem)
+		// The project may have failed while its server was away. A server
+		// just back starts it again, so the failure counts once it has had
+		// the time.
+		if w.failed() && e.settled(p.Server, now) {
 			e.tellFailed(p.Name, w)
 		}
 	}
+}
+
+// takeWaiting moves the events on the bus that matter here to e.waiting, and
+// returns the projects whose state one there says. Most of what waits may be
+// access lines, which must not put off a look.
+func (e *coreEvents) takeWaiting(states <-chan engine.Event) map[string]bool {
+	for range len(states) {
+		if ev := <-states; ev.State != "" || ev.Report != nil || ev.ConfigApplied || ev.Project == "" && ev.Server != "" {
+			e.waiting = append(e.waiting, ev)
+		}
+	}
+	projects := map[string]bool{}
+	for _, ev := range e.waiting {
+		if ev.State != "" {
+			projects[ev.Project] = true
+		}
+	}
+	return projects
 }
 
 // sync forgets what left the config, without a recovery, and looks at every
@@ -357,7 +416,7 @@ func (e *coreEvents) sync() {
 		if w := e.servers[s.Name]; w == nil {
 			e.servers[s.Name] = &serverWatch{host: s.SSHHost}
 		} else if w.host != s.SSHHost {
-			*w = serverWatch{host: s.SSHHost, told: w.told}
+			*w = serverWatch{host: s.SSHHost}
 		}
 		e.server(s.Name)
 	}
@@ -367,6 +426,14 @@ func (e *coreEvents) sync() {
 // problem, which may be nil: the first error after it was well is
 // told, however often it tries again, and so is its running again.
 func (e *coreEvents) project(name string, state engine.State, message string, problem *report.Message) {
+	w := e.state(name, state, message, problem)
+	if p, ok := e.eng.Config().Project(name); ok && w.failed() && e.connected(p.Server) {
+		e.tellFailed(name, w)
+	}
+}
+
+// state notes the state of a project, and tells that it runs again.
+func (e *coreEvents) state(name string, state engine.State, message string, problem *report.Message) *projectWatch {
 	w := e.projects[name]
 	if w == nil {
 		w = &projectWatch{}
@@ -374,34 +441,36 @@ func (e *coreEvents) project(name string, state engine.State, message string, pr
 	}
 	w.state, w.message = state, message
 	w.cut = problem != nil && errors.Is(problem, context.Canceled)
-	switch state {
-	case engine.StateError:
-		p, ok := e.eng.Config().Project(name)
-		if ok && !w.cut && !w.told && e.connected(p.Server) {
-			e.tellFailed(name, w)
-		}
-	case engine.StateRunning:
-		if w.told {
-			w.told = false
-			e.tell(projectProblem(name, " is running again", "", notify.Low))
-		}
+	if state == engine.StateRunning && w.told {
+		w.told = false
+		e.tell(projectProblem(name, " is running again", "", notify.Low))
 	}
+	return w
 }
+
+// failed reports whether the project is in an error that is to be told.
+func (w *projectWatch) failed() bool { return w.state == engine.StateError && !w.cut && !w.told }
 
 func (e *coreEvents) tellFailed(name string, w *projectWatch) {
 	w.told = true
 	e.tell(projectProblem(name, " failed", w.message, notify.Normal))
 }
 
+// projectKey and serverKey group the notifications of one project or server.
+// Restarted cores look them up in the history, so they must not change.
+func projectKey(name string) string { return "project:" + name }
+
+func serverKey(name string) string { return "server:" + name }
+
 func projectProblem(name, what, body string, p notify.Priority) notify.Notification {
 	return notify.Notification{
 		Event: notify.EventProblems, Title: name + what, Body: body, Priority: p,
-		Link: projectLink(name), Key: "project:" + name,
+		Link: projectLink(name), Key: projectKey(name),
 	}
 }
 
 func serverProblem(name, what string, p notify.Priority) notify.Notification {
-	return notify.Notification{Event: notify.EventProblems, Title: name + what, Priority: p, Link: "/", Key: "server:" + name}
+	return notify.Notification{Event: notify.EventProblems, Title: name + what, Priority: p, Link: "/", Key: serverKey(name)}
 }
 
 // connected reports whether the server is connected now. While it isn't, the
@@ -464,30 +533,3 @@ func (e *coreEvents) change(name string, st engine.ProjectStatus) {
 		delete(e.changes, name)
 	}
 }
-
-// homePattern matches a home folder at the start of a path: home, this
-// machine's, or one where the systems of servers keep theirs.
-func homePattern(home string) *regexp.Regexp {
-	var known []string
-	for _, h := range []string{home, resolved(home)} {
-		// One that is a root would match every path.
-		if h != "" && filepath.Dir(h) != h {
-			known = append(known, regexp.QuoteMeta(h)+`\b`)
-		}
-	}
-	known = append(known, `/root\b`, `(?:/home|/Users)/[^/\s:;,"')]+`, `[A-Za-z]:[\\/]Users[\\/][^\\/\s:;,"')]+`)
-	return regexp.MustCompile(`(^|[^\w/\\.~-])(?:` + strings.Join(known, "|") + `)`)
-}
-
-// resolved is path without symlinks, or "" when it has none to follow.
-func resolved(path string) string {
-	r, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return ""
-	}
-	return r
-}
-
-// withoutHome is text with each home folder in it as ~, as a notification shows
-// on a locked phone and passes a push service.
-func (e *coreEvents) withoutHome(text string) string { return e.homes.ReplaceAllString(text, "${1}~") }

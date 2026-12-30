@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/devices"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/firewall"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
@@ -40,6 +44,7 @@ type eventsWorld struct {
 	health   map[string]engine.ServerHealth
 	network  engine.NetworkState
 	sent     []notify.Notification
+	history  map[string]notify.Notification // the newest record, by key
 
 	states chan engine.Event // unbuffered, as are ticks: see settle
 	ticks  chan time.Time
@@ -82,6 +87,11 @@ func (w *eventsWorld) NetworkState() engine.NetworkState {
 
 func (w *eventsWorld) MachineName() string { return "studio" }
 
+func (w *eventsWorld) latest(src notify.Source, app, key string) (notify.Notification, bool) {
+	n, ok := w.history[key]
+	return n, ok && app == "" && src == notify.Source{Kind: notify.FromNearhost, Name: "studio"}
+}
+
 // newEventsWorld has the local project web, and api on the server mini, which
 // is connected. Nothing runs until start.
 func newEventsWorld(t *testing.T) *eventsWorld {
@@ -100,7 +110,7 @@ func newEventsWorld(t *testing.T) *eventsWorld {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.sent = append(w.sent, n)
-	}, w.clock.now)
+	}, w.latest, w.clock.now)
 	w.queue.onAdd = func(control.Approval) { w.e.asked() }
 	w.queue.onOpened, w.queue.onShown = w.e.opened, w.e.shown
 	return w
@@ -417,6 +427,60 @@ func TestEventsDroppedStates(t *testing.T) {
 	}
 }
 
+// Only an event that waits and says the state of the project itself puts off
+// what a look finds of it: an access line, or another project's state, doesn't.
+func TestEventsLookPastOtherEvents(t *testing.T) {
+	w := newEventsWorld(t)
+	w.e.ctx = context.Background()
+	w.e.sync()
+	w.setStatus("web", engine.ProjectStatus{State: engine.StateError, Message: "boom"})
+	waiting := make(chan engine.Event, 3)
+	waiting <- engine.Event{Project: "web", Message: "GET / 200"}
+	waiting <- engine.Event{Project: "api", State: engine.StateRunning, Message: "state: running"}
+	waiting <- engine.Event{Message: "a line of the proxy's"}
+	w.e.look(waiting)
+	if len(w.sent) != 1 || w.sent[0].Title != "web failed" {
+		t.Errorf("sent %+v, want that web failed", w.sent)
+	}
+}
+
+// An event that a look took off the bus is dealt with after it, in order, and
+// what follows a state that a look read is told once.
+func TestEventsWaitingAreKeptInOrder(t *testing.T) {
+	w := newEventsWorld(t)
+	// The events of a failure, a recovery and a failure wait, and the status
+	// is already the last of them.
+	states := make(chan engine.Event, 10)
+	for _, st := range []engine.State{engine.StateError, engine.StateRunning, engine.StateError} {
+		states <- engine.Event{Project: "web", State: st, Message: "state: " + string(st)}
+	}
+	w.setStatus("web", engine.ProjectStatus{State: engine.StateError})
+	w.e.ctx = context.Background()
+	w.e.look(states)
+	if len(w.sent) != 0 {
+		t.Fatalf("the look sent %+v", w.sent)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); w.e.run(ctx, states, w.ticks) }()
+	give(t, w.ticks, time.Time{})
+	testutil.WaitUntil(t, 10*time.Second, func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return len(w.sent) >= 3
+	}, "three notifications")
+	give(t, w.ticks, time.Time{})
+	cancel()
+	<-done
+	var got []string
+	for _, n := range w.sent {
+		got = append(got, n.Title)
+	}
+	if want := []string{"web failed", "web is running again", "web failed"}; !slices.Equal(got, want) {
+		t.Errorf("sent %q, want %q", got, want)
+	}
+}
+
 // A project's failure while its server is away follows from that. It is told
 // once the server has been back for a look and the project still fails.
 func TestEventsProjectOfAnUnreachableServer(t *testing.T) {
@@ -538,6 +602,175 @@ func TestEventsStartCutShort(t *testing.T) {
 	w.state("web", engine.StateStopped, "")
 	w.state("web", engine.StateRunning, "")
 	w.want()
+
+	// A real failure after one, whose events the bus dropped.
+	w.setStatus("web", engine.ProjectStatus{State: engine.StateError, Message: cut.Error(), Problem: problem})
+	w.look()
+	w.want()
+	w.setStatus("web", engine.ProjectStatus{State: engine.StateError, Message: "boom"})
+	w.look()
+	if n := w.want("web failed")[0]; n.Body != "boom" {
+		t.Errorf("body %q", n.Body)
+	}
+}
+
+// toldFailure and toldRecovery are the newest record of a key, as an earlier run left it.
+func toldFailure() notify.Notification {
+	return notify.Notification{Event: notify.EventProblems, Priority: notify.Normal}
+}
+
+func toldRecovery() notify.Notification {
+	return notify.Notification{Event: notify.EventProblems, Priority: notify.Low}
+}
+
+// A failure told in an earlier run is not told again, and its recovery is,
+// once the project runs or the server is connected.
+func TestEventsAfterARestart(t *testing.T) {
+	w := newEventsWorld(t)
+	w.history = map[string]notify.Notification{"project:web": toldFailure(), "server:mini": toldFailure()}
+	w.setServer("mini", transport.StatusDisconnected)
+	w.start()
+	w.pass(time.Minute) // nothing has started or connected yet
+	w.want()
+	w.server("mini", transport.StatusConnecting)
+	w.state("web", engine.StateStarting, "")
+	w.state("web", engine.StateError, "boom")
+	w.state("api", engine.StateError, "waiting for mini") // held back by its server
+	w.pass(5 * time.Minute)
+	w.want()
+	w.state("web", engine.StateRunning, "")
+	w.want("web is running again")
+	w.server("mini", transport.StatusConnected)
+	w.want("mini is connected again")
+	w.pass(2 * eventsLook)
+	w.want("api failed")
+	w.state("web", engine.StateError, "boom")
+	w.want("web failed")
+}
+
+// What ran and was connected again when it was last told of starts afresh, and
+// so does what the history says nothing of.
+func TestEventsAfterARestartWhenWell(t *testing.T) {
+	w := newEventsWorld(t)
+	w.history = map[string]notify.Notification{"project:web": toldRecovery(), "server:mini": toldRecovery()}
+	w.start()
+	w.state("web", engine.StateRunning, "")
+	w.look()
+	w.want()
+	w.state("web", engine.StateError, "boom")
+	w.want("web failed")
+	w.server("mini", transport.StatusReconnecting)
+	w.pass(unreachableAfter)
+	w.want("mini is unreachable")
+}
+
+// A project or server that has left the config since it was told of is
+// forgotten, also when it comes back later in the run.
+func TestEventsAfterARestartWithoutThem(t *testing.T) {
+	w := newEventsWorld(t)
+	w.history = map[string]notify.Notification{"project:web": toldFailure(), "server:mini": toldFailure()}
+	full := w.Config()
+	w.cfg = &config.Config{}
+	w.start()
+	w.look()
+	w.apply(full)
+	w.server("mini", transport.StatusConnected)
+	w.state("web", engine.StateRunning, "")
+	w.look()
+	w.want()
+}
+
+// Through the history on disk: the second run knows what the first told, and
+// one that can't read it knows nothing.
+func TestEventsAfterARestartFromTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notifications.json")
+	run := func(state engine.State, want ...string) {
+		t.Helper()
+		w := newEventsWorld(t)
+		store := notify.OpenStore(path, w.clock.now)
+		svc := notify.New(notify.Options{
+			Store: store, Push: notify.OpenPushStore(filepath.Join(t.TempDir(), "push.json"), w.clock.now),
+			Pusher: new(pushes), Core: "k3f9q2", Now: w.clock.now,
+			Paired:    func() ([]string, error) { return nil, nil },
+			Networked: func() bool { return false },
+			Publish:   func(notify.Notification) {},
+		})
+		send := w.e.send
+		w.e.send = func(n notify.Notification) { send(n); svc.SendOwn(n) }
+		w.e.latest = store.Latest
+		w.start()
+		w.state("web", state, "")
+		w.want(want...)
+		w.stop()
+		svc.Close()
+	}
+	run(engine.StateError, "web failed")
+	run(engine.StateError)
+	run(engine.StateRunning, "web is running again")
+	run(engine.StateRunning)
+	run(engine.StateError, "web failed")
+	// A folder in its place can't be read, nor written over.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run(engine.StateError, "web failed")
+}
+
+// A reload that restarts a failed project under its name, as the engine does
+// it, leaves what was told: a second failure is not told, and running is. A
+// project under a new name is another.
+func TestEventsFailedProjectReloaded(t *testing.T) {
+	w := newEventsWorld(t).start()
+	w.state("web", engine.StateError, "boom")
+	w.want("web failed")
+	restart := func(name string, st engine.State) {
+		t.Helper()
+		w.state("web", engine.StateStopped, "")
+		cfg := w.Config()
+		cfg.Projects = slices.Clone(cfg.Projects)
+		cfg.Projects[0].Name = name
+		w.apply(cfg)
+		w.look()
+		w.state(name, engine.StateStarting, "")
+		w.state(name, st, "")
+		w.look()
+	}
+	restart("web", engine.StateError)
+	w.want()
+	restart("web", engine.StateRunning)
+	w.want("web is running again")
+	w.state("web", engine.StateError, "boom")
+	w.want("web failed")
+	restart("site", engine.StateError)
+	w.want("site failed")
+	w.state("site", engine.StateRunning, "")
+	w.want("site is running again")
+}
+
+// Another ssh_host is another machine: its own failure is told, and that it is
+// connected says nothing of the one before.
+func TestEventsServerMovesToAnotherMachine(t *testing.T) {
+	w := newEventsWorld(t).start()
+	move := func(host string) {
+		t.Helper()
+		cfg := w.Config()
+		cfg.Servers = []config.Server{{Name: "mini", SSHHost: host}}
+		w.apply(cfg)
+	}
+	w.server("mini", transport.StatusReconnecting)
+	w.pass(unreachableAfter)
+	w.want("mini is unreachable")
+	w.setServer("mini", transport.StatusConnecting)
+	move("other.lan")
+	w.pass(unreachableAfter)
+	w.want("mini is unreachable")
+	w.setServer("mini", transport.StatusConnected)
+	move("third.lan")
+	w.look()
+	w.want()
 }
 
 // Nothing is told once the core is stopping, though what it still publishes
@@ -557,18 +790,31 @@ func TestEventsNothingWhileStopping(t *testing.T) {
 
 // Neither this machine's home folder nor one on a server is in what is sent.
 func TestEventsWithoutHome(t *testing.T) {
-	home := t.TempDir()
-	e := &coreEvents{homes: homePattern(home)}
-	for in, want := range map[string]string{
-		"open " + home + "/app: no":            "open ~/app: no",
-		home:                                   "~",
-		"read /home/me: no, /Users/me/x":       "read ~: no, ~/x",
-		`mini proposes C:\Users\me\app`:        `mini proposes ~\app`,
-		"in /root/app":                         "in ~/app",
-		"docs/home/me.md, /srv/home/me, /home": "docs/home/me.md, /srv/home/me, /home",
+	temp := t.TempDir()
+	for _, c := range []struct{ home, in, want string }{
+		{temp, "open " + temp + "/app: no", "open ~/app: no"},
+		{temp, temp, "~"},
+		{temp, fmt.Sprintf("open %q", filepath.Join(temp, "app")), "open " + strings.ReplaceAll(fmt.Sprintf("%q", filepath.Join("~", "app")), "/", string(filepath.Separator))},
+		{"", "read /home/me: no, /Users/me/x", "read ~: no, ~/x"},
+		{"", "/root /root /home/me", "~ ~ ~"},
+		{"", `mini proposes C:\Users\me\app`, `mini proposes ~\app`},
+		{"", `open "C:\\Users\\me\\app": no`, `open "~\\app": no`},
+		{"", "open c:/users/me/app", "open ~/app"},
+		{"", "in /root/app", "in ~/app"},
+		{"", "/rooted, /root-x, /root.d", "/rooted, /root-x, /root.d"},
+		{"", "docs/home/me.md, /srv/home/me, /home", "docs/home/me.md, /srv/home/me, /home"},
+		{"", "see file:///home/me/x and file:///C:/Users/me/x", "see file://~/x and file:///~/x"},
+		{"", `open "/Users/Jane Doe/x"`, `open "~/x"`},
+		{"/opt/alice", "/opt/alice/x (/opt/alice), in /opt/alice.", "~/x (~), in ~."},
+		{"/opt/alice", "/opt/alice-old /opt/alice.foo /opt/alice_2 /opt/alicia", "/opt/alice-old /opt/alice.foo /opt/alice_2 /opt/alicia"},
+		{"/home/alice", "/home/alice-old/x", "~/x"},
+		{"/Users/Jane Doe", "open /Users/Jane Doe/x, file:///Users/Jane%20Doe/x", "open ~/x, file://~/x"},
+		{`C:\Users\Jane Doe`, `C:\Users\Jane Doe\x "C:\\Users\\Jane Doe\\x"`, `~\x "~\\x"`},
+		{`D:\me`, `D:\me\x d:/me/x "D:\\me\\x" D:\me-old`, `~\x ~/x "~\\x" D:\me-old`},
+		{"/", "/srv/x", "/srv/x"},
 	} {
-		if got := e.withoutHome(in); got != want {
-			t.Errorf("withoutHome(%q) = %q, want %q", in, got, want)
+		if got := newHomes(c.home).hide(c.in); got != c.want {
+			t.Errorf("with home %q, %q became %q, want %q", c.home, c.in, got, c.want)
 		}
 	}
 }
@@ -750,11 +996,50 @@ func TestEventsAddedProjects(t *testing.T) {
 	reload()
 	o.AcceptProposal("a1", "first")
 	want("applied before the answer")
+	remove := func(name string) {
+		t.Helper()
+		edit(func(cfg *config.Config) {
+			cfg.Projects = slices.DeleteFunc(cfg.Projects, func(p config.Project) bool { return p.Name == name })
+		})
+	}
+	// A later project of the name is new.
+	addAgain := func(name string) {
+		t.Helper()
+		remove(name)
+		reload()
+		add(name)
+		reload()
+		want("added again after a proposal", name)
+	}
+	addAgain("first")
 	o.approvals.Review(agentapi.Proposal{ID: "a2", Origin: config.LocalServer, Path: "/elsewhere", Expires: newFakeClock().now().Add(time.Hour)})
 	add("second")
 	o.AcceptProposal("a2", "second")
 	reload()
 	want("applied after the answer")
+	addAgain("second")
+
+	// One project replaced by two at its place: one of them is new, and which
+	// is known when the user renamed the other in the app.
+	edit(func(cfg *config.Config) {
+		p, _ := cfg.Project("first")
+		p.Name, p.Alias = "one", "one.test"
+		q := localProject("two", 3000, false)
+		q.Server, q.Path = p.Server, p.Path
+		cfg.Projects = append(cfg.Projects, q)
+	})
+	reload()
+	want("one replaced by two", "two")
+	edit(func(cfg *config.Config) {
+		p, _ := cfg.Project("one")
+		p.Name, p.Alias = "uno", "uno.test"
+		q := localProject("saved", 3000, false)
+		q.Server, q.Path = p.Server, p.Path
+		cfg.Projects = append(cfg.Projects, q)
+	})
+	o.saving.add("saved")
+	reload()
+	want("one of the two saved in the app", "uno")
 
 	// A file that is gone for a moment brings nothing new when it is back.
 	data, err := os.ReadFile(o.path)
@@ -878,6 +1163,11 @@ func TestCoreTellsOfAFailedProject(t *testing.T) {
 // A device that pairs on the page of a running core is told of.
 func TestCoreTellsOfAPairedDevice(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	// Windows has the core wait for its firewall rule before it listens.
+	fakeFirewall(t)
+	if _, err := netshRun(firewall.AddCommand(firewallTestExe)...); err != nil {
+		t.Fatal(err)
+	}
 	u := newUpRun(t, &config.Config{
 		Projects: []config.Project{localProject("web", testutil.Upstream(t, "web"), true)},
 		Network:  &config.Network{Domain: "lab.example.dev", Certificates: "ca"},
@@ -913,4 +1203,148 @@ func TestCoreTellsOfAPairedDevice(t *testing.T) {
 	if err := u.stop(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// failWhileClosing publishes, as the core that gave its engine to eng is about
+// to close its notification service, that project failed, and checks that nothing
+// is told of it. It reports whether the core got there.
+func failWhileClosing(t *testing.T, eng <-chan *engine.Engine, project string) (closed *atomic.Bool) {
+	t.Helper()
+	closed = new(atomic.Bool)
+	before := notesClosing
+	t.Cleanup(func() { notesClosing = before })
+	notesClosing = func() {
+		if closed.Swap(true) {
+			return // the deferred close
+		}
+		(<-eng).Events().Publish(engine.Event{Project: project, State: engine.StateError, Message: "state: error: stop " + project})
+		// Long enough for one that still listens; the history is written as
+		// the notification is sent.
+		for range 20 {
+			time.Sleep(50 * time.Millisecond)
+			for _, n := range ownSent(t) {
+				if n.Title == project+" failed" {
+					t.Error("a failure while the core stops was told")
+					return
+				}
+			}
+		}
+	}
+	return closed
+}
+
+// A core that stops by itself, as nothing can be served, tells of no failure
+// that comes from the stop, though its context goes on.
+func TestCoreWithNothingToServeStopsTelling(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	u := newUpRun(t, &config.Config{Projects: []config.Project{
+		localProject("api", testutil.Upstream(t, "api"), true), localProject("web", 3000, false),
+	}})
+	u.hostsErr = errors.New("sudo: a password is required") // so api isn't served
+	eng := make(chan *engine.Engine, 1)
+	u.engineOf(eng)
+	closed := failWhileClosing(t, eng, "web")
+	u.start()
+	if err := u.exited(); err == nil {
+		t.Error("up served nothing and returned no error")
+	}
+	if !closed.Load() {
+		t.Error("the core didn't close its notifications")
+	}
+}
+
+// Nor does a core that ends because its control socket is taken.
+func TestCoreWithABusySocketStopsTelling(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	u := newUpRun(t, &config.Config{Projects: []config.Project{localProject("web", testutil.Upstream(t, "web"), true)}})
+	u.noHosts = true
+	eng := make(chan *engine.Engine, 1)
+	u.adjust = func(b *upBackend) {
+		start := b.start
+		b.start = func(e *engine.Engine, ctx context.Context) error {
+			eng <- e
+			if err := start(e, ctx); err != nil {
+				return err
+			}
+			srv, err := control.Listen(control.SocketPath(u.runDir()), infoCore{}, control.NewHub())
+			if err != nil {
+				return err
+			}
+			t.Cleanup(func() { srv.Close() })
+			return nil
+		}
+	}
+	closed := failWhileClosing(t, eng, "web")
+	u.start()
+	if err := u.exited(); err == nil || !strings.Contains(err.Error(), "Another Nearhost answers") {
+		t.Errorf("up returned %v, want a refusal for the busy socket", err)
+	}
+	if !closed.Load() {
+		t.Error("the core didn't close its notifications")
+	}
+}
+
+// A failure told in one run is not told by the next, which tells of the
+// recovery: here of a project restarted by an edit, and then renamed.
+func TestCoreRestartedAfterAFailure(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	fastWatch(t)
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	api := remoteProject("api")
+	api.Routes = append(api.Routes, config.Route{Port: taken.Addr().(*net.TCPAddr).Port, Role: config.RoleLoopback})
+	web := localProject("web", testutil.Upstream(t, "web"), true) // so that there is something to serve
+	u := newUpRun(t, &config.Config{Servers: mini, Projects: []config.Project{api, web}})
+	u.noHosts = true
+	u.start()
+	waitForOwn(t, "api failed")
+	if err := u.stop(); err != nil {
+		t.Fatal(err)
+	}
+	u.out.buf.Reset() // the core that wrote to it has ended
+	u.start()
+	u.waitFor("[api] state: error: ")
+	edit := func(fn func(p *config.Project)) {
+		t.Helper()
+		if err := config.Update(u.cfgPath, func(cfg *config.Config) error { fn(&cfg.Projects[0]); return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit(func(p *config.Project) { p.Routes = p.Routes[:1] })
+	waitForOwn(t, "api is running again")
+	edit(func(p *config.Project) { p.Name, p.Routes = "shop", api.Routes })
+	waitForOwn(t, "shop failed")
+	if err := u.stop(); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, n := range ownAll(t) {
+		got = append(got, n.Title)
+	}
+	if want := []string{"api failed", "api is running again", "shop failed"}; !slices.Equal(got, want) {
+		t.Errorf("sent %q, want %q", got, want)
+	}
+}
+
+// ownAll is every record in the history file, oldest first, with those a newer
+// one of their key hides in the list.
+func ownAll(t *testing.T) []notify.Notification {
+	t.Helper()
+	path, err := config.NotificationsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d struct{ Notifications []notify.Notification }
+	if err := json.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(d.Notifications)
+	return d.Notifications
 }

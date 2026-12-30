@@ -163,7 +163,7 @@ type networkRechecker interface {
 // the rule while the core is networked and the rule is missing.
 type firewallWatch struct {
 	ready atomic.Bool
-	// check runs netsh: firewall.Ready.
+	// check runs netsh: firewallReady.
 	check func() bool
 	// wake asks run to look at once; nil never does.
 	wake chan struct{}
@@ -176,6 +176,13 @@ func makeFirewallWatch(check func() bool) *firewallWatch {
 	return &firewallWatch{check: check, wake: make(chan struct{}, 1)}
 }
 
+// firewallReady is firewall.Ready through the seams above, so that a test's core
+// asks no real firewall.
+func firewallReady() bool {
+	exe, err := firewallExecutable()
+	return err == nil && firewall.ReadyWith(netshRun, exe)
+}
+
 // newFirewallWatch is the core's watch, or nil where no rule is needed. A
 // core that starts networked has it look once, at once; one that is not
 // runs no netsh until networked mode is turned on.
@@ -183,7 +190,7 @@ func newFirewallWatch(networked bool) *firewallWatch {
 	if !firewall.Needed {
 		return nil
 	}
-	w := makeFirewallWatch(firewall.Ready)
+	w := makeFirewallWatch(firewallReady)
 	if networked {
 		w.ready.Store(w.check())
 	}

@@ -82,7 +82,7 @@ type coreOps struct {
 	// with reload held and must not block. It is set before anything applies.
 	onAdded func(names []string)
 	// saving are the projects the user saves through the core.
-	saving nameSet
+	saving savedProjects
 	// before are the projects of the last config that was applied from a file
 	// that was there, under reload; nil until one was.
 	before []config.Project
@@ -151,52 +151,102 @@ func (o *coreOps) applyLocked(ctx context.Context, cfg *config.Config) error {
 // lacked, without those the user knows of: saved through the core, accepted
 // from an agent's proposal, which waits in waiting if it isn't answered yet, or
 // only renamed, as the engine takes a new name at the server and path of a
-// project that has gone.
+// project that has gone. Each one gone stands for one new name, first for one
+// the user saved.
 func (o *coreOps) addedProjects(cfg *config.Config, waiting []control.Approval) []string {
 	last := &config.Config{Projects: o.before}
-	var added []string
+	gone := slices.DeleteFunc(slices.Clone(o.before), func(q config.Project) bool {
+		_, kept := cfg.Project(q.Name)
+		return kept
+	})
+	renames := func(p config.Project) bool {
+		i := slices.IndexFunc(gone, func(q config.Project) bool { return q.Server == p.Server && q.Path == p.Path })
+		if i < 0 {
+			return false
+		}
+		gone = slices.Delete(gone, i, i+1)
+		return true
+	}
+	saved := o.saving.apply(cfg.Projects)
+	var fresh []config.Project
 	for _, p := range cfg.Projects {
-		saved := o.saving.remove(p.Name)
-		if _, known := last.Project(p.Name); known || saved {
+		if _, known := last.Project(p.Name); known {
 			continue
 		}
-		renamed := slices.ContainsFunc(o.before, func(q config.Project) bool {
-			_, kept := cfg.Project(q.Name)
-			return !kept && q.Server == p.Server && q.Path == p.Path
-		})
+		if saved[p.Name] {
+			renames(p)
+			continue
+		}
+		fresh = append(fresh, p)
+	}
+	var added []string
+	for _, p := range fresh {
 		proposed := slices.ContainsFunc(waiting, func(a control.Approval) bool {
 			return a.Proposal != nil && a.Proposal.Origin == p.Server && a.Proposal.Path == p.Path
 		})
-		if !renamed && !proposed {
+		if !proposed && !renames(p) {
 			added = append(added, p.Name)
 		}
 	}
 	return added
 }
 
-// nameSet is a set of names that is safe for concurrent use. The zero value is
-// empty.
-type nameSet struct {
-	mu    sync.Mutex
-	names map[string]bool
+// savedProjects holds the names of the projects that the user saved through the
+// core and that no Apply has had yet. It is safe for concurrent use, and its
+// zero value is empty.
+type savedProjects struct {
+	mu      sync.Mutex
+	names   map[string]bool
+	applied map[string]bool // the names of the last config applied
 }
 
-func (s *nameSet) add(name string) {
+// add puts in name, before it is saved: the watcher may apply the file at once.
+func (s *savedProjects) add(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.put(name)
+}
+
+// accepted puts in name, which the interface saved before it accepted the
+// proposal for it, unless the watcher has applied the file already: name would
+// then stay, and hide a later project of that name.
+func (s *savedProjects) accepted(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.applied[name] {
+		s.put(name)
+	}
+}
+
+// put is add with s.mu held.
+func (s *savedProjects) put(name string) {
 	if s.names == nil {
 		s.names = map[string]bool{}
 	}
 	s.names[name] = true
 }
 
-// remove takes name out and reports whether it was in.
-func (s *nameSet) remove(name string) bool {
+// remove takes name out, as it wasn't saved.
+func (s *savedProjects) remove(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	was := s.names[name]
 	delete(s.names, name)
-	return was
+}
+
+// apply takes out those of projects, which are applied now, and returns them.
+func (s *savedProjects) apply(projects []config.Project) map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	saved := map[string]bool{}
+	s.applied = make(map[string]bool, len(projects))
+	for _, p := range projects {
+		s.applied[p.Name] = true
+		if s.names[p.Name] {
+			saved[p.Name] = true
+			delete(s.names, p.Name)
+		}
+	}
+	return saved
 }
 
 // Reload loads the config file and applies it now. A file that does not
@@ -332,7 +382,7 @@ func (o *coreOps) ReconnectServer(_ context.Context, name string) error {
 // AcceptProposal accepts the proposal id and takes it off the queue. The
 // agent API refuses no answer to a proposal, so it always ends.
 func (o *coreOps) AcceptProposal(id, name string) {
-	o.saving.add(name) // the interface saved it, and has it applied next
+	o.saving.accepted(name)
 	o.acceptProposal(id, name)
 }
 

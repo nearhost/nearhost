@@ -258,7 +258,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// Nearhost's own notifications. They end with ctx, and every return waits
 	// for them before the notification service closes and before the engine
 	// stops, so nothing is sent because the core itself is going.
-	own, stopOwn := startCoreEvents(ctx, eng, queue, notes.SendOwn)
+	own, stopOwn := startCoreEvents(ctx, eng, queue, notes)
 	defer stopOwn()
 	ops.onAdded = own.added
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/elevate"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/firewall"
 )
 
 const firewallTestExe = `C:\Program Files\nearhost\nearhost.exe`
@@ -100,6 +101,20 @@ func TestNetworkFirewallNudgesTheCore(t *testing.T) {
 	}
 	if nudged != 1 || !strings.Contains(out.String(), "already in place") {
 		t.Errorf("nudged %d times, said %q; want once, already in place", nudged, out.String())
+	}
+}
+
+// A core's watch asks through the seams that stand for netsh in tests.
+func TestFirewallReadyAsksNetsh(t *testing.T) {
+	fakeFirewall(t)
+	if firewallReady() {
+		t.Error("ready without a rule")
+	}
+	if _, err := netshRun(firewall.AddCommand(firewallTestExe)...); err != nil {
+		t.Fatal(err)
+	}
+	if !firewallReady() {
+		t.Error("not ready with the rule")
 	}
 }
 
