@@ -89,6 +89,7 @@ type world struct {
 	mu        sync.Mutex
 	paired    []string
 	pairedErr error
+	lookUp    time.Duration // how long Paired takes
 	published []Notification
 	onPublish func(Notification)
 }
@@ -117,8 +118,10 @@ func (w *world) open() {
 		Store: w.store, Push: w.push, Pusher: w.pusher, Core: "core-1", Now: time.Now,
 		Paired: func() ([]string, error) {
 			w.mu.Lock()
-			defer w.mu.Unlock()
-			return slices.Clone(w.paired), w.pairedErr
+			paired, err, lookUp := slices.Clone(w.paired), w.pairedErr, w.lookUp
+			w.mu.Unlock()
+			time.Sleep(lookUp)
+			return paired, err
 		},
 		Networked: func() bool { return w.networked },
 		Publish: func(n Notification) {
@@ -137,6 +140,12 @@ func (w *world) setPaired(err error, devices ...string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.paired, w.pairedErr = devices, err
+}
+
+func (w *world) setLookUp(d time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lookUp = d
 }
 
 // send sends in from leto, failing the test on an error.
@@ -486,6 +495,71 @@ func TestReplacedRecordIsNotPushed(t *testing.T) {
 			w.wantResult(w.send(up), Result{ID: "up", Delivered: 1})
 			w.wantResult(<-sent, Result{ID: "down", Reason: ReasonPushFailed})
 			w.wantPushes("phone up")
+		})
+	})
+	// The newer one is accepted while the device is looked up for the older.
+	for name, tt := range map[string]struct {
+		visible bool
+		answer  func(*world, string, int) (Outcome, error)
+		up      time.Duration
+		pushes  []string
+	}{
+		"retry": {
+			answer: func(_ *world, _ string, try int) (Outcome, error) {
+				if try == 0 {
+					return Retry, errors.New("busy")
+				}
+				return Took, nil
+			},
+			up: 5500 * time.Millisecond, pushes: []string{"phone down", "phone up", "phone up"},
+		},
+		"visible wait": {
+			visible: true,
+			answer:  func(*world, string, int) (Outcome, error) { return Took, nil },
+			up:      3500 * time.Millisecond, pushes: []string{"phone up"},
+		},
+		"renewal": {
+			answer: func(w *world, device string, _ int) (Outcome, error) {
+				if device == "new" {
+					return Took, nil
+				}
+				must(w.t, w.push.Subscribe("phone", browserSub(w.t, endpointBase+"new")))
+				return Gone, errors.New("no more")
+			},
+			up: 500 * time.Millisecond, pushes: []string{"new up", "phone down"},
+		},
+	} {
+		t.Run("during the look-up, "+name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t, "phone")
+				w.SetVisible("phone", tt.visible)
+				w.pusher.answer = func(_ context.Context, device string, try int) (Outcome, error) {
+					w.setLookUp(time.Second)
+					return tt.answer(w, device, try)
+				}
+				w.onPublish = func(Notification) { w.setLookUp(time.Second) }
+				var wg sync.WaitGroup
+				wg.Go(func() { w.send(down) })
+				time.Sleep(tt.up)
+				w.send(up)
+				wg.Wait()
+				time.Sleep(time.Hour)
+				w.wantPushes(tt.pushes...)
+				w.wantRecord("down", 0, ReasonPushFailed)
+				w.wantRecord("up", 1, ReasonDelivered)
+			})
+		})
+	}
+	t.Run("is not published again", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.pusher.answer = retrying(1)
+			w.wantResult(w.send(down), Result{ID: "down", Reason: ReasonPending})
+			time.Sleep(time.Second)
+			w.wantResult(w.send(up), Result{ID: "up", Reason: ReasonPending})
+			time.Sleep(time.Hour)
+			w.wantRecord("down", 0, ReasonPushFailed)
+			w.wantPublished("down 0 pending", "up 0 pending", "up 1 ")
 		})
 	})
 	t.Run("another key, app or source", func(t *testing.T) {

@@ -15,7 +15,9 @@ const (
 	// answerWithin is the longest a sender waits to hear what became of its
 	// notification.
 	answerWithin = 10 * time.Second
-	// retryFor is how long after the first try a push is tried again.
+	// retryFor is how long after the first try a push is tried again. If the
+	// last try finds that the device has renewed its subscription, the push to
+	// the new endpoint can come just after that.
 	retryFor = 10 * time.Minute
 	// retryGap is the least time between an answer, or the lack of one, and
 	// the next try.
@@ -56,7 +58,8 @@ type Options struct {
 	// so that a visible app can show it and call Shown. It is called once more
 	// for a record whose delivery was still pending when its sender was
 	// answered, when that delivery ends: a reader must take an ID it has seen
-	// as an update, not as a new notification.
+	// as an update, not as a new notification. A record that a newer one with
+	// its key has replaced is not published again, as lists hide it.
 	Publish func(Notification)
 	Now     func() time.Time
 }
@@ -441,7 +444,7 @@ func (s *Service) deliver(d *delivery, targets []target) {
 	s.mu.Lock()
 	delete(s.active, d.n.ID)
 	s.mu.Unlock()
-	if d.result.Reason == ReasonPending && d.n.Reason != ReasonPending {
+	if d.result.Reason == ReasonPending && d.n.Reason != ReasonPending && !isClosed(d.replaced) {
 		// As it is now: it may have been read meanwhile.
 		if n, ok := s.o.Store.Get(d.n.ID); ok {
 			s.o.Publish(n)
@@ -465,12 +468,13 @@ func (s *Service) pushTo(n Notification, replaced <-chan struct{}, t target, ste
 	}
 	began := s.o.Now()
 	dead, renewals := "", 0 // the last endpoint that is gone or refused n
+	over := func() bool { return isClosed(replaced) || n.expiredAt(s.o.Now()) }
 	for try := 0; ; {
 		if s.ctx.Err() != nil {
 			end.stopped = true
 			return
 		}
-		if isClosed(replaced) || n.expiredAt(s.o.Now()) {
+		if over() {
 			return
 		}
 		var err error
@@ -482,6 +486,9 @@ func (s *Service) pushTo(n Notification, replaced <-chan struct{}, t target, ste
 				end.muted = reason == ReasonMuted
 				return
 			}
+		}
+		if over() {
+			return // looking the device up took time
 		}
 		outcome := Retry // what an error above comes to: whether it may be pushed to isn't known
 		if err == nil {
