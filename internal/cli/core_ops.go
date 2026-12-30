@@ -19,6 +19,7 @@ import (
 	"github.com/nearhost/nearhost/internal/grants"
 	"github.com/nearhost/nearhost/internal/hosts"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
+	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/setup"
@@ -35,6 +36,8 @@ type coreOps struct {
 	// approvals is the queue of what the agents ask, which the answers take
 	// requests off; nil when nothing is queued.
 	approvals *approvals
+	// notes is the run's notification service.
+	notes *notify.Service
 	// path is the config file.
 	path      string
 	httpsPort int

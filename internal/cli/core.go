@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nearhost/pwa"
@@ -125,11 +126,23 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// approval is saved to the config and served at once; one that does
 	// waits for the interface.
 	opts.Review = reviewProject(saveTo(cfgPath))
+	// The one notification service of the run. It is made before the agents,
+	// who send through it, and needs no agent socket. The engine and the
+	// devices store it asks are stored once there are any.
+	var running atomic.Pointer[engine.Engine]
+	var paired atomic.Pointer[devices.Store]
+	notes, noteProblem, err := openNotifications(&running, &paired)
+	if err != nil {
+		return err
+	}
+	// Closed after the agents, so that no new send arrives. This deferred
+	// close covers a run that ends early.
+	defer notes.Close()
 	// Agents can read the projects' status. What needs the user's answer is
 	// reviewed while the page is served or a client follows the core's
 	// stream, below: with no one to answer, the API refuses it.
 	ag, agentNote := serveAgents(b.agents, &opts, cfg, cfgPath, flags.httpsPort, agentEnv{
-		ssh: b.ssh, doctor: systemDoctorEnv(b.lookup, flags.noHosts, opts.StorageRoot), restart: true,
+		ssh: b.ssh, doctor: systemDoctorEnv(b.lookup, flags.noHosts, opts.StorageRoot), restart: true, notifier: notes,
 	})
 	// Closed once, before the engine's shutdown lets go of the instance
 	// lock: a core started as soon as that is free must find the agents'
@@ -137,6 +150,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	closeAgents := sync.OnceFunc(ag.close)
 	defer closeAgents()
 	eng := engine.New(cfg, opts)
+	running.Store(eng)
 	ag.attach(eng)
 	// The printer and the approval lines' writer share the output from
 	// goroutines of their own: each Write goes out whole, whatever the
@@ -153,7 +167,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	queue := newApprovals(hub, time.Now)
 	defer queue.close()
 	ops := &coreOps{eng: eng, agents: ag, approvals: queue, path: cfgPath, httpsPort: flags.httpsPort, firewall: fw, ssh: b.ssh,
-		presets: systemPresets(), lookup: b.lookup}
+		presets: systemPresets(), lookup: b.lookup, notes: notes}
 	defer ops.closeFiles()
 
 	events, unsubscribe := eng.Events().Subscribe(eventBuffer)
@@ -164,6 +178,9 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		eng.Events().Publish(engine.Event{Message: agentNote})
 	}
 	ag.publishHeld(eng)
+	if noteProblem != nil {
+		eng.Events().Publish(engine.Event{Message: noteProblem.Title, Report: noteProblem})
+	}
 	// A Stop through the control API ends base, and so ctx, as the first
 	// signal does: the signal after it hurries the shutdown, as a second
 	// signal does.
@@ -241,6 +258,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		if store != nil {
 			proxy.SetDevices(store)
 			ops.devices = store
+			paired.Store(store)
 			defer proxy.SetDevices(nil)
 		}
 		ops.devicesErr = err
@@ -295,6 +313,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		// below, so the lock is never free while they still answer.
 		closePage()
 		closeAgents()
+		notes.Close()
 		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if stopErr := b.shutdown(eng, stopCtx); stopErr != nil {
@@ -362,6 +381,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	closeControl()
 	closePage()
 	closeAgents()
+	notes.Close() // no send arrives now: pushes and retries under way end
 	lines.close() // the agents ask no more: what they asked is said first
 	stopWatch()
 

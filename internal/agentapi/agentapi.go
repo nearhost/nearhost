@@ -2,7 +2,8 @@
 // reads the status of the projects on its machine, proposes a project to
 // add, which the user reviews in the interface, asks the doctor what is wrong
 // with a project or a directory, and has nearhost reload a project's
-// .nearhostrc. GET /v1 lists which of the doctor and reload a server has.
+// .nearhostrc. It also takes the notifications agents and scripts send the
+// user. GET /v1 lists which of these later calls a server has.
 //
 // It serves JSON on Unix sockets, one per origin: "local" for this machine's
 // own socket, or a server's name for the socket nearhost forwards to that
@@ -217,6 +218,8 @@ type Options struct {
 	Doctor Doctor
 	// Reload answers POST /v1/projects/reload; nil means no reload.
 	Reload Reloader
+	// Notifier answers POST /v1/notifications; nil means no notifications.
+	Notifier Notifier
 	// ID is this install's id, reported by GET /v1 with passthroughs or
 	// documents so a tool keeps its tokens for each laptop apart.
 	ID string

@@ -38,6 +38,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/documents", s.docRequest)
 	mux.HandleFunc("GET /v1/documents", s.docList)
 	mux.HandleFunc("GET /v1/documents/{id}", s.docGet)
+	mux.HandleFunc("POST /v1/notifications", s.notify)
 	mux.HandleFunc("/", noSuchCall)
 	return collecting(mux)
 }
@@ -65,6 +66,9 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 	if s.passing() || s.documenting() {
 		out["id"] = s.opts.ID
 	}
+	if s.opts.Notifier != nil {
+		out["push"] = s.opts.Notifier.CanPush()
+	}
 	reply(w, http.StatusOK, out)
 }
 
@@ -84,6 +88,9 @@ func (s *Server) capabilities() []string {
 	}
 	if s.documenting() {
 		caps = append(caps, "documents")
+	}
+	if s.opts.Notifier != nil {
+		caps = append(caps, "notifications")
 	}
 	slices.Sort(caps)
 	return caps
@@ -319,14 +326,20 @@ type proposeRequest struct {
 // readBody decodes the JSON body of r into v. ok is false when it can't,
 // and the request has been answered.
 func readBody(w http.ResponseWriter, r *http.Request, v any) (ok bool) {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	return readBodyWithin(w, r, v, maxBody, `{"path": "/abs/dir"}`)
+}
+
+// readBodyWithin is readBody for a body of at most limit bytes, naming
+// example to a sender whose body isn't JSON.
+func readBodyWithin(w http.ResponseWriter, r *http.Request, v any, limit int64, example string) (ok bool) {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	if err := dec.Decode(v); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadRequest, "the request is over 4 KiB").Wrap(err))
+			fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadRequest, "the request is over %d KiB", limit>>10).Wrap(err))
 			return false
 		}
-		fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadRequest, "the body must be JSON like {\"path\": \"/abs/dir\"}: %s", err).Wrap(err))
+		fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadRequest, "the body must be JSON like %s: %s", example, err).Wrap(err))
 		return false
 	}
 	return true
