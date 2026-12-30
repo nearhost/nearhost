@@ -384,22 +384,25 @@ func runChecks(cmd *cobra.Command, b doctorBackend, flags serveFlags, st *doctor
 		add(c)
 	}
 	st.slowMany("local CA", func() []check { return checkCA(b.trust) }, add)
-	// status is the running core's, or the zero Status when none answered.
-	status := sync.OnceValue(func() control.Status {
+	// status is the running core's, or the zero Status when none answered. An
+	// error is why one that answered didn't give it.
+	status := sync.OnceValues(func() (control.Status, error) {
 		if !coreAnswered || b.dial == nil {
-			return control.Status{}
+			return control.Status{}, nil
 		}
 		cctx, cancel := context.WithTimeout(ctx, coreCallTimeout)
 		defer cancel()
-		if c, err := b.dial(); err == nil {
-			if got, err := c.Status(cctx); err == nil {
-				return got
-			}
+		c, err := b.dial()
+		if err != nil {
+			return control.Status{}, err
 		}
-		return control.Status{}
+		return c.Status(cctx)
 	})
 	if cfg != nil && cfg.NetworkOn() {
-		st.slowMany("network", func() []check { return checkNetwork(ctx, b, cfg, status()) }, add)
+		st.slowMany("network", func() []check {
+			coreStatus, _ := status() // zero with an error, which the push check gives
+			return checkNetwork(ctx, b, cfg, coreStatus)
+		}, add)
 	}
 	st.slowMany("push", func() []check { return checkPush(b, cfg, coreAnswered, status) }, add)
 	if b.goos == "windows" && b.sshAgentService != nil {
