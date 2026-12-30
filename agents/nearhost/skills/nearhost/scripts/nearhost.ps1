@@ -1658,6 +1658,28 @@ function Invoke-PathCall([string]$Url, [int]$Limit, [string]$Dir) {
 	}
 }
 
+# Get-FileArgument gives the arguments after this script's path as the
+# process got them, for a PowerShell started with -File on it, as the skill
+# starts it, and nothing otherwise. -File changes some on the way to $args:
+# one that starts with a dash and holds a colon is split in two, or joined
+# to the next when the colon ends it, and --% is dropped.
+function Get-FileArgument {
+	$line = [Environment]::GetCommandLineArgs()
+	for ($i = 1; $i -lt $line.Count - 1; $i++) {
+		# After -Command, what looks like -File is the command's own.
+		if ($line[$i] -match '^(-|--|/)c(o(m(m(a(nd?)?)?)?)?)?\z') {
+			return
+		}
+		if ($line[$i] -match '^(-|--|/)f(i(le?)?)?\z') {
+			# The name alone, as the path may be relative.
+			if ((Split-Path -Leaf $line[$i + 1]) -eq (Split-Path -Leaf $PSCommandPath)) {
+				$line | Select-Object -Skip ($i + 2)
+			}
+			return
+		}
+	}
+}
+
 # Read-IdAndOn reads the arguments after the command as an id and an
 # optional --on host, checking the host, and gives both. More than one id
 # exits 1 with TooMany.
@@ -2169,6 +2191,10 @@ switch -CaseSensitive ($cmd) {
 		Complete-Script 0
 	}
 	'notify' {
+		$words = @(Get-FileArgument)
+		if ($words.Count -gt 0 -and [string]$words[0] -ceq 'notify') {
+			$argv = @($words | Select-Object -Skip 1)
+		}
 		$title = ''
 		$given = @{}
 		$needs = @{ '--body' = 'the text'; '--link' = 'a URL'; '--priority' = 'low, normal or high'; '--key' = 'a key' }
@@ -2182,7 +2208,12 @@ switch -CaseSensitive ($cmd) {
 				$given[$a.Substring(2)] = [string]$argv[$i + 1]
 				$i += 2
 			} elseif ($a.StartsWith('-')) {
-				Exit-Script 1 'usage: notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]'
+				# With no title yet, it may be one that starts with a dash.
+				$dashed = ''
+				if (-not $title) {
+					$dashed = "The title can't start with a dash. "
+				}
+				Exit-Script 1 "${dashed}usage: notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]"
 			} else {
 				if ($title) {
 					Exit-Script 1 'notify takes one title'

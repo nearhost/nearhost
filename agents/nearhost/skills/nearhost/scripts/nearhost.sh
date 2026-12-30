@@ -530,7 +530,8 @@ utf8() {
 json_field() {
 	[ -n "$2" ] || return 0
 	utf8 "$2" || die 1 "The notification's text is not valid UTF-8, so it was not sent."
-	jf=$(quote "$2") || die 1 "The notification's text is too long to send."
+	# The shell says "Argument list too long" itself, which says no more.
+	jf=$(quote "$2" 2>/dev/null) || die 1 "The notification's text is too long to send."
 	JSON="$JSON${JSON:+,}\"$1\":$jf"
 }
 
@@ -1856,7 +1857,12 @@ notify)
 			key=$2
 			shift 2
 			;;
-		-*) die 1 "usage: notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]" ;;
+		-*)
+			# With no title yet, it may be one that starts with a dash.
+			dashed=""
+			[ -n "$title" ] || dashed="The title can't start with a dash. "
+			die 1 "${dashed}usage: notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]"
+			;;
 		*)
 			[ -z "$title" ] || die 1 "notify takes one title"
 			title=$1
