@@ -241,8 +241,10 @@ func TestDoctorPushFileBroken(t *testing.T) {
 	if err != nil || !bytes.Equal(got, broken) {
 		t.Errorf("the file is now %q, %v", got, err)
 	}
-	if info, err := os.Stat(m.files.push); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
-		t.Errorf("the file's mode changed: %v, %v", info.Mode(), err)
+	if info, err := os.Stat(m.files.push); err != nil {
+		t.Error(err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
+		t.Errorf("the file's mode changed: %v", info.Mode())
 	}
 }
 

@@ -27,8 +27,9 @@ type notifications struct {
 	networked func() bool
 	paired    func() ([]string, error)
 	// offline is devices.json, opened once for status to name devices from
-	// while the core has no store open. It reads the file only when it has
-	// changed.
+	// while the core has no store open. Each use of the store takes its lock
+	// and looks at the file, which it reads when the time or size has changed,
+	// and every time while it can't be used.
 	offline func() (*devices.Store, error)
 	pruning sync.WaitGroup // forgetUnpaired's goroutine
 }
@@ -174,7 +175,8 @@ func (o *coreOps) SetVisible(device string, visible bool) { o.notes.SetVisible(d
 
 // pushStatus is how pushes to the paired devices go, for status; nil when
 // there is nothing to say. Clients ask for status every second, so it reads
-// what the push store has seen, and a file only after that file changes.
+// what the push store has seen, and reads a file again only once it has
+// changed, or while it can't be used.
 func (o *coreOps) pushStatus() *control.PushStatus {
 	if o.notes == nil {
 		return nil
