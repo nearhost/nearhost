@@ -1027,6 +1027,9 @@ func TestCoreCatchesUpHerdr(t *testing.T) {
 	}
 	u.start()
 	u.waitFor("Updated the Herdr panel to 0.2.0.")
+	// The note comes before the engine starts, and a stop in the start
+	// fails it.
+	u.waitFor("Serving until interrupted")
 	if err := u.stop(); err != nil {
 		t.Fatalf("up returned %v; output:\n%s", err, u.out.String())
 	}
