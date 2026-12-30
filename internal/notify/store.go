@@ -190,8 +190,10 @@ func (s *Store) index(id string) int {
 }
 
 // Update changes the record with id by calling f on it. A record that has
-// gone from the history is left gone: f is not called and there is no error.
-// An error means the change holds for this run but was not saved.
+// gone from the history is left gone: f is not called and the call itself is
+// no error. An error means the change holds for this run but was not saved, or
+// that records held from earlier in this run still could not be, even when
+// there was nothing to change.
 func (s *Store) Update(id string, f func(*Notification)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -268,7 +270,8 @@ func (s *Store) Latest(src Source, app, key string) (Notification, bool) {
 
 // MarkRead marks the records with ids as read, or every record when ids is
 // nil, and returns the IDs of those that were unread. An error means they are
-// read for this run but that was not saved.
+// read for this run but that was not saved, or that records held from earlier
+// in this run still could not be, even when changed is empty.
 func (s *Store) MarkRead(ids []string) (changed []string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -489,8 +489,30 @@ func TestStoreRecoveryAloneDoesNotWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	was := openedInfo(t, path)
 	if _, err := s.MarkRead([]string{"unknown"}); err != nil {
 		t.Fatal(err)
 	}
 	wantFile(t, path, string(before))
+	// A save renames a new file into place, even with the same contents.
+	if !os.SameFile(was, openedInfo(t, path)) {
+		t.Error("the file was replaced")
+	}
+}
+
+// openedInfo describes the file at path through an open handle. On Windows,
+// what os.Stat returns looks the file's identity up by path only when it is
+// compared, by when another file may be there.
+func openedInfo(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
 }
