@@ -81,9 +81,13 @@ type Pusher struct {
 func NewPushClient() *http.Client {
 	return &http.Client{
 		Timeout:       10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		CheckRedirect: noRedirect,
 	}
 }
+
+// noRedirect is an http.Client's CheckRedirect that follows none: the client
+// returns the redirect as the reply.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // watched notes what became of a request: whether it got as far as being
 // sent, which tells a network that failed from a push that could not be made,
@@ -97,6 +101,8 @@ type watched struct {
 func (w *watched) Do(r *http.Request) (*http.Response, error) {
 	w.sent = true
 	client := w.client
+	// A redirect would send the push to an address nobody has checked, so a
+	// copy of the client follows none, whatever the caller's would do.
 	// The client fails on a redirect it can't parse before CheckRedirect is
 	// asked, so the status is seen at the transport.
 	if c, ok := client.(*http.Client); ok {
@@ -105,6 +111,7 @@ func (w *watched) Do(r *http.Request) (*http.Response, error) {
 			base = http.DefaultTransport
 		}
 		seen := *c
+		seen.CheckRedirect = noRedirect
 		seen.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 			resp, err := base.RoundTrip(r)
 			if err == nil {
@@ -280,7 +287,7 @@ func holdsSecret(text, endpoint string) bool {
 // cut to make room, measured as JSON, which escapes some characters into
 // several bytes. A link can't be cut, so one that leaves no room even beside
 // an empty body is left out and the payload marked cut: the app still has it
-// in the history.
+// in the history. It is an error if the rest is too large by itself.
 func payload(n Notification) ([]byte, error) {
 	p := Payload{
 		V: 1, ID: n.ID, Title: n.Title, Body: n.Body, Link: n.Link, Priority: n.Priority, App: n.App,
@@ -314,5 +321,8 @@ func payload(n Notification) ([]byte, error) {
 		long := sort.Search(len(body), cutTo)
 		cutTo(max(long-1, 0))
 	}
-	return json.Marshal(p)
+	if over() {
+		return nil, errors.New("the notification is too large to push")
+	}
+	return data, nil
 }

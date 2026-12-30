@@ -231,6 +231,23 @@ func TestPushDropsALinkTooLongToCarry(t *testing.T) {
 	}
 }
 
+// Only the body and the link can give way, so what is too large without them
+// is not sent.
+func TestPushTooLarge(t *testing.T) {
+	s := newPushServer(t)
+	for _, body := range []string{"", strings.Repeat("b", 4000)} {
+		n := Notification{ID: "1", Title: "t", Body: body, Link: "/log", App: strings.Repeat("a", 4000), Priority: Normal}
+		outcome, err := s.pusher(t).Push(context.Background(), s.sub, n)
+		if outcome != Refused || err == nil || !strings.Contains(err.Error(), "too large to push") {
+			t.Fatalf("Push = %d, %s; want Refused as too large", outcome, shown(err))
+		}
+		wantSafe(t, err)
+	}
+	if n := len(s.requests()); n != 0 {
+		t.Errorf("the server got %d requests, want none", n)
+	}
+}
+
 func TestPushHeaders(t *testing.T) {
 	now := newClock().now()
 	for _, test := range []struct {
@@ -567,10 +584,14 @@ func TestPushFollowsNoRedirect(t *testing.T) {
 	// transport trusts no test server, so that one is asked over plain HTTP.
 	none := second.pusher(t)
 	none.Client = nil
+	// Nor with a Client that would, which is left as the caller had it.
+	given := second.pusher(t)
+	followsByDefault := &http.Client{Transport: second.Client().Transport}
+	given.Client = followsByDefault
 	for name, test := range map[string]struct {
 		p     *Pusher
 		first string
-	}{"NewPushClient": {own, over.URL}, "no client": {none, plain.URL}} {
+	}{"NewPushClient": {own, over.URL}, "no client": {none, plain.URL}, "a plain client": {given, over.URL}} {
 		sub := second.sub
 		sub.Endpoint = test.first + "/push/" + pushSecret
 		outcome, err := test.p.Push(context.Background(), sub, Notification{ID: "1", Title: "t"})
@@ -581,6 +602,9 @@ func TestPushFollowsNoRedirect(t *testing.T) {
 	}
 	if n := len(second.requests()); n != 0 {
 		t.Errorf("the second server got %d requests", n)
+	}
+	if followsByDefault.CheckRedirect != nil {
+		t.Error("the caller's client was changed")
 	}
 }
 
