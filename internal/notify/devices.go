@@ -199,7 +199,9 @@ func changedSince(path string, then fs.FileInfo) bool {
 	if err != nil || then == nil {
 		return (err == nil) != (then != nil)
 	}
-	return !now.ModTime().Equal(then.ModTime()) || now.Size() != then.Size() || now.Mode() != then.Mode()
+	// Another file in its place can look the same: a backup copied back with
+	// its time, or a second change within one tick of a coarse clock.
+	return !os.SameFile(now, then) || !now.ModTime().Equal(then.ModTime()) || now.Size() != then.Size() || now.Mode() != then.Mode()
 }
 
 // makePrivate takes away others' access to the file at path, which holds the
