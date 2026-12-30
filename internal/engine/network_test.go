@@ -344,6 +344,24 @@ func TestNetworkRouteNamesWhenNot(t *testing.T) {
 	})
 }
 
+// The name is the source of notifications, for one, so it must not follow the
+// network, as the part after the first dot does on macOS.
+func TestMachineNameIsShort(t *testing.T) {
+	old := machineName
+	t.Cleanup(func() { machineName = old })
+	h := newHarness(t, &config.Config{})
+	for full, want := range map[string]string{"studio.local": "studio", "studio.home.example": "studio", "studio": "studio", "": ""} {
+		machineName = func() (string, error) { return full, nil }
+		if got := h.eng.MachineName(); got != want {
+			t.Errorf("MachineName with the host name %q = %q, want %q", full, got, want)
+		}
+	}
+	machineName = func() (string, error) { return "", errors.New("no name") }
+	if got := h.eng.MachineName(); got != "" {
+		t.Errorf("MachineName with no host name = %q", got)
+	}
+}
+
 // Turning the network on in the config gives the proxy its network
 // options, then applies the sites, though no project changed.
 func TestApplyNetworkOnReappliesSites(t *testing.T) {

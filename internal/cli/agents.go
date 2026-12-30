@@ -21,6 +21,7 @@ import (
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/grants"
+	"github.com/nearhost/nearhost/internal/hostname"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
 	"github.com/nearhost/nearhost/internal/tui"
@@ -89,13 +90,16 @@ func instanceHeld(runDir func() (string, error)) bool {
 	return err == nil && up
 }
 
+// osHostname is os.Hostname; tests stand in a name.
+var osHostname = os.Hostname
+
 // laptopName is the user and the short host name, as in dev@laptop.
 func laptopName() string {
 	username := ""
 	if u, err := user.Current(); err == nil {
 		username = u.Username
 	}
-	host, err := os.Hostname()
+	host, err := osHostname()
 	if err != nil {
 		host = ""
 	}
@@ -114,8 +118,7 @@ func laptopNameFrom(username, host string) string {
 	if name == "" {
 		name = "you"
 	}
-	host, _, _ = strings.Cut(host, ".")
-	if host == "" {
+	if host = hostname.Short(host); host == "" {
 		return name
 	}
 	return name + "@" + host
@@ -174,8 +177,8 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 		laptop = b.laptop()
 	}
 	sock := agentSocket(home, id)
-	host, _ := os.Hostname()
-	opts := agentapi.Options{Laptop: laptop, Machine: host, Source: src, PageURL: pageURL}
+	host, _ := osHostname()
+	opts := agentapi.Options{Laptop: laptop, Machine: hostname.Short(host), Source: src, PageURL: pageURL}
 	if as, ok := src.(*agentSource); ok {
 		opts.NetworkPageURL = as.networkPageURL
 		opts.Attached = as.attached
