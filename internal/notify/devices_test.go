@@ -1,9 +1,11 @@
 package notify
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	webpush "github.com/SherClockHolmes/webpush-go"
 
 	"github.com/nearhost/nearhost/internal/report"
 )
@@ -423,5 +427,119 @@ func TestPushFileIsMadePrivate(t *testing.T) {
 	must(t, err)
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestPushKeysThatCannotBeUsedAreAnError(t *testing.T) {
+	private, public, err := webpush.GenerateVAPIDKeys()
+	must(t, err)
+	other, _, err := webpush.GenerateVAPIDKeys()
+	must(t, err)
+	sub := browserSub(t, newEndpoint)
+	for name, file := range map[string]pushData{
+		"not a pair":             {Public: public, Private: other},
+		"private not base64":     {Public: public, Private: "!" + private},
+		"private cut short":      {Public: public, Private: private[:20]},
+		"public not base64":      {Public: "!" + public, Private: private},
+		"subscriptions, no keys": {Devices: map[string]PushDevice{"phone": {Sub: &sub}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, path := tempPush(t)
+			content, err := json.Marshal(file)
+			must(t, err)
+			must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			must(t, os.WriteFile(path, content, 0o600))
+
+			_, keyErr := s.PublicKey()
+			_, deviceErr := s.Device("phone")
+			for method, err := range map[string]error{
+				"PublicKey": keyErr,
+				"Device":    deviceErr,
+				"Subscribe": s.Subscribe("tablet", browserSub(t, oldEndpoint)),
+			} {
+				t.Run(method, func(t *testing.T) {
+					wantPushFile(t, err, path)
+					m, _ := report.As(err)
+					for _, key := range []string{private, other} {
+						if m.Cause != nil || strings.Contains(err.Error(), key[:20]) {
+							t.Error("the error may hold a key") // and is not printed
+						}
+					}
+				})
+			}
+			data, err := os.ReadFile(path)
+			must(t, err)
+			if !bytes.Equal(data, content) {
+				t.Error("the file was changed") // it holds a key: not printed
+			}
+		})
+	}
+}
+
+// openPushFile writes a push file that others can read.
+func openPushFile(t *testing.T) (*PushStore, string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes mean nothing on Windows")
+	}
+	private, public, err := webpush.GenerateVAPIDKeys()
+	must(t, err)
+	content, err := json.Marshal(pushData{Public: public, Private: private})
+	must(t, err)
+	s, _, path := tempPush(t)
+	must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	must(t, os.WriteFile(path, content, 0o600))
+	must(t, os.Chmod(path, 0o644)) // whatever the umask
+	return s, path
+}
+
+func TestPushFileIsMadePrivateWhenRead(t *testing.T) {
+	s, path := openPushFile(t)
+	_, err := s.Device("phone")
+	must(t, err)
+	info, err := os.Stat(path)
+	must(t, err)
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestPushFileThatCannotBeMadePrivateIsAnError(t *testing.T) {
+	s, path := openPushFile(t)
+	chmod = func(string, fs.FileMode) error { return fs.ErrPermission }
+	t.Cleanup(func() { chmod = os.Chmod })
+	_, err := s.Device("phone")
+	wantPushFile(t, err, path)
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Error("the error does not say why")
+	}
+	// It is tried again.
+	chmod = os.Chmod
+	_, err = s.Device("phone")
+	must(t, err)
+}
+
+func TestSubscribedGoesOnWhenUnpairedCannotBeForgotten(t *testing.T) {
+	s, c, path := tempPush(t)
+	must(t, s.Subscribe("phone", browserSub(t, newEndpoint)))
+	must(t, s.Subscribe("lost", browserSub(t, oldEndpoint)))
+
+	// A file where the directory was fails every save, as a full disk would.
+	dir := filepath.Dir(path)
+	must(t, os.Rename(dir, dir+".away"))
+	must(t, os.WriteFile(dir, nil, 0o600))
+	for range 2 {
+		got, err := s.Subscribed([]string{"phone"})
+		if err != nil || len(got) != 1 || got[0].DeviceID != "phone" {
+			t.Fatalf("Subscribed = %d devices, %v: want the paired one alone", len(got), err)
+		}
+	}
+
+	must(t, os.Remove(dir))
+	must(t, os.Rename(dir+".away", dir))
+	_, err := s.Subscribed([]string{"phone"})
+	must(t, err)
+	if d := held(t, OpenPushStore(path, c.now), "lost"); d.Sub != nil {
+		t.Fatal("the unpaired device was not forgotten once the file could be saved")
 	}
 }

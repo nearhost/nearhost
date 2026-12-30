@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -64,6 +65,10 @@ type pushData struct {
 	Devices map[string]PushDevice `json:"devices,omitempty"`
 }
 
+// chmod is os.Chmod, replaced in tests to act as a file that can't be made
+// private.
+var chmod = os.Chmod
+
 // PushStore is the push file at one path. Only the running core writes it, so
 // once read it is not read again. A file that can't be read is never written
 // over: a new key would end every subscription. It is safe for concurrent use.
@@ -88,6 +93,11 @@ func (s *PushStore) load() error {
 	}
 	d := &pushData{}
 	data, err := os.ReadFile(s.path)
+	if err == nil {
+		if err := makePrivate(s.path); err != nil {
+			return s.fileError("Nearhost can't stop others reading %s, which holds the push key.", err)
+		}
+	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -95,7 +105,7 @@ func (s *PushStore) load() error {
 	// Unmarshal takes null without an error, so the object is checked for.
 	// Its error is left out: it can quote the file, which holds the private
 	// key.
-	case !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")), json.Unmarshal(data, d) != nil, (d.Public == "") != (d.Private == ""):
+	case !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")), json.Unmarshal(data, d) != nil, !d.keysUsable():
 		return s.fileError("Nearhost can't understand %s, so it is left as it is.", nil)
 	}
 	if d.Devices == nil {
@@ -103,6 +113,45 @@ func (s *PushStore) load() error {
 	}
 	s.data = d
 	return nil
+}
+
+// makePrivate takes away others' access to the file at path, which holds the
+// private key. On Windows modes mean nothing.
+func makePrivate(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm()&0o077 == 0 {
+		return err
+	}
+	return chmod(path, 0o600)
+}
+
+// keysUsable says whether the key pair in d can be kept: both keys are there
+// and belong together, or neither is and no subscription was made for one. A
+// new pair would end every subscription without anyone seeing.
+func (d *pushData) keysUsable() bool {
+	if d.Public == "" && d.Private == "" {
+		for _, device := range d.Devices {
+			if device.Sub != nil {
+				return false
+			}
+		}
+		return true
+	}
+	// Both as webpush.GenerateVAPIDKeys writes them, which webpush can sign
+	// with and browsers take.
+	private, err := base64.RawURLEncoding.DecodeString(d.Private)
+	if err != nil {
+		return false
+	}
+	key, err := ecdh.P256().NewPrivateKey(private)
+	if err != nil {
+		return false
+	}
+	public, err := base64.RawURLEncoding.DecodeString(d.Public)
+	return err == nil && bytes.Equal(public, key.PublicKey().Bytes())
 }
 
 // fileError says push.json can't be used; format takes its path. cause may be
@@ -296,7 +345,9 @@ func (s *PushStore) Device(deviceID string) (PushDevice, error) {
 }
 
 // Subscribed returns the devices in paired that take pushes, in that order,
-// and forgets everything held for a device that is not in paired.
+// and forgets everything held for a device that is not in paired. A file that
+// can't be saved does not stop the pushes: the next call tries to forget them
+// again, and they are not returned meanwhile.
 func (s *PushStore) Subscribed(paired []string) ([]PushDevice, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -307,9 +358,9 @@ func (s *PushStore) Subscribed(paired []string) ([]PushDevice, error) {
 	d.Devices = maps.Clone(d.Devices)
 	maps.DeleteFunc(d.Devices, func(id string, _ PushDevice) bool { return !slices.Contains(paired, id) })
 	if len(d.Devices) != len(s.data.Devices) {
-		if err := s.save(d); err != nil {
-			return nil, err
-		}
+		// A full disk must not stop every push. A failed save leaves s.data
+		// as it was, so the next call finds them still there and saves again.
+		_ = s.save(d)
 	}
 	var out []PushDevice
 	for _, id := range paired {
