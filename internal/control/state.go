@@ -23,11 +23,8 @@ const (
 	// KindShown tells of a document shown without asking.
 	KindShown = "shown"
 	// KindReset says the client missed envelopes: it fetches the state
-	// again, and goes on with the envelopes numbered after the reset's. The
-	// state holds no notifications, so a client that keeps them fetches the
-	// history again too. It does both each time it attaches again as well: a
-	// core that started again may have numbered past what the client asks for,
-	// and then sends no reset.
+	// again, and goes on with the envelopes numbered after the reset's. What
+	// else it fetches, and when besides, is in GET /v1/events in openapi.yaml.
 	KindReset = "reset"
 	// KindConfig says a new config was applied: the projects, their routes
 	// and servers may have changed, so the client fetches the state again.
