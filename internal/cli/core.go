@@ -131,13 +131,22 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// devices store it asks are stored once there are any.
 	var running atomic.Pointer[engine.Engine]
 	var paired atomic.Pointer[devices.Store]
-	notes, noteProblem, err := openNotifications(&running, &paired)
+	notes, noteProblem, err := openNotifications(cfg.NetworkOn(), &running, &paired)
 	if err != nil {
 		return err
 	}
 	// Closed after the agents, so that no new send arrives. This deferred
 	// close covers a run that ends early.
 	defer notes.Close()
+	// The warning about the history goes to the events, below. A run that
+	// ends before anything prints them says it here instead: the next one
+	// will find nothing wrong.
+	eventsPrinted := false
+	defer func() {
+		if noteProblem != nil && !eventsPrinted {
+			sink.Report(noteProblem)
+		}
+	}()
 	// Agents can read the projects' status. What needs the user's answer is
 	// reviewed while the page is served or a client follows the core's
 	// stream, below: with no one to answer, the API refuses it.
@@ -372,6 +381,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// trust store holds nothing up.
 	trustHint := make(chan string, 1)
 	go func() { trustHint <- untrustedCA(b.trust, opts.StorageRoot) }()
+	eventsPrinted = true
 	nothing := p.untilInterrupted(ctx, events, started, trustHint, names, startErrs)
 
 	// No client may talk to an engine that is stopping, nor a new config

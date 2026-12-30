@@ -13,12 +13,13 @@ import (
 
 // openNotifications makes the core's notification service, over the history
 // and push file in the data directory. eng and paired hold the run's engine
-// and its open devices store, each nil until there is one. problem is the
+// and its open devices store, each nil until there is one; onAtStart is
+// whether the config read at start turns networked mode on. problem is the
 // warning to report when the history on disk couldn't be used, or nil.
 //
 // The service's Close waits for what it asks of the two, so neither may wait
 // for anything the shutdown has stopped or holds.
-func openNotifications(eng *atomic.Pointer[engine.Engine], paired *atomic.Pointer[devices.Store]) (svc *notify.Service, problem *report.Message, err error) {
+func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paired *atomic.Pointer[devices.Store]) (svc *notify.Service, problem *report.Message, err error) {
 	historyPath, err := config.NotificationsPath()
 	if err != nil {
 		return nil, nil, err
@@ -59,9 +60,14 @@ func openNotifications(eng *atomic.Pointer[engine.Engine], paired *atomic.Pointe
 			}
 			return ids, nil
 		},
+		// Networked mode being on is enough, listening or not: a push needs
+		// only the internet, so a slow start or a firewall in the way of
+		// this core must not lose an alert.
 		Networked: func() bool {
-			e := eng.Load()
-			return e != nil && e.NetworkState().Listening
+			if e := eng.Load(); e != nil {
+				return e.NetworkState().On
+			}
+			return onAtStart
 		},
 		Core:    core,
 		Publish: func(notify.Notification) {}, // no open app is told of them yet

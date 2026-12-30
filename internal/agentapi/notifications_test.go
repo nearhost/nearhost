@@ -3,6 +3,7 @@ package agentapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -208,22 +209,34 @@ func TestNotificationsSlowSendIsWaitedFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	answered := make(chan map[string]any, 1)
+	// The answer as it came, or why none did: call would end the test from
+	// a goroutine that isn't its own.
+	answered := make(chan string, 1)
 	go func() {
-		_, out := call(t, sock, "POST", "/v1/notifications", `{"title": "t"}`)
-		answered <- out
+		resp, err := client(sock).Post("http://nearhost/v1/notifications", "application/json", strings.NewReader(`{"title": "t"}`))
+		if err != nil {
+			answered <- err.Error()
+			return
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		answered <- fmt.Sprintf("%d %s", resp.StatusCode, data)
 	}()
-	<-sending
+	select {
+	case <-sending:
+	case got := <-answered:
+		t.Fatalf("answered without sending: %s", got)
+	}
 	if status, _ := call(t, sock, "GET", "/v1", ""); status != 200 {
 		t.Errorf("GET /v1 during a send: %d", status)
 	}
 	select {
-	case out := <-answered:
-		t.Fatalf("answered before the send ended: %v", out)
+	case got := <-answered:
+		t.Fatalf("answered before the send ended: %s", got)
 	case <-time.After(3 * readTimeout):
 	}
 	close(release)
-	if out := <-answered; out["id"] != "slow" || out["delivered"] != float64(1) {
-		t.Errorf("the slow send: %v", out)
+	if got := <-answered; !strings.HasPrefix(got, `200 {"id":"slow","duplicate":false,"delivered":1}`) {
+		t.Errorf("the slow send: %s", got)
 	}
 }

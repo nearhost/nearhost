@@ -54,7 +54,7 @@ type Options struct {
 		Push(context.Context, Subscription, Notification) (Outcome, error)
 	}
 	Paired    func() ([]string, error) // the IDs of the paired devices
-	Networked func() bool              // devices can reach this core
+	Networked func() bool              // networked mode is on, so devices may take pushes
 	Core      string                   // config.ID
 	// Publish gives a notification to the apps that are open. It is called
 	// once for each new record, when it is in the history and before any push,
