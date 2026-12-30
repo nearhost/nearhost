@@ -346,6 +346,26 @@ func problemIn(body []byte) *report.Message {
 	return &m
 }
 
+// socketsDirError is the error to report when reading dir, ~/.nearhost, failed
+// with err, or nil when nothing is there, which means no cores. Windows says
+// that a file read as a directory does not exist, so dir itself is looked at.
+func socketsDirError(err error, dir string) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		info, lookErr := os.Lstat(dir)
+		switch {
+		case errors.Is(lookErr, fs.ErrNotExist):
+			return nil
+		case lookErr != nil:
+			return lookErr
+		case info.IsDir():
+			return nil // made since it was read
+		}
+		// A file, or a link to nothing.
+	}
+	return report.Errorf(report.NotifySocketsUnreadable, "Nearhost can't read %s.", printable(dir)).
+		Then("Check that it is a folder you may read, then send it again.").Wrap(err)
+}
+
 // notifyPaths are the sockets and address files to try: the one
 // NEARHOST_SOCKET names, or every one in ~/.nearhost.
 func notifyPaths() ([]string, error) {
@@ -359,9 +379,10 @@ func notifyPaths() ([]string, error) {
 	dir := filepath.Join(home, transport.AgentDir)
 	// With no directory there is no Nearhost, which the caller says.
 	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, report.Errorf(report.NotifySocketsUnreadable, "Nearhost can't read %s.", printable(dir)).
-			Then("Check that it is a folder you may read, then send it again.").Wrap(err)
+	if err != nil {
+		if err := socketsDirError(err, dir); err != nil {
+			return nil, err
+		}
 	}
 	var paths []string
 	for _, e := range entries {

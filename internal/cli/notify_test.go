@@ -3,7 +3,9 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/notify"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
 )
@@ -415,6 +418,60 @@ func TestNotifyWhenItCannotReadTheSockets(t *testing.T) {
 	wantText(t, errText, "Nearhost can't read", transport.AgentDir, "(notify.sockets-unreadable)")
 	if strings.Contains(errText, "not running") {
 		t.Errorf("stderr = %q", errText)
+	}
+}
+
+// Windows says that a file read as a directory does not exist, so the path
+// itself is looked at.
+func TestNotifySocketsDirThatDoesNotExist(t *testing.T) {
+	notExist := &fs.PathError{Op: "readdir", Path: "x", Err: fs.ErrNotExist}
+	root := testutil.TempDir(t, "n-")
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := func(t *testing.T, path string) {
+		t.Helper()
+		m, ok := report.As(socketsDirError(notExist, path))
+		if !ok || m.Code != report.NotifySocketsUnreadable {
+			t.Errorf("error = %v, want notify.sockets-unreadable", m)
+		}
+	}
+	t.Run("nothing there", func(t *testing.T) {
+		if err := socketsDirError(notExist, filepath.Join(root, "gone")); err != nil {
+			t.Errorf("error = %v", err)
+		}
+	})
+	t.Run("a file", func(t *testing.T) { unreadable(t, file) })
+	t.Run("a link to nothing", func(t *testing.T) {
+		link := filepath.Join(root, "link")
+		if err := os.Symlink(filepath.Join(root, "gone"), link); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+		unreadable(t, link)
+	})
+	t.Run("a path that can't be looked at", func(t *testing.T) {
+		// A name with a zero byte is refused on every system.
+		err := socketsDirError(notExist, "a\x00b")
+		if _, ok := report.As(err); ok || err == nil || errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("error = %v, want Lstat's own", err)
+		}
+	})
+}
+
+// The named socket needs nothing of ~/.nearhost.
+func TestNotifyWithNearhostSocketAndAFileForTheDirectory(t *testing.T) {
+	dir := notifyMachine(t)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &sendingCore{machine: "studio", push: true}
+	t.Setenv("NEARHOST_SOCKET", serveSender(t, filepath.Dir(dir), "n.sock", f))
+	if _, errText, code := runNotify(t, nil, "notify", "Hi"); code != 0 || len(f.got()) != 1 {
+		t.Fatalf("code %d, stderr %q", code, errText)
 	}
 }
 
