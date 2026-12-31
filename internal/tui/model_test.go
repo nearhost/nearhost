@@ -186,7 +186,7 @@ func TestMovingAndEnter(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		press(m, "down")
 	}
-	if m.sel != rowKey(rowDocs, "") { // the pinned rows come last
+	if m.sel != rowKey(rowFiles, "") { // the pinned rows come last
 		t.Errorf("moved past the end to %q", m.sel)
 	}
 	press(m, "h")

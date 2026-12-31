@@ -2099,6 +2099,11 @@ export interface components {
             id: string;
             /** @description How many files it has. */
             files: number;
+            /**
+             * @description Whether its name is a title the agent gave it. When false, the
+             *     name is its first file's, with "and N more" for the others.
+             */
+            titled: boolean;
         };
         /**
          * @description A request the proxy passed on and the response it got, as far as they

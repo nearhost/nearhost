@@ -60,7 +60,6 @@ type passForm struct {
 	// opened is set when the failed answer still answered the request:
 	// the port opened, and only Always allow was not saved.
 	opened bool
-	seq    int
 	// last is the answer given last, which decline gives again when it was
 	// No.
 	last Answer
@@ -68,7 +67,6 @@ type passForm struct {
 
 // passAnsweredMsg is the outcome of answering a request.
 type passAnsweredMsg struct {
-	seq    int
 	r      PassRequest
 	answer Answer
 	err    error
@@ -108,11 +106,10 @@ func (f *passForm) update(msg tea.Msg) tea.Cmd {
 
 // answer gives a to the backend on the worker.
 func (f *passForm) answer(a Answer) tea.Cmd {
-	f.seq, f.last = nextSeq(), a
-	f.busy, f.err = true, ""
-	seq, b, r := f.seq, f.b, f.r
+	f.last, f.busy, f.err = a, true, ""
+	b, r := f.b, f.r
 	return f.w.do(func(ctx context.Context) tea.Msg {
-		return passAnsweredMsg{seq, r, a, b.AnswerPassthrough(ctx, r.ID, a)}
+		return passAnsweredMsg{r, a, b.AnswerPassthrough(ctx, r.ID, a)}
 	})
 }
 
@@ -138,7 +135,7 @@ func (f *passForm) decline() tea.Cmd {
 
 // answered takes the outcome of an answer; it reports whether the box is done.
 func (f *passForm) answered(msg passAnsweredMsg) bool {
-	if msg.seq != f.seq {
+	if !f.shows(msg) {
 		return false
 	}
 	f.busy = false
@@ -152,8 +149,9 @@ func (f *passForm) answered(msg passAnsweredMsg) bool {
 	return true
 }
 
-// shows reports whether the box is open on the answer msg is the outcome of.
-func (f *passForm) shows(msg passAnsweredMsg) bool { return msg.seq == f.seq }
+// shows reports whether the box asks about the request msg is the outcome of.
+// A No that decline gave again can land once another request's box is open.
+func (f *passForm) shows(msg passAnsweredMsg) bool { return msg.r.ID == f.r.ID }
 
 func (f *passForm) lines(width int) []string {
 	what := fmt.Sprintf("wants to open port %d on this laptop", f.r.Remote)
@@ -281,6 +279,9 @@ func (a asked) expires() time.Time {
 	}
 	if a.doc != nil {
 		return a.doc.Expires
+	}
+	if a.media != nil {
+		return a.media.Expires
 	}
 	return a.prop.Expires
 }

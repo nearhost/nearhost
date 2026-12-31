@@ -68,11 +68,13 @@ type Shown struct {
 	Media     *ShownCollection `json:"media,omitempty"`
 }
 
-// ShownCollection is a collection shown without asking: its ID and how many
-// files it has.
+// ShownCollection is a collection shown without asking: its ID, how many
+// files it has, and whether the agent gave it a title, which its name is
+// then. Without one, its name is the first file's, with "and N more".
 type ShownCollection struct {
-	ID    string `json:"id"`
-	Files int    `json:"files"`
+	ID     string `json:"id"`
+	Files  int    `json:"files"`
+	Titled bool   `json:"titled"`
 }
 
 // Approval is a request from an agent that waits for the user's answer. One

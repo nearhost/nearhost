@@ -36,6 +36,13 @@ type viewer interface {
 	viewFrom(total, room int) int
 }
 
+// pinner is a form with lines that stay above the keys while its others
+// scroll, such as what an answer would allow. pinned gives them for a box
+// with room lines for both.
+type pinner interface {
+	pinned(width, room int) []string
+}
+
 // boxInner is the cells across inside f's box: the width of its lines.
 func (m *Model) boxInner(f boxed) int {
 	_, inner := m.boxWidths(f)
@@ -72,21 +79,19 @@ func (m *Model) formBox(base string, f boxed) string {
 		top = append(top, progress(hd.at, hd.of, inner))
 	}
 	top = append(top, "")
-	keys := m.help
-	keys.SetWidth(inner)
-	var items []footerItem
-	if f != m.form || !m.guarding() {
-		items = f.keys() // a request box shows its keys once its guard ends
+	const below = 2 // a blank line and the keys
+	var pinned []string
+	if p, ok := f.(pinner); ok {
+		pinned = p.pinned(inner, m.height-2-2-len(top)-below)
 	}
-	bottom := []string{"", keys.ShortHelpView(bindings(items))}
 	// A form with steps keeps one height from step to step; a box without,
 	// such as the password box or a question, is as tall as what it says.
-	h := len(top) + len(body) + len(bottom) + 2
+	h := len(top) + len(body) + len(pinned) + below + 2
 	if hd.of > 0 {
 		h = max(boxHeight, h)
 	}
 	h = min(h, m.height-2)
-	room := h - 2 - len(top) - len(bottom)
+	room := h - 2 - len(top) - len(pinned) - below
 	// A body taller than its room scrolls to keep the selected row in
 	// view, with a scrollbar on the box's right edge. A few lines below
 	// the row stay in view too, where what it does is said.
@@ -102,7 +107,15 @@ func (m *Model) formBox(base string, f boxed) string {
 	for len(body) < room {
 		body = append(body, "")
 	}
-	lines := append(append(top, body...), bottom...)
+	// The keys come once viewFrom has said whether the body scrolls.
+	keys := m.help
+	keys.SetWidth(inner)
+	var items []footerItem
+	if f != m.form || !m.guarding() {
+		items = f.keys() // a request box shows its keys once its guard ends
+	}
+	body = append(body, pinned...)
+	lines := append(append(top, body...), "", keys.ShortHelpView(bindings(items)))
 	for i, l := range lines {
 		lines[i] = fit(l, inner)
 	}

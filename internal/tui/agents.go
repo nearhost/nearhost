@@ -17,12 +17,13 @@ func passURL(p engine.Passthrough) string {
 	return fmt.Sprintf("http://localhost:%d", p.Local)
 }
 
-// agentRowLines draws a row of the passthroughs or documents panel as two
+// agentRowLines draws a row of the passthroughs or files panel, most as two
 // lines. A passthrough has the address on this machine and the label, then,
 // dim, the server and its port, the requester, the first 8 characters of the
 // session when another row from the same requester on the same server needs
 // telling apart, and the age. A tree has its line as treeText draws it, then,
-// dim, the server it is on, the requester and the age.
+// dim, the server it is on, the requester and the age. A collection has one
+// line, as collectionText draws it.
 func (m *Model) agentRowLines(r passRow, width int) []string {
 	return m.agentRow(r, width, false)
 }
@@ -32,7 +33,7 @@ func (m *Model) agentRowLines(r passRow, width int) []string {
 func (m *Model) agentRow(r passRow, width int, sel bool) []string {
 	var first string
 	var parts []string
-	switch p, tr := r.pass, r.tree; {
+	switch p, tr, c := r.pass, r.tree, r.media; {
 	case p != nil:
 		first = passURL(*p)
 		if l := clean(p.Label); l != "" {
@@ -46,6 +47,8 @@ func (m *Model) agentRow(r passRow, width int, sel bool) []string {
 	case tr != nil:
 		first = m.treeText(*tr)
 		parts = []string{"from " + clean(tr.Server), RequesterName(tr.Requester), age(m.now(), tr.Opened)}
+	case c != nil:
+		first = m.collectionText(*c, width-2)
 	default:
 		return nil
 	}
@@ -54,10 +57,11 @@ func (m *Model) agentRow(r passRow, width int, sel bool) []string {
 		lead = styleBeacon.Render("▌") + " "
 		text, dim = text.Background(colourSelected), dim.Background(colourSelected)
 	}
-	return []string{
-		lead + text.Render(ansi.Truncate(first, width-2, "…")),
-		"  " + dim.Render("  "+ansi.Truncate(strings.Join(parts, " · "), width-4, "…")),
+	lines := []string{lead + text.Render(ansi.Truncate(first, width-2, "…"))}
+	if len(parts) > 0 {
+		lines = append(lines, "  "+dim.Render("  "+ansi.Truncate(strings.Join(parts, " · "), width-4, "…")))
 	}
+	return lines
 }
 
 // sessionAmbiguous says whether another open passthrough has the same
@@ -68,13 +72,13 @@ func (m *Model) sessionAmbiguous(p engine.Passthrough) bool {
 	})
 }
 
-// agentsPanel draws the main panel of the passthroughs or documents row: its
+// agentsPanel draws the main panel of the passthroughs or files row: its
 // title, with how many are open, then what agents have opened across every
 // server, or what would open something when nothing is.
 func (m *Model) agentsPanel(kind rowKind, width, height int) []string {
 	title, empty := "passthroughs", "No ports are open for agents. When an agent asks to open one, Nearhost asks you first."
-	if kind == rowDocs {
-		title, empty = "documents", "No documents are being served. When an agent writes a plan or report for you, it can ask to open it here."
+	if kind == rowFiles {
+		title, empty = "files", "No files are being served. When an agent writes a plan or makes an image for you, it can ask to open it here."
 	}
 	rows, _ := m.rowsOf(kind, "")
 	rows, _ = m.follow(rows, nil)
@@ -88,8 +92,8 @@ func (m *Model) agentsPanel(kind rowKind, width, height int) []string {
 		return m.withPanelErr(lines, width)
 	}
 	list := "pass"
-	if kind == rowDocs {
-		list = "doc"
+	if kind == rowFiles {
+		list = "file"
 	}
 	drawn := make([][]string, len(rows))
 	for i, r := range rows {

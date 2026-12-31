@@ -59,7 +59,7 @@ func (m *Model) clickAction(a action, double bool) tea.Cmd {
 			return m.clickSidebar(a, double)
 		case "route":
 			return m.clickRoute(a)
-		case "pass", "doc", "grant":
+		case "pass", "file", "grant":
 			return m.clickPassRow(a, double)
 		}
 	}
@@ -81,18 +81,19 @@ func (m *Model) clickRoute(a action) tea.Cmd {
 	return nil
 }
 
-// clickPassRow gives the rows of the passthroughs or documents panel, or
+// clickPassRow gives the rows of the passthroughs or files panel, or
 // a server panel's grants, the focus with the clicked row selected. The
-// second click of a double-click on a passthrough or a tree opens it, as o
-// does: a passthrough in the browser, a tree's newest document; on a grant
-// it does nothing more. It never closes, removes or revokes one, which x
-// alone does. When the rows moved between the two clicks, so that the
-// second fell on another row, the second only selects it.
+// second click of a double-click on a passthrough, a tree or a collection
+// opens it, as o does: a passthrough or a collection's page in the browser, a
+// tree's newest document; on a grant it does nothing more. It never
+// closes, removes or revokes one, which x alone does. When the rows moved
+// between the two clicks, so that the second fell on another row, the second
+// only selects it.
 func (m *Model) clickPassRow(a action, double bool) tea.Cmd {
 	want := rowPasses
 	switch a.list {
-	case "doc":
-		want = rowDocs
+	case "file":
+		want = rowFiles
 	case "grant":
 		want = rowServer
 	}

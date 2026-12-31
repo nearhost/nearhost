@@ -216,6 +216,8 @@ On a server, the skill can also open a browser preview on your laptop for the re
 
 An agent can also open a document it wrote, such as a plan, spec or HTML mockup, in your browser on this laptop, after you approve it in Nearhost. See [documents from coding agents](https://nearhost.dev/docs/coding-agents/documents/).
 
+An agent can also show you images, video and audio, such as design options or a screen recording, together on a page in your browser on this laptop, after you approve it in Nearhost.
+
 An agent can also send you a notification, listed in Nearhost and pushed to your paired devices, when you asked to be told or long work has finished or is stuck.
 
 ### Useful commands

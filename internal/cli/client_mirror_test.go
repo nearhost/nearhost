@@ -31,6 +31,7 @@ func TestMirrorAnswersWithoutIO(t *testing.T) {
 			{PassthroughSpec: engine.PassthroughSpec{ID: "x2", Server: "vps", Remote: 3000}, Local: 3000, Opened: opened},
 		}
 		st.Documents = []documents.Tree{{ID: "t2", Server: "mini"}, {ID: "t1", Server: "vps"}, {ID: "t0", Server: "mini"}}
+		st.Media = []documents.Collection{{ID: "c2", Server: "mini"}, {ID: "c1", Server: "vps"}, {ID: "c0", Server: "mini"}}
 		st.Grants = []grants.Grant{{Server: "mini", Requester: "claude-code", Kind: "passthrough"}, {Server: "vps", Requester: "codex", Kind: "document"}}
 	})
 	b := h.backend(t, h.state(t), nil, nil)
@@ -71,6 +72,15 @@ func TestMirrorAnswersWithoutIO(t *testing.T) {
 	}
 	if got := b.Documents("mini"); len(got) != 2 || got[0].ID != "t2" || got[1].ID != "t0" {
 		t.Errorf("Documents(mini) = %+v", got)
+	}
+	if got := b.Media("mini"); len(got) != 2 || got[0].ID != "c2" || got[1].ID != "c0" {
+		t.Errorf("Media(mini) = %+v", got)
+	}
+	if got := b.Media(""); len(got) != 3 {
+		t.Errorf("Media() = %+v", got)
+	}
+	if got := newMirror(control.State{}).media(""); len(got) != 0 {
+		t.Errorf("media of a core that sends none = %+v", got)
 	}
 	if got, err := b.Grants("mini"); err != nil || len(got) != 1 || got[0].Requester != "claude-code" {
 		t.Errorf("Grants(mini) = %+v, %v", got, err)

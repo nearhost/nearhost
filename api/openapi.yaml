@@ -2880,12 +2880,17 @@ components:
       description: A collection of media shown without asking.
       type: object
       additionalProperties: false
-      required: [id, files]
+      required: [id, files, titled]
       properties:
         id: {type: string}
         files:
           type: integer
           description: How many files it has.
+        titled:
+          type: boolean
+          description: |
+            Whether its name is a title the agent gave it. When false, the
+            name is its first file's, with "and N more" for the others.
 
     # ------------------------------------------------------------- capture
     Exchange:

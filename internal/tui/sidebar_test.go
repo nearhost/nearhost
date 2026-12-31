@@ -130,7 +130,7 @@ func TestSidebarCutsLongNames(t *testing.T) {
 	}
 }
 
-// The passthroughs and documents rows are pinned to the bottom, under a
+// The passthroughs and files rows are pinned to the bottom, under a
 // blank line, counting what agents opened on every server.
 func TestSidebarPinsAgentRows(t *testing.T) {
 	f := newFake(t, sampleConfig())
@@ -139,7 +139,7 @@ func TestSidebarPinsAgentRows(t *testing.T) {
 	got := sideText(m)
 	n := len(got)
 	if got[n-3] != strings.Repeat(" ", wideSidebar) ||
-		got[n-2] != " passthroughs           ● 1 " || got[n-1] != " documents             none " {
+		got[n-2] != " passthroughs           ● 1 " || got[n-1] != " files                 none " {
 		t.Errorf("pinned lines %q", got[n-3:])
 	}
 }
@@ -154,7 +154,7 @@ func TestSidebarPinnedRowsStayWhileListScrolls(t *testing.T) {
 		t.Errorf("the selected project is not drawn: %q", got)
 	}
 	n := len(got)
-	if !strings.HasPrefix(got[n-2], " passthroughs") || !strings.HasPrefix(got[n-1], " documents") {
+	if !strings.HasPrefix(got[n-2], " passthroughs") || !strings.HasPrefix(got[n-1], " files") {
 		t.Errorf("last lines %q", got[n-2:])
 	}
 }
@@ -165,7 +165,7 @@ func TestSidebarTooShortForPinnedRows(t *testing.T) {
 	m.sel = rowKey(rowProject, "old")
 	side, _ := m.sidebar(m.sideWidth(), 3)
 	joined := ansi.Strip(strings.Join(side, "\n"))
-	if !strings.Contains(joined, "old") || strings.Contains(joined, "passthroughs") || strings.Contains(joined, "documents") {
+	if !strings.Contains(joined, "old") || strings.Contains(joined, "passthroughs") || strings.Contains(joined, "files") {
 		t.Errorf("sidebar %q", joined)
 	}
 }
@@ -179,7 +179,7 @@ func TestNarrowSidebarPinnedCounts(t *testing.T) {
 	got := sideText(m)
 	n := len(got)
 	if !strings.HasPrefix(got[n-2], " passthroughs") || !strings.HasSuffix(got[n-2], " 1 ") ||
-		!strings.HasPrefix(got[n-1], " documents") || !strings.HasSuffix(got[n-1], " 0 ") {
+		!strings.HasPrefix(got[n-1], " files") || !strings.HasSuffix(got[n-1], " 0 ") {
 		t.Errorf("pinned lines %q", got[n-2:])
 	}
 }
@@ -189,11 +189,11 @@ func TestSidebarFilterHidesPinnedRows(t *testing.T) {
 	m := sized(newFake(t, sampleConfig()))
 	m.filter.SetValue("x")
 	for _, r := range m.rows() {
-		if r.kind == rowPasses || r.kind == rowDocs {
+		if r.kind == rowPasses || r.kind == rowFiles {
 			t.Errorf("row %q while filtered", r.key())
 		}
 	}
-	if joined := strings.Join(sideText(m), "\n"); strings.Contains(joined, "passthroughs") || strings.Contains(joined, "documents") {
+	if joined := strings.Join(sideText(m), "\n"); strings.Contains(joined, "passthroughs") || strings.Contains(joined, "files") {
 		t.Errorf("sidebar %q", joined)
 	}
 }
@@ -203,7 +203,7 @@ func TestSidebarFilterHidesPinnedRows(t *testing.T) {
 func TestMoveIntoPinnedRows(t *testing.T) {
 	m := sized(newFake(t, sampleConfig()))
 	m.sel = rowKey(rowProject, "old")
-	for _, want := range []string{"passthroughs", "documents", "documents"} {
+	for _, want := range []string{"passthroughs", "files", "files"} {
 		m.move(1)
 		if m.sel != want {
 			t.Errorf("selected %q, want %q", m.sel, want)

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"image/color"
 	"strings"
 	"unicode"
@@ -224,6 +225,67 @@ func clean(s string) string {
 		}
 		return r
 	}, ansi.Strip(s))
+}
+
+// visible makes a file's name or path from outside safe to draw with nothing
+// in it hidden, where it is what the user approves: each character clean
+// would drop or blank is shown as its code point, such as <U+200B>, and a run
+// of spaces is one.
+func visible(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			fmt.Fprintf(&b, "<U+%04X>", r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// hang draws segs as one text of at most width cells a line, set in by lead,
+// and its later lines by four more, so that no part of a text can pass for
+// the start of another. The segs hold plain text with no runs of spaces.
+func hang(lead, width int, segs ...seg) []string {
+	const more = 4
+	var text strings.Builder
+	for _, sg := range segs {
+		text.WriteString(sg.text)
+	}
+	whole := text.String()
+	room := width - lead
+	if ansi.StringWidth(whole) > room {
+		room -= more
+	}
+	var out []string
+	from := 0
+	for i, l := range wrap(whole, room) {
+		l = strings.TrimSpace(l)
+		// l is a part of whole, but for the space it was broken at.
+		from += max(strings.Index(whole[from:], l), 0)
+		indent := lead
+		if i > 0 {
+			indent += more
+		}
+		out = append(out, strings.Repeat(" ", indent)+drawPart(segs, from, from+len(l)))
+		from += len(l)
+	}
+	return out
+}
+
+// drawPart draws bytes from to to of the text of segs, each part in its
+// seg's style.
+func drawPart(segs []seg, from, to int) string {
+	var b strings.Builder
+	at := 0
+	for _, sg := range segs {
+		lo, hi := max(from-at, 0), min(to-at, len(sg.text))
+		if lo < hi {
+			b.WriteString(sg.style.Render(sg.text[lo:hi]))
+		}
+		at += len(sg.text)
+	}
+	return b.String()
 }
 
 // wrap breaks s into lines of at most width cells, at spaces, slashes and

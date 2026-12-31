@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/remotepath"
 )
 
@@ -89,6 +90,21 @@ type DocRequest struct {
 	Expires time.Time
 }
 
+// MediaRequest is a set of images, videos and audio files a coding agent
+// asks to show, waiting for the user's answer.
+type MediaRequest struct {
+	ID        string
+	Origin    string // the server the files are on, or config.LocalServer
+	Requester string // the tool that asked, such as claude-code
+	Session   string // the requester's session; may be empty
+	Title     string // what the files are, as the requester said; may be empty
+	Files     []documents.MediaFile
+	// CanAlways is set when Always allow may be offered.
+	CanAlways bool
+	// Expires is when the agent stops waiting for the answer.
+	Expires time.Time
+}
+
 // Propose gives the interface p. It never blocks.
 func (s *Proposals) Propose(p Proposal) { s.push(proposalMsg{p}) }
 
@@ -113,8 +129,19 @@ func (s *Proposals) Shown(origin, requester, doc string) {
 	s.push(docShownMsg{origin, requester, doc})
 }
 
-// Ended tells the interface that the request id, a proposal, a passthrough
-// or a document request, waits no longer: another window answered it, or its
+// Media gives the interface a request to show media, in order with the
+// proposals. It never blocks.
+func (s *Proposals) Media(r MediaRequest) { s.push(mediaMsg{r}) }
+
+// ShownMedia tells the interface that media called name, of so many files,
+// opened for requester on origin without asking. titled is set when name is
+// the agent's title for them. It never blocks.
+func (s *Proposals) ShownMedia(origin, requester, name string, files int, titled bool) {
+	s.push(mediaShownMsg{origin, requester, name, files, titled})
+}
+
+// Ended tells the interface that the request id, a proposal, a passthrough,
+// a document or a media request, waits no longer: another window answered it, or its
 // agent stopped waiting. A request still queued here is dropped, so the
 // interface never sees it; otherwise the interface is told, in order with the
 // rest. It never blocks.
@@ -140,6 +167,8 @@ func requestID(msg tea.Msg) string {
 	case passMsg:
 		return msg.r.ID
 	case docMsg:
+		return msg.r.ID
+	case mediaMsg:
 		return msg.r.ID
 	}
 	return ""
@@ -169,6 +198,23 @@ func (s *Proposals) Waiting() (props []Proposal, passes, opened []PassRequest, d
 		}
 	}
 	return props, passes, opened, docs, shown
+}
+
+// WaitingMedia is Waiting for the media requests, and for the notices of media
+// shown without asking, each as "codex on mini: Logos (3)". It exists for
+// tests.
+func (s *Proposals) WaitingMedia() (asked []MediaRequest, shown []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.waiting {
+		switch m := m.(type) {
+		case mediaMsg:
+			asked = append(asked, m.r)
+		case mediaShownMsg:
+			shown = append(shown, fmt.Sprintf("%s on %s: %s", m.requester, m.origin, m.what()))
+		}
+	}
+	return asked, shown
 }
 
 // push queues msg for the sender goroutine and wakes it.
@@ -228,6 +274,16 @@ type docMsg struct{ r DocRequest }
 // docShownMsg is a document that opened without asking.
 type docShownMsg struct{ origin, requester, doc string }
 
+// mediaMsg is a media request arriving.
+type mediaMsg struct{ r MediaRequest }
+
+// mediaShownMsg is media that opened without asking.
+type mediaShownMsg struct {
+	origin, requester, name string
+	files                   int
+	titled                  bool // name is the agent's title for the files
+}
+
 // requestEndedMsg says the request with the ID waits no longer.
 type requestEndedMsg struct{ id string }
 
@@ -249,12 +305,25 @@ func (m *Model) gotProposal(p Proposal) tea.Cmd {
 	return m.notify(text)
 }
 
-// asked is a request waiting to be reviewed: a proposal, a passthrough or a
-// document.
+// asked is a request waiting to be reviewed: a proposal, a passthrough, a
+// document or media.
 type asked struct {
-	prop *Proposal
-	pass *PassRequest
-	doc  *DocRequest
+	prop  *Proposal
+	pass  *PassRequest
+	doc   *DocRequest
+	media *MediaRequest
+}
+
+// showing is the request as one to show something; ok is false when it is
+// another kind.
+func (a asked) showing() (s showing, ok bool) {
+	switch {
+	case a.doc != nil:
+		return a.doc.showing(), true
+	case a.media != nil:
+		return a.media.showing(), true
+	}
+	return showing{}, false
 }
 
 // nextAsked opens the oldest request still waiting, when nothing else is
@@ -276,13 +345,16 @@ func (m *Model) nextAsked() tea.Cmd {
 			m.form = &passForm{b: m.b, w: m.work, r: r}
 			return m.openGuard()
 		}
-		if a.doc != nil {
-			r := *a.doc
-			if !m.now().Before(r.Expires) {
-				m.logs.note(fmt.Sprintf("The request from %s to show %s expired before it was reviewed.", r.who(), clean(r.Doc)))
+		if a.doc != nil || a.media != nil {
+			if !m.now().Before(a.expires()) {
+				m.logs.note(a.what() + " expired before it was reviewed.")
 				continue
 			}
-			m.form = &docForm{b: m.b, w: m.work, r: r, root: m.shownRoot(r)}
+			if a.doc != nil {
+				m.form = m.newDocForm(*a.doc)
+			} else {
+				m.form = m.newMediaForm(*a.media)
+			}
 			return m.openGuard()
 		}
 		p := *a.prop
@@ -378,6 +450,8 @@ func (a asked) id() string {
 		return a.pass.ID
 	case a.doc != nil:
 		return a.doc.ID
+	case a.media != nil:
+		return a.media.ID
 	}
 	return a.prop.ID
 }
@@ -385,11 +459,11 @@ func (a asked) id() string {
 // what names the request in a sentence: "The proposal to add /x on mini",
 // "The request from Claude Code on apollo to open port 3000".
 func (a asked) what() string {
-	switch {
-	case a.pass != nil:
+	if a.pass != nil {
 		return fmt.Sprintf("The request from %s to open port %d", a.pass.who(), a.pass.Remote)
-	case a.doc != nil:
-		return fmt.Sprintf("The request from %s to show %s", a.doc.who(), clean(a.doc.Doc))
+	}
+	if s, ok := a.showing(); ok {
+		return fmt.Sprintf("The request from %s to show %s", s.who, s.what)
 	}
 	return fmt.Sprintf("The proposal to add %s %s", clean(a.prop.shownPath()), a.prop.where())
 }
@@ -435,6 +509,11 @@ func (m *Model) requestEnded(id string) tea.Cmd {
 			return nil
 		}
 		a = asked{doc: &f.r}
+	case *mediaForm:
+		if f.r.ID != id || f.busy || f.err != "" {
+			return nil
+		}
+		a = asked{media: &f.r}
 	default:
 		return nil
 	}

@@ -233,7 +233,7 @@ func TestPassPromptErrorNotEndedSaysNothingOfEnding(t *testing.T) {
 
 func TestPassAnsweredErrorAfterTheBoxHasGoneLogs(t *testing.T) {
 	m, _, _ := projectFormModel(t)
-	m.Update(passAnsweredMsg{seq: 1, r: passReq(m), answer: AnswerYes, err: errors.New("the server isn't connected")})
+	m.Update(passAnsweredMsg{r: passReq(m), answer: AnswerYes, err: errors.New("the server isn't connected")})
 	if !strings.Contains(logText(m, homeKey), "Could not open port 41873 for Claude Code on apollo: the server isn't connected") || m.alertBox == nil {
 		t.Fatalf("log:\n%s", logText(m, homeKey))
 	}
@@ -328,7 +328,7 @@ func TestRequesterName(t *testing.T) {
 
 func TestPassAnsweredWithNoFormStillLogs(t *testing.T) {
 	m, _, _ := projectFormModel(t)
-	m.Update(passAnsweredMsg{seq: 1, r: passReq(m), answer: AnswerYes})
+	m.Update(passAnsweredMsg{r: passReq(m), answer: AnswerYes})
 	if !strings.Contains(logText(m, homeKey), "Opened port 41873 for Claude Code on apollo.") {
 		t.Fatalf("log:\n%s", logText(m, homeKey))
 	}
@@ -338,7 +338,7 @@ func TestPassAnsweredWithAnotherFormOpenKeepsIt(t *testing.T) {
 	m, _, _ := projectFormModel(t)
 	press(m, "s")
 	other := m.form
-	m.Update(passAnsweredMsg{seq: 1, r: passReq(m), answer: AnswerNo})
+	m.Update(passAnsweredMsg{r: passReq(m), answer: AnswerNo})
 	if m.form != other {
 		t.Fatalf("form %T replaced", m.form)
 	}
@@ -415,6 +415,45 @@ func TestCloseAfterNonEndingErrorSendsClose(t *testing.T) {
 	}
 }
 
+// closeOnly closes the box of cmd, a key that closes it and answers its
+// request again, and returns that answer, to land when the test says.
+func closeOnly(t *testing.T, m *Model, cmd tea.Cmd) (answer tea.Cmd) {
+	t.Helper()
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(batch) != 2 {
+		t.Fatalf("closing the box gave %v, want its close and an answer", batch)
+	}
+	settle(m, batch[0])
+	return batch[1]
+}
+
+// A No that failed is given again as its box closes. When it lands, the box
+// that has opened since stays.
+func TestPassRetriedNoLeavesTheNextBox(t *testing.T) {
+	m, f, _ := projectFormModel(t)
+	f.passErr = errBoom
+	ask(m, passReq(m))
+	settle(m, press(m, "n"))
+	wantText(t, m, "Boom")
+	r := passReq(m)
+	r.ID, r.Remote = "r2", 5173
+	ask(m, r)
+	f.passErr = nil
+	late := closeOnly(t, m, press(m, "esc"))
+	wait(m, askGuard)
+	next := m.form
+	if got := askedIDs(m); !slices.Equal(got, []string{"r2"}) || next == nil {
+		t.Fatalf("asked %v", got)
+	}
+	settle(m, late)
+	if m.form != next {
+		t.Fatalf("the retried No closed the next box: form %T", m.form)
+	}
+	if !strings.Contains(logText(m, homeKey), "Declined to open port 41873 for Claude Code on apollo.") {
+		t.Errorf("log:\n%s", logText(m, homeKey))
+	}
+}
+
 // asked lists the requests the model has open or waiting, by id.
 func askedIDs(m *Model) []string {
 	var ids []string
@@ -423,6 +462,8 @@ func askedIDs(m *Model) []string {
 		ids = append(ids, f.r.ID)
 	case *docForm:
 		ids = append(ids, f.r.ID)
+	case *mediaForm:
+		ids = append(ids, f.r.ID)
 	}
 	for _, a := range m.waiting {
 		switch {
@@ -430,6 +471,8 @@ func askedIDs(m *Model) []string {
 			ids = append(ids, a.pass.ID)
 		case a.doc != nil:
 			ids = append(ids, a.doc.ID)
+		case a.media != nil:
+			ids = append(ids, a.media.ID)
 		}
 	}
 	return ids

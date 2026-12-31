@@ -13,6 +13,7 @@ import (
 	"github.com/nearhost/nearhost/internal/agentapi"
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
+	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/proxy"
@@ -164,6 +165,12 @@ func (f *mirrorCore) AnswerDocument(_ context.Context, id, answer string) error 
 }
 func (f *mirrorCore) OpenDocument(id string) error    { f.hit("OpenDocument " + id); return nil }
 func (f *mirrorCore) RemoveDocuments(id string) error { f.hit("RemoveDocuments " + id); return nil }
+func (f *mirrorCore) AnswerMedia(_ context.Context, id, answer string) (string, error) {
+	f.hit("AnswerMedia " + id + " " + answer)
+	return "c1", f.answerErr
+}
+func (f *mirrorCore) OpenMedia(id string) error   { f.hit("OpenMedia " + id); return nil }
+func (f *mirrorCore) RemoveMedia(id string) error { f.hit("RemoveMedia " + id); return nil }
 func (f *mirrorCore) RevokeGrant(server, requester, kind string) error {
 	f.hit("RevokeGrant " + server + " " + requester + " " + kind)
 	return nil
@@ -346,8 +353,8 @@ func TestResetRefetchesState(t *testing.T) {
 }
 
 // Approvals from the state and the stream reach the interface once each, in
-// order; notices of what opened without asking reach it too. One the interface
-// doesn't know, as a request for media, is left out.
+// order; notices of what opened without asking reach it too, and one
+// that ends is taken away.
 func TestApprovalsReachTheInterface(t *testing.T) {
 	h := newMirrorHarness(t)
 	expires := time.Now().Add(time.Minute).Truncate(time.Second)
@@ -362,11 +369,16 @@ func TestApprovalsReachTheInterface(t *testing.T) {
 	publish(control.Envelope{Kind: control.KindApproval, Approval: &first}) // given already
 	publish(control.Envelope{Kind: control.KindApproval, Approval: &control.Approval{ID: "p2", Proposal: &agentapi.Proposal{ID: "p2", Origin: "mini", Path: "/srv/app"}}})
 	publish(control.Envelope{Kind: control.KindApproval, Approval: &control.Approval{ID: "x1", Pass: &agentapi.PassRequest{ID: "x1", Origin: "mini", Requester: "claude-code", Remote: 5173, CanAlways: true}}})
-	publish(control.Envelope{Kind: control.KindApproval, Approval: &media})
+	publish(control.Envelope{Kind: control.KindApproval, Approval: &media}) // given already
+	publish(control.Envelope{Kind: control.KindApproval, Approval: &control.Approval{ID: "m2", Media: &agentapi.MediaRequest{
+		ID: "m2", Origin: "mini", Requester: "claude-code", Session: "s1", Title: "Heroes", CanAlways: true, Expires: expires,
+		Files: []documents.MediaFile{{Name: "a.png", Caption: "Linen", Kind: documents.KindImage, Path: "/srv/a.png"}},
+	}}})
 	publish(control.Envelope{Kind: control.KindEnded, ID: "m1"})
 	publish(control.Envelope{Kind: control.KindEnded, ID: "unknown"})
 	publish(control.Envelope{Kind: control.KindApproval, Approval: &control.Approval{ID: "d1", Doc: &agentapi.DocRequest{ID: "d1", Origin: "mini", Requester: "claude-code", Root: "/srv/app/docs", Doc: "plan.md"}}})
 	publish(control.Envelope{Kind: control.KindOpened, Opened: &agentapi.Passthrough{Origin: "mini", Requester: "codex", Remote: 3000}})
+	publish(control.Envelope{Kind: control.KindShown, Shown: &control.Shown{Origin: "mini", Requester: "codex", Doc: "Logos", Media: &control.ShownCollection{ID: "c1", Files: 3, Titled: true}}})
 	publish(control.Envelope{Kind: control.KindShown, Shown: &control.Shown{Origin: "mini", Requester: "codex", Doc: "spec.md"}})
 
 	testutil.WaitUntil(t, 5*time.Second, func() bool {
@@ -388,6 +400,15 @@ func TestApprovalsReachTheInterface(t *testing.T) {
 	}
 	if len(shown) != 1 || shown[0].Doc != "spec.md" {
 		t.Errorf("shown = %+v", shown)
+	}
+	asked, shownMedia := props.WaitingMedia()
+	if len(asked) != 1 || asked[0].ID != "m2" || asked[0].Origin != "mini" || asked[0].Requester != "claude-code" || asked[0].Session != "s1" ||
+		asked[0].Title != "Heroes" || !asked[0].CanAlways || !asked[0].Expires.Equal(expires) ||
+		len(asked[0].Files) != 1 || asked[0].Files[0].Caption != "Linen" || asked[0].Files[0].Path != "/srv/a.png" {
+		t.Errorf("media = %+v, want m2 alone", asked)
+	}
+	if !slices.Equal(shownMedia, []string{"codex on mini: Logos, 3 files"}) {
+		t.Errorf("shown media = %v", shownMedia)
 	}
 }
 
@@ -505,6 +526,9 @@ func TestActionsGoToTheCore(t *testing.T) {
 		b.ClosePassthrough(ctx, "x1"),
 		b.OpenDocument("t1"),
 		b.RemoveDocuments("t1"),
+		b.AnswerMedia(ctx, "m1", tui.AnswerYes),
+		b.OpenMedia("c1"),
+		b.RemoveMedia("c1"),
 		b.RevokeGrant("mini", "claude-code", "passthrough"),
 		b.Shutdown(ctx),
 	} {
@@ -537,7 +561,7 @@ func TestActionsGoToTheCore(t *testing.T) {
 	want := []string{
 		"StartProject web", "StopProject web", "Recheck web", "AcceptChange web abc",
 		"ConnectServer mini", "DisconnectServer mini", "ReconnectServer mini", "ClosePassthrough x1",
-		"OpenDocument t1", "RemoveDocuments t1", "RevokeGrant mini claude-code passthrough", "Stop",
+		"OpenDocument t1", "RemoveDocuments t1", "AnswerMedia m1 yes", "OpenMedia c1", "RemoveMedia c1", "RevokeGrant mini claude-code passthrough", "Stop",
 		"DeclineChange web abc", "AcceptProposal p1 blog", "DeclineProposal p2 not now", "Replay r1",
 		"Captured r2", "PageKeyURL",
 	}
@@ -631,6 +655,11 @@ func TestAnswerAllowNotSavedMapsToTui(t *testing.T) {
 	err = b.AnswerDocument(ctx, "d1", tui.AnswerAlways)
 	if !errors.Is(err, tui.ErrAllowNotSaved) || !errors.Is(err, tui.ErrRequestEnded) || err.Error() != h.core.answerErr.Error() {
 		t.Errorf("both = %v", err)
+	}
+	h.core.answerErr = fmt.Errorf("opened, but: %w", control.ErrAllowNotSaved)
+	err = b.AnswerMedia(ctx, "m1", tui.AnswerAlways)
+	if !errors.Is(err, tui.ErrAllowNotSaved) || errors.Is(err, tui.ErrRequestEnded) {
+		t.Errorf("media not saved = %v", err)
 	}
 }
 

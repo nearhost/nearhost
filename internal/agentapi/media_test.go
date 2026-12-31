@@ -312,10 +312,10 @@ func TestMediaAlways(t *testing.T) {
 		t.Fatalf("%d prompts", n)
 	}
 	got := e.r.shownSets()
-	if len(got) != 2 || got[0].ID != cid || got[0].Name != "a.png" {
+	if len(got) != 2 || got[0].ID != cid || got[0].Name != "a.png" || got[0].Titled {
 		t.Fatalf("shown %+v", got)
 	}
-	want := ShownMedia{Origin: "apollo", Requester: "claude-code", ID: got[1].ID, Name: "More", Files: 2, URL: out["url"].(string)}
+	want := ShownMedia{Origin: "apollo", Requester: "claude-code", ID: got[1].ID, Name: "More", Files: 2, Titled: true, URL: out["url"].(string)}
 	if got[1] != want || want.ID == cid || want.URL != "https://localhost:6327/d/"+want.ID+"/" {
 		t.Fatalf("shown %+v, want %+v", got[1], want)
 	}

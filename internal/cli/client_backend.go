@@ -331,8 +331,12 @@ func (b *clientBackend) take(e control.Envelope) {
 			r.Opened(*e.Opened)
 		}
 	case control.KindShown:
-		if e.Shown != nil {
-			r.Shown(e.Shown.Origin, e.Shown.Requester, e.Shown.Doc, "")
+		switch s := e.Shown; {
+		case s == nil:
+		case s.Media != nil:
+			r.ShownMedia(agentapi.ShownMedia{Origin: s.Origin, Requester: s.Requester, ID: s.Media.ID, Name: s.Doc, Files: s.Media.Files, Titled: s.Media.Titled})
+		default:
+			r.Shown(s.Origin, s.Requester, s.Doc, "")
 		}
 	case control.KindEnded:
 		// The first answer wins: a request answered in another window, or
@@ -377,6 +381,8 @@ func (b *clientBackend) give(as []control.Approval) {
 			r.ReviewPassthrough(*a.Pass)
 		case a.Doc != nil:
 			r.ReviewDocument(*a.Doc)
+		case a.Media != nil:
+			r.ReviewMedia(*a.Media)
 		default:
 			continue
 		}
@@ -503,6 +509,9 @@ func (b *clientBackend) Passthroughs(server string) []engine.Passthrough {
 }
 func (b *clientBackend) Documents(server string) []documents.Tree {
 	return b.mirror.documents(server)
+}
+func (b *clientBackend) Media(server string) []documents.Collection {
+	return b.mirror.media(server)
 }
 func (b *clientBackend) Grants(server string) ([]grants.Grant, error) {
 	return b.mirror.grants(server)
@@ -644,6 +653,19 @@ func (b *clientBackend) RemoveDocuments(id string) error {
 	return b.acted(context.Background(), b.c.RemoveDocuments(context.Background(), id))
 }
 
+func (b *clientBackend) AnswerMedia(ctx context.Context, id string, a tui.Answer) error {
+	_, err := b.c.AnswerMedia(ctx, id, answerWord(a))
+	return b.acted(ctx, tuiAnswerError(err))
+}
+
+func (b *clientBackend) OpenMedia(id string) error {
+	return b.acted(context.Background(), b.c.OpenMedia(context.Background(), id))
+}
+
+func (b *clientBackend) RemoveMedia(id string) error {
+	return b.acted(context.Background(), b.c.RemoveMedia(context.Background(), id))
+}
+
 func (b *clientBackend) RevokeGrant(server, requester, kind string) error {
 	return b.acted(context.Background(), b.c.RevokeGrant(context.Background(), server, requester, kind))
 }
@@ -760,12 +782,18 @@ func (r reviewer) ReviewDocument(d agentapi.DocRequest) {
 // Shown tells the interface of a document opened without asking.
 func (r reviewer) Shown(origin, requester, doc, _ string) { r.to.Shown(origin, requester, doc) }
 
-// ReviewMedia leaves out a request to show media, which the interface doesn't
-// know yet.
-func (r reviewer) ReviewMedia(agentapi.MediaRequest) {}
+// ReviewMedia shows the interface a request to show media.
+func (r reviewer) ReviewMedia(m agentapi.MediaRequest) {
+	r.to.Media(tui.MediaRequest{
+		ID: m.ID, Origin: m.Origin, Requester: m.Requester, Session: m.Session, Title: m.Title,
+		Files: m.Files, CanAlways: m.CanAlways, Expires: m.Expires,
+	})
+}
 
-// ShownMedia tells the interface of media shown without asking, by name.
-func (r reviewer) ShownMedia(m agentapi.ShownMedia) { r.to.Shown(m.Origin, m.Requester, m.Name) }
+// ShownMedia tells the interface of media shown without asking.
+func (r reviewer) ShownMedia(m agentapi.ShownMedia) {
+	r.to.ShownMedia(m.Origin, m.Requester, m.Name, m.Files, m.Titled)
+}
 
 // Notified tells the interface of a notification that has just arrived.
 func (r reviewer) Notified(n notify.Notification) { r.to.Notified(n) }

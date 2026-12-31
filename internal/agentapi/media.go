@@ -121,13 +121,15 @@ func (r MediaRequest) collection() documents.Collection {
 }
 
 // ShownMedia is a collection shown without asking. Name is what its files
-// are called together, and URL its address on Nearhost's page.
+// are called together: their title when Titled is set, and otherwise the
+// first file's name with "and N more". URL is its address on Nearhost's page.
 type ShownMedia struct {
 	Origin    string
 	Requester string
 	ID        string
 	Name      string
 	Files     int
+	Titled    bool
 	URL       string
 }
 

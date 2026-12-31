@@ -269,7 +269,7 @@ func (s *Server) mediaRequest(w http.ResponseWriter, r *http.Request) {
 	s.openMediaLocked(rec, served, url, netURL, "", opened)
 	out := s.viewMediaLocked(rec, false)
 	if s.reviewer != nil {
-		s.reviewer.ShownMedia(ShownMedia{Origin: o, Requester: req.Requester, ID: served, Name: ask.name(), Files: len(files), URL: url})
+		s.reviewer.ShownMedia(ShownMedia{Origin: o, Requester: req.Requester, ID: served, Name: ask.name(), Files: len(files), Titled: ask.Title != "", URL: url})
 	}
 	s.mu.Unlock()
 	reply(w, http.StatusCreated, out)

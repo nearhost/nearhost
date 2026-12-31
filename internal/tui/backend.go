@@ -178,6 +178,16 @@ type Backend interface {
 	OpenDocument(id string) error
 	// RemoveDocuments stops serving the tree id.
 	RemoveDocuments(id string) error
+	// Media are the collections of images, videos and audio served on server,
+	// newest first, or on every server when it is empty.
+	Media(server string) []documents.Collection
+	// AnswerMedia answers the agent's request id to show media, as
+	// AnswerDocument does one to show a document.
+	AnswerMedia(ctx context.Context, id string, a Answer) error
+	// OpenMedia opens the page of the collection id in the browser.
+	OpenMedia(id string) error
+	// RemoveMedia stops serving the collection id.
+	RemoveMedia(id string) error
 	// Inbox is the notifications as they are now.
 	Inbox() Inbox
 	// MarkNotificationsRead marks every notification Inbox gives read, here at

@@ -32,7 +32,7 @@ func docsModel(t *testing.T) (*Model, *fakeBackend) {
 
 func TestEnterOpensDocument(t *testing.T) {
 	m, f := docsModel(t)
-	m.selectRow("documents")
+	m.selectRow("files")
 	press(m, "tab")
 	press(m, "down") // this machine's tree comes first
 	run(m, press(m, "enter"))
@@ -49,7 +49,7 @@ func TestEnterOpensDocument(t *testing.T) {
 
 func TestRemoveDocumentsConfirms(t *testing.T) {
 	m, f := docsModel(t)
-	m.selectRow("documents")
+	m.selectRow("files")
 	press(m, "tab")
 	press(m, "x")
 	wantText(t, m, "Stop serving ~/code/app?")
@@ -75,12 +75,12 @@ func TestRemoveDocumentsConfirms(t *testing.T) {
 
 func TestRemoveDocumentsFailureShown(t *testing.T) {
 	m, f := docsModel(t)
-	m.selectRow("documents")
+	m.selectRow("files")
 	f.treeErr = errBoom
 	press(m, "tab")
 	press(m, "x")
 	settle(m, press(m, "y"))
-	if _, ok := m.form.(*treeForm); !ok {
+	if _, ok := m.form.(*unserveForm); !ok {
 		t.Fatalf("form %T", m.form)
 	}
 	wantScreen(t, m, "Boom")

@@ -18,11 +18,11 @@ import (
 func TestAgentsPanelEmpty(t *testing.T) {
 	for _, c := range []struct{ key, title, empty string }{
 		{"passthroughs", "passthroughs", "No ports are open for agents. When an agent asks to open one, Nearhost asks you first."},
-		{"documents", "documents", "No documents are being served. When an agent writes a plan or report for you, it can ask to open it here."},
+		{"files", "files", "No files are being served. When an agent writes a plan or makes an image for you, it can ask to open it here."},
 	} {
 		m := sized(newFake(t, sampleConfig()))
 		m.selectRow(c.key)
-		lines := m.agentsPanel(map[string]rowKind{"passthroughs": rowPasses, "documents": rowDocs}[c.key], 60, 10)
+		lines := m.agentsPanel(map[string]rowKind{"passthroughs": rowPasses, "files": rowFiles}[c.key], 60, 10)
 		if len(lines) == 0 || !strings.Contains(lines[0], c.title) {
 			t.Errorf("%s: title line %q", c.key, lines)
 		}
@@ -159,7 +159,7 @@ func TestPassPanelSessionShownWhenAmbiguous(t *testing.T) {
 }
 
 // docsPanelModel has trees on this machine and on leto and apollo, with the
-// documents row selected.
+// files row selected.
 func docsPanelModel(t *testing.T) (*Model, *fakeBackend) {
 	t.Helper()
 	cfg := sampleConfig()
@@ -178,20 +178,20 @@ func docsPanelModel(t *testing.T) (*Model, *fakeBackend) {
 		{ID: "x1", Server: config.LocalServer, Root: "/Users/dev/code/app", Requester: "claude-code", Opened: now.Add(-5 * time.Minute),
 			Docs: []documents.Doc{{Path: "plans/y.md", Opened: now.Add(-5 * time.Minute)}}},
 	}
-	m.selectRow("documents")
+	m.selectRow("files")
 	return m, f
 }
 
 func TestDocsPanelListsEveryServer(t *testing.T) {
 	m, _ := docsPanelModel(t)
 	var rest []string
-	for _, l := range m.agentsPanel(rowDocs, 70, 30) {
+	for _, l := range m.agentsPanel(rowFiles, 70, 30) {
 		if l = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ansi.Strip(l)), "▌")); l != "" {
 			rest = append(rest, l)
 		}
 	}
 	want := []string{
-		"documents",
+		"files",
 		"~/code/app · Claude Code · plans/y.md · 5m",
 		"from local · Claude Code · 5m",
 		"/home/dev/app · Claude Code · plans/x.md · 12m",
@@ -225,7 +225,7 @@ func TestDocsPanelKeys(t *testing.T) {
 		t.Errorf("y returned a command: %q", clipboardOf(cmd))
 	}
 	press(m, "x")
-	tf, ok := m.form.(*treeForm)
+	tf, ok := m.form.(*unserveForm)
 	if !ok || tf.id != "l2" || tf.server != "leto" {
 		t.Errorf("x opened %#v", m.form)
 	}

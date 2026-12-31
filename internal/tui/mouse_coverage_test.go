@@ -118,7 +118,7 @@ func mainControls(t *testing.T, c *controls, m *Model) {
 		}
 	}
 	if m.pinned(height) {
-		c.list("sidebar", row{kind: rowPasses}.key(), row{kind: rowDocs}.key())
+		c.list("sidebar", row{kind: rowPasses}.key(), row{kind: rowFiles}.key())
 	}
 	kind, name := m.selected()
 	seen[fmt.Sprintf("row kind %d", kind)] = true
@@ -131,8 +131,8 @@ func mainControls(t *testing.T, c *controls, m *Model) {
 				c.list("route", strconv.Itoa(i))
 			}
 		}
-	case rowPasses, rowDocs, rowServer:
-		list := map[rowKind]string{rowPasses: "pass", rowDocs: "doc", rowServer: "grant"}[kind]
+	case rowPasses, rowFiles, rowServer:
+		list := map[rowKind]string{rowPasses: "pass", rowFiles: "file", rowServer: "grant"}[kind]
 		rows, _ := m.panelRows()
 		c.indexes(list, len(rows))
 	default:
@@ -208,7 +208,7 @@ func formControls(t *testing.T, c *controls, f form) {
 		}
 	case *connectForm:
 		c.indexes(connectList, len(f.names))
-	case *changeForm, *confirmForm, *docForm, *passForm, *firstRunForm, *treeForm, *revokeForm:
+	case *changeForm, *confirmForm, *docForm, *mediaForm, *passForm, *firstRunForm, *unserveForm, *revokeForm:
 		// Keys alone.
 	default:
 		t.Errorf("no controls are known for the form %T", f)
@@ -217,7 +217,7 @@ func formControls(t *testing.T, c *controls, f form) {
 
 // keysOnlyForms are the form types with keys alone, which the walk must
 // each reach.
-var keysOnlyForms = []form{&changeForm{}, &confirmForm{}, &docForm{}, &passForm{}, &firstRunForm{}, &treeForm{}, &revokeForm{}}
+var keysOnlyForms = []form{&changeForm{}, &confirmForm{}, &docForm{}, &mediaForm{}, &passForm{}, &firstRunForm{}, &unserveForm{}, &revokeForm{}}
 
 // checkTagged fails unless every control the state shows is drawn as one:
 // each key it shows has a key's tag on the cells of its key and of what
@@ -424,6 +424,17 @@ func TestEveryControlIsTagged(t *testing.T) {
 		checkTagged(t, "remove documents", m)
 	})
 
+	t.Run("media", func(t *testing.T) {
+		m, _ := filesModel(t)
+		checkTagged(t, "files", m)
+		press(m, "tab")
+		press(m, "down")
+		press(m, "down")
+		checkTagged(t, "collection focus", m)
+		press(m, "x")
+		checkTagged(t, "remove a collection", m)
+	})
+
 	t.Run("server form", func(t *testing.T) {
 		m, f := serverFormModel(t)
 		checkTagged(t, "host step", m)
@@ -592,6 +603,15 @@ func TestEveryControlIsTagged(t *testing.T) {
 		askDoc(m, docReq(m))
 		checkTagged(t, "document request", m)
 
+		m, _, _ = projectFormModel(t)
+		stopClock(m)
+		askMedia(m, mediaReq(m))
+		checkTagged(t, "media request", m)
+		press(m, "m")
+		checkTagged(t, "media request, all files", m)
+		m.Update(tea.WindowSizeMsg{Width: minWidth, Height: minHeight})
+		checkTagged(t, "media request in a small window", m)
+
 		withGOOS(t, "linux")
 		m, _ = started(t, false)
 		checkTagged(t, "first run", m)
@@ -627,7 +647,7 @@ func TestEveryControlIsTagged(t *testing.T) {
 	for step := serverStepHost; step <= serverStepCheck; step++ {
 		want = append(want, fmt.Sprintf("server step %d", step))
 	}
-	for kind := rowHome; kind <= rowDocs; kind++ {
+	for kind := rowHome; kind <= rowFiles; kind++ {
 		want = append(want, fmt.Sprintf("row kind %d", kind))
 	}
 	for _, f := range append(keysOnlyForms, &connectForm{}, &serverForm{}, &projectForm{}, &notificationsForm{}) {

@@ -27,62 +27,68 @@ func (m *Model) treeText(tr documents.Tree) string {
 	return strings.Join(append(parts, age(m.now(), opened)), " · ")
 }
 
-// openTree opens the tree's newest document in the browser, on the worker,
-// as opening the browser blocks. Its outcome is shown on the selected row.
+// openTree opens the tree's newest document in the browser.
 func (m *Model) openTree(tr documents.Tree) tea.Cmd {
+	doc := "the newest document"
+	if len(tr.Docs) > 0 {
+		doc = clean(tr.Docs[0].Path)
+	}
+	b := m.b
+	return m.openServed(fmt.Sprintf("Opened %s from %s.", doc, m.treeRoot(tr)), func() error { return b.OpenDocument(tr.ID) })
+}
+
+// openServed runs open, which opens a row of the files panel in the browser,
+// on the worker, as opening the browser blocks. Its outcome is shown on the
+// selected row: line in the log, or why it failed.
+func (m *Model) openServed(line string, open func() error) tea.Cmd {
 	m.panelErr = ""
-	b, key := m.b, m.sel
-	return m.work.do(func(context.Context) tea.Msg {
-		return treeOpenedMsg{key, tr, b.OpenDocument(tr.ID)}
-	})
+	key := m.sel
+	return m.work.do(func(context.Context) tea.Msg { return servedOpenedMsg{key, line, open()} })
 }
 
-// treeOpenedMsg is the outcome of opening a tree's newest document from its
-// server's panel, the row of key.
-type treeOpenedMsg struct {
-	key string
-	tr  documents.Tree
-	err error
+// servedOpenedMsg is the outcome of opening a row of the files panel, the
+// sidebar row of key. line says that it opened.
+type servedOpenedMsg struct {
+	key, line string
+	err       error
 }
 
-// treeOpened logs the document opened, or shows why it could not be.
-func (m *Model) treeOpened(msg treeOpenedMsg) {
+// servedOpened logs what opened, or shows why it could not be.
+func (m *Model) servedOpened(msg servedOpenedMsg) {
 	if msg.err != nil {
 		m.refused(msg.key, msg.err)
 		return
 	}
-	doc := "the newest document"
-	if len(msg.tr.Docs) > 0 {
-		doc = clean(msg.tr.Docs[0].Path)
-	}
-	m.logs.noteOn(msg.key, fmt.Sprintf("Opened %s from %s.", doc, m.treeRoot(msg.tr)))
+	m.logs.noteOn(msg.key, msg.line)
 }
 
-// treeForm asks before no longer serving a tree, and stops serving it on
-// yes.
-type treeForm struct {
+// unserveForm asks before no longer serving a tree or a collection, and stops
+// serving it on yes.
+type unserveForm struct {
 	noClicks
-	b      Backend
 	w      *worker
 	server string
 	id     string
-	// root is the tree's folder, as the panel shows it.
-	root string
-	busy bool
-	err  string
-	seq  int
+	// what is the tree's folder or the collection's name, as the panel shows
+	// it, and note what stops with it.
+	what, note string
+	// remove stops serving the id.
+	remove func(id string) error
+	busy   bool
+	err    string
+	seq    int
 }
 
-// treeRemovedMsg is the outcome of no longer serving a tree.
-type treeRemovedMsg struct {
+// unservedMsg is the outcome of no longer serving a tree or a collection.
+type unservedMsg struct {
 	seq          int
-	server, root string
+	server, what string
 	err          error
 }
 
-// update answers y by removing the tree, on the worker, and n or esc by
-// closing the question.
-func (f *treeForm) update(msg tea.Msg) tea.Cmd {
+// update answers y by removing it, on the worker, and n or esc by closing the
+// question.
+func (f *unserveForm) update(msg tea.Msg) tea.Cmd {
 	km, ok := msg.(tea.KeyPressMsg)
 	if !ok || f.busy {
 		return nil // a removal runs to its end
@@ -91,9 +97,9 @@ func (f *treeForm) update(msg tea.Msg) tea.Cmd {
 	case "y":
 		f.seq = nextSeq()
 		f.busy, f.err = true, ""
-		seq, b, server, id, root := f.seq, f.b, f.server, f.id, f.root
+		seq, remove, server, id, what := f.seq, f.remove, f.server, f.id, f.what
 		return f.w.do(func(context.Context) tea.Msg {
-			return treeRemovedMsg{seq, server, root, b.RemoveDocuments(id)}
+			return unservedMsg{seq, server, what, remove(id)}
 		})
 	case "n", "esc":
 		return closeForm
@@ -102,8 +108,8 @@ func (f *treeForm) update(msg tea.Msg) tea.Cmd {
 }
 
 // lines draws what the question adds to its title.
-func (f *treeForm) lines(width int) []string {
-	lines := wrap("Its pages stop loading in the browser. The files stay where they are.", width)
+func (f *unserveForm) lines(width int) []string {
+	lines := wrap(f.note, width)
 	if f.busy {
 		lines = append(lines, "", busyLine("Stopping…"))
 	}
@@ -115,22 +121,22 @@ func (f *treeForm) lines(width int) []string {
 }
 
 // heading is the question.
-func (f *treeForm) heading() heading {
-	return heading{title: "Stop serving " + f.root + "?"}
+func (f *unserveForm) heading() heading {
+	return heading{title: "Stop serving " + f.what + "?"}
 }
 
 // keys are y and n, and none while the removal runs.
-func (f *treeForm) keys() []footerItem {
+func (f *unserveForm) keys() []footerItem {
 	if f.busy {
 		return nil
 	}
 	return []footerItem{{"y", "stop serving"}, {"n", "keep"}}
 }
 
-// treeRemoved takes the outcome of a removal: the question closes when it
+// unserved takes the outcome of a removal: the question closes when it
 // was made, and shows why not otherwise.
-func (m *Model) treeRemoved(msg treeRemovedMsg) {
-	f, ok := m.form.(*treeForm)
+func (m *Model) unserved(msg unservedMsg) {
+	f, ok := m.form.(*unserveForm)
 	if !ok || f.seq != msg.seq {
 		return
 	}
@@ -140,5 +146,5 @@ func (m *Model) treeRemoved(msg treeRemovedMsg) {
 		return
 	}
 	m.form = nil
-	m.logs.noteOn(rowKey(rowServer, msg.server), fmt.Sprintf("Stopped serving %s.", msg.root))
+	m.logs.noteOn(rowKey(rowServer, msg.server), fmt.Sprintf("Stopped serving %s.", msg.what))
 }

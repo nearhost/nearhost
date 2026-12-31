@@ -42,9 +42,9 @@ func (m *Model) footerItems() []footerItem {
 			switch {
 			case r.grant != nil:
 				return []footerItem{{"↑↓", "select"}, {"x", "revoke"}, {"tab", "done"}}
-			case r.tree != nil:
+			case r.tree != nil, r.media != nil:
 				done := footerItem{"tab", "done"}
-				if kind, _ := m.selected(); kind == rowDocs {
+				if kind, _ := m.selected(); kind == rowFiles {
 					done = footerItem{"esc", "done"}
 				}
 				return []footerItem{{"↑↓", "select"}, {"enter", "open"}, {"x", "remove"}, done}
@@ -78,7 +78,7 @@ func (m *Model) footerItems() []footerItem {
 				break
 			}
 		}
-	case rowPasses, rowDocs:
+	case rowPasses, rowFiles:
 		if rows, _ := m.panelRows(); len(rows) > 0 {
 			items = append(items, footerItem{"tab", "select"})
 		}
@@ -339,7 +339,7 @@ func (m *Model) action(s string) tea.Cmd {
 	case "tab":
 		if kind, _ := m.selected(); kind == rowProject {
 			m.focusRoute(0)
-		} else if kind == rowServer || kind == rowPasses || kind == rowDocs {
+		} else if kind == rowServer || kind == rowPasses || kind == rowFiles {
 			if rows, _ := m.panelRows(); len(rows) > 0 {
 				m.focusPassRow(rows, 0)
 			}
