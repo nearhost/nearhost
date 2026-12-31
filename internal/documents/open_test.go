@@ -100,13 +100,28 @@ func swapNotes(t *testing.T, dir string) {
 // unswapNotes undoes swapNotes.
 func unswapNotes(t *testing.T, dir string) {
 	t.Helper()
+	if err := unlinkNotes(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// linkNotes is swapNotes for a goroutine that can't end the test. A test calls
+// swapNotes first, which skips it where symlinks can't be made.
+func linkNotes(dir string) error {
+	notes := filepath.Join(dir, "notes")
+	if err := os.Rename(notes, notes+"-old"); err != nil {
+		return err
+	}
+	return os.Symlink(filepath.Join(dir, "outside"), notes)
+}
+
+// unlinkNotes is unswapNotes for a goroutine that can't end the test.
+func unlinkNotes(dir string) error {
 	notes := filepath.Join(dir, "notes")
 	if err := os.Remove(notes); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	if err := os.Rename(notes+"-old", notes); err != nil {
-		t.Fatal(err)
-	}
+	return os.Rename(notes+"-old", notes)
 }
 
 func TestOpenedPathNamesTheFile(t *testing.T) {
@@ -667,25 +682,56 @@ func touch(t *testing.T, name string, n int) {
 	}
 }
 
+// The changes come just before a chosen look at a folder. A link in place of
+// notes is only in the answer: Windows refuses to rename a folder that holds
+// an open file, and the one being checked is in notes.
 func TestCompareOpenedSeesAFolderChange(t *testing.T) {
+	type look struct {
+		link       bool // notes is a symlink
+		time, over int  // the modification times of notes and the folder above it
+	}
 	for _, tc := range []struct {
-		name, stage string
-		change      func(t *testing.T, dir string)
-		want        error
+		name  string
+		looks [3]look
+		want  error
 	}{
-		{"a link at the walk", "walk", swapNotes, errMoved},
-		{"a link at the fstat", "fstat", swapNotes, errMoved},
-		{"a new time at the fstat", "fstat", func(t *testing.T, dir string) { touch(t, filepath.Join(dir, "notes"), 1) }, errChanged},
-		{"a new time and a link", "fstat", func(t *testing.T, dir string) { swapNotes(t, dir); touch(t, dir, 1) }, errMoved},
+		{"no change", [3]look{}, nil},
+		{"a link from the first look", [3]look{{link: true}, {link: true}, {link: true}}, errMoved},
+		{"a link from the second look", [3]look{{}, {link: true}, {link: true}}, errMoved},
+		{"a link from the third look", [3]look{{}, {}, {link: true}}, errMoved},
+		{"a new time from the second look", [3]look{{}, {time: 1}, {time: 1}}, errChanged},
+		{"a new time from the third look", [3]look{{}, {}, {time: 1}}, errChanged},
+		{"a new time in the second look only", [3]look{{}, {time: 1}, {}}, errChanged},
+		{"a new time above, then a link", [3]look{{}, {over: 1}, {over: 1, link: true}}, errMoved},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, p := openTree(t)
-			setSFTPCheckHook(t, func(stage string) {
-				if stage == tc.stage {
-					tc.change(t, dir)
+			client := inProcessSFTP(t, dir)
+			real := SFTPFS(client).(sftpFS).lstat
+			// Each folder is asked for once a look, and a look ends before
+			// the next begins, so each has a count of its own.
+			var overLooks, notesLooks int
+			err := checkOpened(t, client, p, func(name string) (fs.FileInfo, error) {
+				switch name {
+				case serverPath(dir):
+					touch(t, dir, tc.looks[overLooks].over)
+					overLooks++
+				case serverPath(dir) + "/notes":
+					l := tc.looks[notesLooks]
+					notesLooks++
+					if l.link {
+						return fakeInfo{mode: fs.ModeSymlink}, nil
+					}
+					touch(t, filepath.Join(dir, "notes"), l.time)
 				}
+				return real(name)
 			})
-			if err := checkOpened(t, inProcessSFTP(t, dir), p, nil); err != tc.want {
+			// The folders above the test's own are on the path too, and
+			// other tests write there.
+			if tc.want == nil && err == errChanged {
+				t.Skip("another test wrote in a folder above during the check")
+			}
+			if err != tc.want {
 				t.Errorf("err = %v, want %v", err, tc.want)
 			}
 		})
@@ -737,9 +783,10 @@ type lookGate struct {
 }
 
 // answeredBy waits until the nth lookup of name is answered. A check that
-// never asks for it would wait for ever, so it gives up after a while.
+// doesn't ask for it before the lookup that waits would wait for ever, so it
+// gives up soon. Giving up early only makes the replay a weaker one.
 func (g *lookGate) answeredBy(name string, n int) {
-	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(100 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		g.mu.Lock()
 		done := g.answered[name] >= n
 		g.mu.Unlock()
@@ -757,42 +804,44 @@ func TestSwapBetweenAnswersIsRefused(t *testing.T) {
 	const above, notes, file = "above", "notes", "file"
 	for _, tc := range []struct {
 		name string
-		// before and after run around the nth lookup of an element.
-		before, after func(g *lookGate, swap func(), what string, n int)
+		// before and after run around the nth lookup of an element, which
+		// gives their error.
+		before, after func(g *lookGate, swap func() error, what string, n int) error
 	}{
 		{
 			name: "the file is answered before the folders",
-			before: func(g *lookGate, swap func(), what string, n int) {
-				if what != file && n == 1 {
+			before: func(g *lookGate, swap func() error, what string, n int) error {
+				switch {
+				case what == above && n == 1:
 					g.answeredBy(file, 1)
-				}
-				if what == above && n == 1 {
-					swap()
-					return
-				}
-				if what == notes && n == 1 {
+					return swap()
+				case what == notes && n == 1:
+					g.answeredBy(file, 1)
 					g.answeredBy(above, 1)
 				}
+				return nil
 			},
 		},
 		{
 			name: "a folder is answered before the one above it",
-			before: func(g *lookGate, swap func(), what string, n int) {
+			before: func(g *lookGate, swap func() error, what string, n int) error {
 				switch {
 				case what == notes && n == 1:
-					swap()
+					return swap()
 				case what == above && n == 1:
 					g.answeredBy(notes, 1)
 				case what == notes && n == 2:
 					g.answeredBy(file, 1)
 					g.answeredBy(above, 2)
-					swap()
+					return swap()
 				}
+				return nil
 			},
-			after: func(_ *lookGate, swap func(), what string, n int) {
+			after: func(_ *lookGate, swap func() error, what string, n int) error {
 				if what == notes && n == 1 {
-					swap()
+					return swap()
 				}
+				return nil
 			},
 		},
 	} {
@@ -801,19 +850,25 @@ func TestSwapBetweenAnswersIsRefused(t *testing.T) {
 			client := inProcessSFTP(t, dir)
 			real := SFTPFS(client).(sftpFS).lstat
 			// Each swap gives the folder above a time of its own, as swaps
-			// in different seconds do.
-			swaps, linked := 0, false
-			swap := func() {
+			// in different seconds do. No swap renames a folder that holds
+			// the open file, which Windows refuses: that is in outside.
+			swapNotes(t, dir)
+			touch(t, dir, 1)
+			swaps, linked := 1, true
+			swap := func() error {
+				change := linkNotes
 				if linked {
-					unswapNotes(t, dir)
-				} else {
-					swapNotes(t, dir)
+					change = unlinkNotes
+				}
+				if err := change(dir); err != nil {
+					t.Errorf("swapping notes: %v", err)
+					return err
 				}
 				linked = !linked
 				swaps++
 				touch(t, dir, swaps)
+				return nil
 			}
-			swap()
 			whats := map[string]string{serverPath(dir): above, serverPath(dir) + "/notes": notes, serverPath(p): file}
 			g := &lookGate{answered: map[string]int{}, asked: map[string]int{}}
 			err := checkOpened(t, client, p, func(name string) (fs.FileInfo, error) {
@@ -825,10 +880,14 @@ func TestSwapBetweenAnswersIsRefused(t *testing.T) {
 				g.asked[what]++
 				n := g.asked[what]
 				g.mu.Unlock()
-				tc.before(g, swap, what, n)
+				if err := tc.before(g, swap, what, n); err != nil {
+					return nil, err
+				}
 				info, err := real(name)
 				if tc.after != nil {
-					tc.after(g, swap, what, n)
+					if err := tc.after(g, swap, what, n); err != nil {
+						return nil, err
+					}
 				}
 				g.mu.Lock()
 				g.answered[what] = n

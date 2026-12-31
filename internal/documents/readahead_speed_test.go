@@ -152,7 +152,9 @@ func TestReadAheadKeepsUpWithWriteTo(t *testing.T) {
 }
 
 // Every range a player asks for repeats the checks on the file's path, so
-// they must not take a round trip for each folder.
+// they must not take a round trip for each folder. The answer is timed against
+// 12 round trips made one after another over the same connection, which a busy
+// machine slows as well.
 func TestSeekingADeepFileIsPrompt(t *testing.T) {
 	if testing.Short() {
 		t.Skip("times requests over a slow connection")
@@ -192,9 +194,22 @@ func TestSeekingADeepFileIsPrompt(t *testing.T) {
 		}
 		return took
 	}
-	got := min(seek(), seek())
-	t.Logf("2 bytes of a file 12 folders deep with a 50 ms round trip: %v", got)
-	if got > 600*time.Millisecond {
-		t.Errorf("the range took %v, more than 12 round trips", got)
+	roundTrips := func() time.Duration {
+		t.Helper()
+		began := time.Now()
+		for range 12 {
+			if _, err := real(serverPath(f.root)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return time.Since(began)
 	}
+	for range 3 {
+		got, limit := seek(), roundTrips()
+		t.Logf("2 bytes of a file 12 folders deep with a 50 ms round trip: %v; 12 round trips: %v", got, limit)
+		if got <= limit {
+			return
+		}
+	}
+	t.Error("the range took more than 12 round trips, three times over")
 }
