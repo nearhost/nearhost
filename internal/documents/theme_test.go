@@ -15,11 +15,7 @@ const themeCSS = "/* app documents */ html[data-nh-theme] { color: rebeccapurple
 // doThemed is f.do with th on the request's context, as the page sets it.
 func (f *fixture) doThemed(t *testing.T, method, rawPath string, th Theme) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(method, "/d/"+f.tree.ID+"/"+rawPath, nil)
-	req = req.WithContext(WithTheme(req.Context(), th))
-	rec := httptest.NewRecorder()
-	f.h.ServeHTTP(rec, req)
-	return rec
+	return f.askWith(t, WithTheme(context.Background(), th), method, rawPath)
 }
 
 // forbidsScripts fails unless csp sandboxes the document without scripts
@@ -232,9 +228,6 @@ func TestThemeFromContext(t *testing.T) {
 	}
 }
 
-// A themed HTML document too big to theme is sent as written, still with
-// scripts off: when it is measured too big, and when it grew past the
-// limit after it was measured.
 // memFile is a File held in memory.
 type memFile struct{ *strings.Reader }
 
@@ -244,6 +237,9 @@ func (memFile) Close() error { return nil }
 // Stat describes a file of the reader's size.
 func (m memFile) Stat() (fs.FileInfo, error) { return statInfo{size: m.Size()}, nil }
 
+// A themed HTML document too big to theme is sent as written, still with
+// scripts off: when it is measured too big, and when it grew past the
+// limit after it was measured.
 func TestThemedHTMLTooBigKeepsScriptsOff(t *testing.T) {
 	th := Theme{Name: "paper", CSS: []byte(themeCSS)}
 	big := "<!doctype html><script>alert(1)</script>" + strings.Repeat("x", markdownLimit)

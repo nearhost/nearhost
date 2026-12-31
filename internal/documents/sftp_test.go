@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -77,23 +78,46 @@ func clientPath(p string) string {
 // folder set to dir, and returns a client of it.
 func inProcessSFTP(t *testing.T, dir string) *sftp.Client {
 	t.Helper()
-	serverReader, clientWriter := io.Pipe()
-	clientReader, serverWriter := io.Pipe()
-	server, err := sftp.NewServer(pipeRWC{serverReader, serverWriter}, sftp.WithServerWorkingDirectory(serverPath(filepath.ToSlash(dir))))
+	client, _ := sftpOver(t, dir, memoryPipe)
+	return client
+}
+
+// memoryPipe is io.Pipe for sftpOver.
+func memoryPipe() (io.Reader, io.WriteCloser) { return io.Pipe() }
+
+// sftpOver is inProcessSFTP over two pipes that pipe makes, one for each
+// direction. stop, which the test's end calls too, ends the connection and
+// returns the server's report of the files still open on it, "" for none.
+func sftpOver(t *testing.T, dir string, pipe func() (io.Reader, io.WriteCloser)) (client *sftp.Client, stop func() string) {
+	t.Helper()
+	serverReader, clientWriter := pipe()
+	clientReader, serverWriter := pipe()
+	var left strings.Builder
+	server, err := sftp.NewServer(pipeRWC{serverReader, serverWriter},
+		sftp.WithServerWorkingDirectory(serverPath(filepath.ToSlash(dir))), sftp.WithDebug(&left))
 	if err != nil {
 		t.Fatal(err)
 	}
-	go server.Serve()
-	client, err := sftp.NewClientPipe(clientReader, clientWriter)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = server.Serve()
+	}()
+	client, err = sftp.NewClientPipe(clientReader, clientWriter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	stop = sync.OnceValue(func() string {
 		// Server first: client.Close waits on a reader only the server close unblocks.
 		server.Close()
 		client.Close()
+		// Serve closes the files still open before it returns, so that
+		// Windows can delete them.
+		<-served
+		return left.String()
 	})
-	return client
+	t.Cleanup(func() { stop() })
+	return client, stop
 }
 
 func TestSFTPFS(t *testing.T) {

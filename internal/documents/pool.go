@@ -350,9 +350,22 @@ type heldFile struct {
 	release func()
 }
 
-// Close closes the file and releases its client.
+// lateCloser is a File that is still open for a while after Close returns,
+// until closed is closed.
+type lateCloser interface{ closed() <-chan struct{} }
+
+// Close closes the file and releases its client, once the file has really
+// closed.
 func (h *heldFile) Close() error {
-	defer h.release()
+	late, ok := h.File.(lateCloser)
+	if !ok {
+		defer h.release()
+		return h.File.Close()
+	}
+	go func() {
+		<-late.closed()
+		h.release()
+	}()
 	return h.File.Close()
 }
 

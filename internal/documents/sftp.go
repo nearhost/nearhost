@@ -96,7 +96,7 @@ func (f sftpFS) Open(ctx context.Context, root, _, p string) (File, string, erro
 			}
 			info, err := f.compareOpened(file, p)
 			if err == nil {
-				return sftpFile{File: file, info: info}, nil
+				return sftpFile{newReadAhead(file, info.Size(), file.Close), info}, nil
 			}
 			file.Close()
 			switch {
@@ -120,10 +120,10 @@ func (f sftpFS) Open(ctx context.Context, root, _, p string) (File, string, erro
 	return r, rel, nil
 }
 
-// sftpFile is a file open over SFTP with the information compareOpened read
-// from its handle.
+// sftpFile is a file open over SFTP, read ahead of its reader, with the
+// information compareOpened read from its handle.
 type sftpFile struct {
-	*sftp.File
+	*readAhead
 	info fs.FileInfo
 }
 
