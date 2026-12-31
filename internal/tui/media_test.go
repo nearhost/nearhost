@@ -50,10 +50,15 @@ func askMedia(m *Model, r MediaRequest) {
 	wait(m, askGuard)
 }
 
-// lacksText fails if the screen holds any of subs as text.
+// lacksText fails if any of subs is text in the open box or, with none open,
+// on the screen. What is behind a box, such as the config's path, differs from
+// machine to machine and can hold anything.
 func lacksText(t *testing.T, m *Model, subs ...string) {
 	t.Helper()
 	text := screenText(m)
+	if m.form != nil {
+		text = strings.Join(strings.Fields(strings.Join(boxLines(t, m), " ")), " ")
+	}
 	for _, sub := range subs {
 		if strings.Contains(text, sub) {
 			t.Errorf("screen has %q:\n%s", sub, screen(m))
@@ -107,7 +112,8 @@ func TestMediaPromptUntitled(t *testing.T) {
 // Files in several folders have whole paths, and no folder line. A path too
 // long for the box wraps, so what is approved can all be read.
 func TestMediaPromptForSeveralFolders(t *testing.T) {
-	m, _, _ := projectFormModel(t)
+	m, f, _ := projectFormModel(t)
+	f.path = `C:\Users\RUNNER~1\more\config.json` // behind the box, and none of it
 	m.homeDir = func() (string, error) { return "/home/dev", nil }
 	deep := "/home/dev/" + strings.Repeat("folder/", 12) + "last.png"
 	r := mediaReq(m)
@@ -175,13 +181,15 @@ func TestMediaPromptIsCleaned(t *testing.T) {
 func boxLines(t *testing.T, m *Model) []string {
 	t.Helper()
 	var out []string
+	w, _ := m.boxWidths(m.form)
+	x := (m.width - w) / 2 // as formBox places it
 	for _, l := range strings.Split(screen(m), "\n") {
-		i := strings.Index(l, "│  ")
-		j := max(strings.LastIndex(l, "│"), strings.LastIndex(l, thumb))
-		if i < 0 || j <= i {
+		l, ok := strings.CutPrefix(ansi.Cut(l, x, x+w), "│  ")
+		end := max(strings.LastIndex(l, "│"), strings.LastIndex(l, thumb))
+		if !ok || end < 0 {
 			continue
 		}
-		out = append(out, strings.TrimRight(l[i+len("│  "):j], " "))
+		out = append(out, strings.TrimRight(l[:end], " "))
 	}
 	if len(out) == 0 {
 		t.Fatalf("no box:\n%s", screen(m))
