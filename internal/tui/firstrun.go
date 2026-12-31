@@ -27,9 +27,14 @@ type (
 	}
 	// caTrustedMsg closes the first-run screen after the CA was trusted.
 	caTrustedMsg struct{}
-	// firstRunSkippedMsg closes the first-run screen for the session.
-	firstRunSkippedMsg struct{}
 )
+
+// skips reports whether key closes the screen for the session. The model
+// closes it at once, not with a message: a key typed before that message came
+// would go to this screen and be lost.
+func (f *firstRunForm) skips(key string) bool {
+	return !f.busy && (key == "s" || key == "esc")
+}
 
 func (f *firstRunForm) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
@@ -53,8 +58,6 @@ func (f *firstRunForm) update(msg tea.Msg) tea.Cmd {
 			f.busy, f.err = true, ""
 			seq, b := f.seq, f.b
 			return f.w.do(func(ctx context.Context) tea.Msg { return trustedMsg{seq, b.Trust(ctx)} })
-		case "s", "esc":
-			return func() tea.Msg { return firstRunSkippedMsg{} }
 		}
 	}
 	return nil

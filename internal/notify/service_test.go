@@ -246,10 +246,24 @@ func TestSendPushesAndRecords(t *testing.T) {
 			t.Fatalf("record = %+v", n)
 		}
 		w.wantPushes("phone a", "tablet a")
-		w.wantPublished("a 0 pending")
+		w.wantPublished("a 0 pending", "a 1 ")
 		if held(t, w.push, "phone").LastPush.IsZero() {
 			t.Fatal("the push isn't recorded for the phone")
 		}
+	})
+}
+
+// TestClientsHearHowAFastDeliveryEnds: a client is told of a record while it is
+// pending, so it is told how that ends, even if the sender hears it first.
+func TestClientsHearHowAFastDeliveryEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		w.pusher.answer = func(context.Context, string, int) (Outcome, error) {
+			return Refused, errors.New("refused")
+		}
+		w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Reason: ReasonPushFailed})
+		w.wantRecord("a", 0, ReasonPushFailed)
+		w.wantPublished("a 0 pending", "a 0 push-failed")
 	})
 }
 
@@ -909,7 +923,7 @@ func TestMuted(t *testing.T) {
 			t.Fatalf("%d are listed, want 4", n)
 		}
 		w.wantRecord("machine", 0, ReasonMuted)
-		w.wantPublished("app 0 muted", "other 0 pending", "elsewhere 0 pending", "machine 0 muted")
+		w.wantPublished("app 0 muted", "other 0 pending", "other 1 ", "elsewhere 0 pending", "elsewhere 1 ", "machine 0 muted")
 	})
 }
 
@@ -1031,7 +1045,7 @@ func TestRetries(t *testing.T) {
 			w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Delivered: 1})
 			time.Sleep(time.Minute)
 			w.wantRecord("a", 2, ReasonDelivered)
-			w.wantPublished("a 0 pending")
+			w.wantPublished("a 0 pending", "a 1 ")
 		})
 	})
 	// Clients hear that it arrived when the first device has it, not once the
@@ -1342,7 +1356,7 @@ func TestDiskFaultStillPushes(t *testing.T) {
 		w.open()
 		w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Delivered: 1})
 		w.wantRecord("a", 1, ReasonDelivered)
-		w.wantPublished("a 0 pending")
+		w.wantPublished("a 0 pending", "a 1 ")
 		w.wantPushes("phone a")
 	})
 }
@@ -1526,7 +1540,7 @@ func TestSendOwn(t *testing.T) {
 			if sent := w.pusher.sent(); !slices.Contains(sent, "phone up") {
 				t.Fatalf("pushes = %v, want one for up", sent)
 			}
-			w.wantPublished("down 0 pending", "up 0 pending")
+			w.wantPublished("down 0 pending", "up 0 pending", "up 1 ")
 			wantIDs(t, ids(w.store.List()), "up")
 		})
 	})
@@ -1552,7 +1566,7 @@ func TestSendOwn(t *testing.T) {
 			w.SendOwn(Notification{ID: "a", Title: "x"})
 			synctest.Wait()
 			w.wantPushes("phone a")
-			w.wantPublished("a 0 pending")
+			w.wantPublished("a 0 pending", "a 1 ")
 		})
 	})
 }

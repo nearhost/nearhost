@@ -85,9 +85,13 @@ func TestRunningProjectBecomesDegradedWhenServerDrops(t *testing.T) {
 	if err := h.eng.StartProject(bg, "web"); err != nil {
 		t.Fatalf("StartProject web: %v", err)
 	}
-	testutil.WaitUntil(t, 5*time.Second, func() bool { return h.eng.Status("myapp").State == StateDegraded }, "degraded state")
-	st := h.eng.Status("myapp")
-	if !strings.Contains(st.Message, "Broken pipe") || st.WebLocalPort == 0 {
+	// The project is degraded from the moment ssh is reaped, and says why once
+	// ssh's stderr has been read: until then the reason is "ssh exited".
+	testutil.WaitUntil(t, 5*time.Second, func() bool {
+		st := h.eng.Status("myapp")
+		return st.State == StateDegraded && strings.Contains(st.Message, "Broken pipe")
+	}, "degraded state with the reason")
+	if st := h.eng.Status("myapp"); st.WebLocalPort == 0 {
 		t.Fatalf("degraded status = %+v", st)
 	}
 	if web := h.eng.Status("web"); web.State != StateRunning {

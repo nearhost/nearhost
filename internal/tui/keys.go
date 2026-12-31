@@ -241,6 +241,11 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		if m.guarding() {
 			return nil // a request box that has only just opened
 		}
+		if f, ok := m.form.(*firstRunForm); ok && f.skips(s) {
+			m.form = nil
+			m.selectRow(homeKey)
+			return nil
+		}
 		return m.form.update(k)
 	}
 	if m.logView != nil {

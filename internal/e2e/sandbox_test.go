@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nearhost/nearhost/internal/proxy"
@@ -175,7 +176,11 @@ func skipWelcome(term *terminal) {
 	term.t.Helper()
 	term.waitFor("the welcome dialog", "Welcome to Nearhost", "s/esc skip")
 	term.press('s')
-	term.waitGone("the welcome dialog to close", "Welcome to Nearhost")
+	// The dialog's absence alone could be a screen caught half drawn, with the
+	// key still unread. The footer has "q quit" only with no dialog open.
+	term.waitUntil("the welcome dialog to close", func(s string) bool {
+		return !strings.Contains(s, "Welcome to Nearhost") && strings.Contains(s, "q quit")
+	})
 }
 
 // quitQuestion is what the quit box asks, when nearhost started the core it

@@ -92,6 +92,23 @@ func TestFirstRunSkipsForTheSession(t *testing.T) {
 	wantScreen(t, m, "local CA  ! not trusted. Run nearhost trust")
 }
 
+// The screen closes with the key that skips it, so a key typed straight after
+// reaches the main screen.
+func TestAKeyTypedRightAfterSkippingIsNotLost(t *testing.T) {
+	for _, skip := range []string{"s", "esc"} {
+		m, _ := started(t, false)
+		cmd := press(m, skip)
+		if m.form != nil {
+			t.Fatalf("form %T straight after %s", m.form, skip)
+		}
+		press(m, "?")
+		settle(m, cmd)
+		if !m.showHelp {
+			t.Errorf("the ? typed right after %s was lost", skip)
+		}
+	}
+}
+
 func TestTrustSuccessSetsTheFlagAtOnceAndAnOlderReadCannotUndoIt(t *testing.T) {
 	m, _ := started(t, false)
 	before := time.Now().Add(-time.Second)
