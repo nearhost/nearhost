@@ -11,15 +11,15 @@ import (
 	"github.com/nearhost/nearhost/internal/report"
 )
 
-// A path through a junction stays as it is when it is resolved, but Windows
-// names the opened file by where the junction leads, so its address would only
-// answer 404. The agent hears why when it asks.
+// Windows can't resolve a path through a junction, though the file opens, so
+// its address would only answer 404. The agent hears why when it asks. Making
+// a junction needs no privilege, so this never skips.
 func TestResolveMediaRefusesAJunctionOnWindows(t *testing.T) {
 	target := realDir(t, t.TempDir())
 	writeFile(t, filepath.Join(target, "a.png"), "x")
 	junction := filepath.Join(realDir(t, t.TempDir()), "j")
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, target).CombinedOutput(); err != nil {
-		t.Skipf("cannot make a junction: %v %s", err, out)
+		t.Fatalf("cannot make a junction: %v %s", err, out)
 	}
 	s := localShower(t)
 	_, err := s.ResolveMedia(context.Background(), config.LocalServer, []string{filepath.Join(junction, "a.png")})

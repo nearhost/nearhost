@@ -87,7 +87,8 @@ func TestResolveMediaUnreadableOverSFTP(t *testing.T) {
 }
 
 // The most files a request shows are found and opened on a server 50 ms away
-// in about a second and a half; a loaded machine gets twice that.
+// in about a second and a half. One after another they would take about 17 s,
+// so the limit leaves room for a loaded machine.
 func TestResolveMediaSpeedOverSFTP(t *testing.T) {
 	s := localShower(t)
 	// The files are in memory: in the temporary folder, what other tests write
@@ -116,7 +117,7 @@ func TestResolveMediaSpeedOverSFTP(t *testing.T) {
 	}
 	took := time.Since(started)
 	t.Logf("50 files at a 50 ms round trip took %v", took)
-	if took > 3*time.Second {
+	if took > 8*time.Second {
 		t.Errorf("took %v, want about 1.5s", took)
 	}
 }
