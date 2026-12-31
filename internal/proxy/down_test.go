@@ -145,7 +145,8 @@ func TestDownLeavesOtherRequestsBare(t *testing.T) {
 // gets Nearhost's page, anything else the bare status, and the second's own
 // answer passes through.
 func TestDownPageEndToEnd(t *testing.T) {
-	dead := testutil.FreePort(t)
+	// Not a FreePort: the system could give that one to the failing app next.
+	dead := testutil.ProxyPort(t)
 	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusBadGateway)
