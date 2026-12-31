@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"math"
 	"path"
 	"strings"
 
@@ -11,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nearhost/nearhost/internal/documents"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // fewFiles is how many of a request's files its box lists before m.
@@ -37,7 +37,7 @@ func (r MediaRequest) named() string {
 		return t
 	}
 	if len(r.Files) == 1 {
-		return visible(r.Files[0].Name)
+		return safetext.Visible(r.Files[0].Name)
 	}
 	return ""
 }
@@ -72,10 +72,11 @@ type mediaForm struct {
 	folder string
 	names  []string
 	all    bool // every file is listed
-	// top is the first line in view, and scrolls is set when the box, as last
-	// drawn, was too short for them all.
-	top     int
-	scrolls bool
+	// top is the first line in view, unless atEnd is set, which keeps the
+	// last one in view however tall the box is. scrolls is set when the box,
+	// as last drawn, was too short for them all.
+	top            int
+	atEnd, scrolls bool
 }
 
 // newMediaForm is the box that asks about r. Always allow waits for pinned.
@@ -83,12 +84,12 @@ func (m *Model) newMediaForm(r MediaRequest) *mediaForm {
 	f := &mediaForm{showForm: showForm{w: m.work, s: r.showing(), give: m.b.AnswerMedia}, r: r}
 	dir, one := r.oneFolder()
 	if one {
-		f.folder = visible(m.shortPath(r.Origin, dir))
+		f.folder = safetext.Visible(m.shortPath(r.Origin, dir))
 	}
 	for _, file := range r.Files {
-		name := visible(file.Name)
+		name := safetext.Visible(file.Name)
 		if !one {
-			name = visible(m.shortPath(r.Origin, file.Path))
+			name = safetext.Visible(m.shortPath(r.Origin, file.Path))
 		}
 		f.names = append(f.names, name)
 	}
@@ -99,7 +100,9 @@ func (f *mediaForm) update(msg tea.Msg) tea.Cmd {
 	if km, ok := msg.(tea.KeyPressMsg); ok {
 		switch km.String() {
 		case "up", "k":
-			f.top = max(f.top-1, 0)
+			if f.scrolls {
+				f.top, f.atEnd = max(f.top-1, 0), false
+			}
 			return nil
 		case "down", "j":
 			if f.scrolls {
@@ -107,13 +110,13 @@ func (f *mediaForm) update(msg tea.Msg) tea.Cmd {
 			}
 			return nil
 		case "m":
-			f.all = true
+			f.all = f.all || f.canList()
 			return nil
 		}
 	}
 	cmd := f.showForm.update(msg)
 	if f.busy {
-		f.top = math.MaxInt // how the answer goes is said at the end
+		f.atEnd = true // how the answer goes is said there
 	}
 	return cmd
 }
@@ -121,9 +124,15 @@ func (f *mediaForm) update(msg tea.Msg) tea.Cmd {
 func (f *mediaForm) answered(msg showAnsweredMsg) bool {
 	done := f.showForm.answered(msg)
 	if f.err != "" {
-		f.top = math.MaxInt
+		f.atEnd = true
 	}
 	return done
+}
+
+// canList reports whether m may be offered, and taken: there are more files to
+// list, and nothing is said of an answer, which they would push out of view.
+func (f *mediaForm) canList() bool {
+	return !f.all && len(f.r.Files) > fewFiles && !f.busy && f.err == ""
 }
 
 func (f *mediaForm) lines(width int) []string {
@@ -191,7 +200,12 @@ func (f *mediaForm) pinned(width, room int) []string {
 // viewFrom is the first of the total lines the box shows in its room lines.
 func (f *mediaForm) viewFrom(total, room int) int {
 	f.scrolls = true
-	f.top = min(f.top, total-room)
+	end := total - room
+	if f.atEnd || f.top >= end {
+		f.top = end
+		// Scrolled back to why an answer failed, it stays there.
+		f.atEnd = f.atEnd || f.err != ""
+	}
 	return f.top
 }
 
@@ -204,10 +218,10 @@ func (f *mediaForm) heading() heading {
 
 func (f *mediaForm) keys() []footerItem {
 	items := f.showForm.keys()
-	if f.busy || f.err != "" {
+	if f.busy {
 		return items
 	}
-	if !f.all && len(f.r.Files) > fewFiles {
+	if f.canList() {
 		items = append(items, footerItem{"m", "all files"})
 	}
 	if f.scrolls {

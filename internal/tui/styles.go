@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"image/color"
 	"strings"
 	"unicode"
@@ -225,22 +224,6 @@ func clean(s string) string {
 		}
 		return r
 	}, ansi.Strip(s))
-}
-
-// visible makes a file's name or path from outside safe to draw with nothing
-// in it hidden, where it is what the user approves: each character clean
-// would drop or blank is shown as its code point, such as <U+200B>, and a run
-// of spaces is one.
-func visible(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			fmt.Fprintf(&b, "<U+%04X>", r)
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 // hang draws segs as one text of at most width cells a line, set in by lead,
