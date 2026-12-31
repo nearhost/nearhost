@@ -19,6 +19,8 @@
 #                                                        close a session's passthroughs, or one
 #   nearhost.ps1 open <path> [--label X]                 open a document in the user's browser
 #   nearhost.ps1 open-wait <id>                          wait up to 50s for the answer
+#   nearhost.ps1 notify <title> [--body X] [--link URL]  send the user a notification
+#       [--priority low|normal|high] [--key K]
 #
 # It prints the API's JSON. Exit status: 0 done, 1 refused or failed,
 # 2 no Nearhost reachable or no curl to reach it with, 3 Nearhost has no page or window to ask the user in, 4 Nearhost
@@ -1656,6 +1658,28 @@ function Invoke-PathCall([string]$Url, [int]$Limit, [string]$Dir) {
 	}
 }
 
+# Get-FileArgument gives the arguments after this script's path as the
+# process got them, for a PowerShell started with -File on it, as the skill
+# starts it, and nothing otherwise. -File changes some on the way to $args:
+# one that starts with a dash and holds a colon is split in two, or joined
+# to the next when the colon ends it, and --% is dropped.
+function Get-FileArgument {
+	$line = [Environment]::GetCommandLineArgs()
+	for ($i = 1; $i -lt $line.Count - 1; $i++) {
+		# After -Command, what looks like -File is the command's own.
+		if ($line[$i] -match '^(-|--|/)c(o(m(m(a(nd?)?)?)?)?)?\z') {
+			return
+		}
+		if ($line[$i] -match '^(-|--|/)f(i(le?)?)?\z') {
+			# The name alone, as the path may be relative.
+			if ((Split-Path -Leaf $line[$i + 1]) -eq (Split-Path -Leaf $PSCommandPath)) {
+				$line | Select-Object -Skip ($i + 2)
+			}
+			return
+		}
+	}
+}
+
 # Read-IdAndOn reads the arguments after the command as an id and an
 # optional --on host, checking the host, and gives both. More than one id
 # exits 1 with TooMany.
@@ -2166,5 +2190,55 @@ switch -CaseSensitive ($cmd) {
 		}
 		Complete-Script 0
 	}
+	'notify' {
+		$words = @(Get-FileArgument)
+		if ($words.Count -gt 0 -and [string]$words[0] -ceq 'notify') {
+			$argv = @($words | Select-Object -Skip 1)
+		}
+		$title = ''
+		$given = @{}
+		$needs = @{ '--body' = 'the text'; '--link' = 'a URL'; '--priority' = 'low, normal or high'; '--key' = 'a key' }
+		$i = 0
+		while ($i -lt $argv.Count) {
+			$a = [string]$argv[$i]
+			if (@($needs.Keys) -ccontains $a) {
+				if ($i + 1 -ge $argv.Count) {
+					Exit-Script 1 "$a needs $($needs[$a])"
+				}
+				$given[$a.Substring(2)] = [string]$argv[$i + 1]
+				$i += 2
+			} elseif ($a.StartsWith('-')) {
+				# With no title yet, it may be one that starts with a dash.
+				$dashed = ''
+				if (-not $title) {
+					$dashed = "The title can't start with a dash. "
+				}
+				Exit-Script 1 "${dashed}usage: notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]"
+			} else {
+				if ($title) {
+					Exit-Script 1 'notify takes one title'
+				}
+				$title = $a
+				$i++
+			}
+		}
+		if (-not $title) {
+			Exit-Script 1 'notify needs a title, such as: notify "Tests passed"'
+		}
+		Find-Socket
+		Assert-Capability notifications
+		$fields = [ordered]@{ title = $title; app = (Get-Requester) }
+		foreach ($name in 'body', 'link', 'priority', 'key') {
+			if ($given[$name]) {
+				$fields[$name] = $given[$name]
+			}
+		}
+		# The request goes on stdin, in UTF-8, where curl reads no option or
+		# @file from it. Nearhost answers within 10 seconds.
+		if (-not (Invoke-Api -Sock $script:Sock -Limit 12 -Arguments @('-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', '@-', 'http://nearhost/v1/notifications') -Data (ConvertTo-Body $fields))) {
+			Exit-Script 2 'Nearhost stopped answering. The notification may have been sent.'
+		}
+		Exit-Answer
+	}
 }
-Exit-Script 1 'usage: nearhost.ps1 socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id>'
+Exit-Script 1 'usage: nearhost.ps1 socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id> | notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]'

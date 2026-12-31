@@ -26,9 +26,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/doctor"
+	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
@@ -1306,9 +1308,10 @@ func TestScriptDoctorOnANearhostWithoutCapabilities(t *testing.T) {
 	})
 }
 
-// The script waits for the doctor and a reload longer than the server
-// gives them, so it reads the server's answer rather than giving up first.
-func TestScriptWaitsForTheDoctorAndReloadLongerThanTheServer(t *testing.T) {
+// The script waits for the doctor, a reload and a notification longer than
+// the server gives them, so it reads the server's answer rather than giving
+// up first.
+func TestScriptWaitsForTheDoctorReloadAndNotifyLongerThanTheServer(t *testing.T) {
 	for file, call := range map[string]string{
 		script:   `(?s)\n%s\)\n.*?\bcall "\$SOCK" ([0-9]+) `,
 		psScript: `(?s)\n\t'%s' \{\n.*?\b(?:Invoke-PathCall|Invoke-Api) [^\n]*?-Limit ([0-9]+) `,
@@ -1319,7 +1322,8 @@ func TestScriptWaitsForTheDoctorAndReloadLongerThanTheServer(t *testing.T) {
 		}
 		// A Windows checkout may have CRLF line endings.
 		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
-		for cmd, server := range map[string]time.Duration{"doctor": doctorTimeout, "reload": reloadTimeout} {
+		// notify.Service.Send answers within 10 seconds.
+		for cmd, server := range map[string]time.Duration{"doctor": doctorTimeout, "reload": reloadTimeout, "notify": 10 * time.Second} {
 			m := regexp.MustCompile(fmt.Sprintf(call, cmd)).FindSubmatch(data)
 			if m == nil {
 				t.Fatalf("no call in %s of %s", cmd, filepath.Base(file))
@@ -1372,7 +1376,7 @@ func TestSkillRunsThePowerShellScriptOnWindows(t *testing.T) {
 	}
 	// The nearhost program is on a Windows laptop's PATH too, so a step that
 	// means the script must not read as that program.
-	for _, cmd := range []string{"socket", "status", "propose", "wait", "doctor", "reload", "passthrough", "open"} {
+	for _, cmd := range []string{"socket", "status", "propose", "wait", "doctor", "reload", "passthrough", "open", "notify"} {
 		if regexp.MustCompile("`nearhost " + cmd + "\\b").MatchString(skill) {
 			t.Errorf("a step names the script as `nearhost %s`, which is the nearhost program", cmd)
 		}
@@ -4715,4 +4719,479 @@ func TestShScriptWithOnlyADeadAddrSaysNotConnected(t *testing.T) {
 	home := shortDir(t)
 	deadAddr(t, home, "aaaaaa")
 	wantNotConnected(t, runScript(t, home, nil, "status"), host)
+}
+
+// sentNotifications is a Notifier that keeps what reaches the API, before the
+// core's own rules change any of it.
+type sentNotifications struct {
+	mu   sync.Mutex
+	sent []notify.Input
+}
+
+func (s *sentNotifications) Send(_ context.Context, _ notify.Source, in notify.Input) (notify.Result, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, in)
+	return notify.Result{ID: "n1", Delivered: 1}, nil
+}
+
+func (s *sentNotifications) CanPush() bool { return true }
+
+// take returns what was sent since the last take.
+func (s *sentNotifications) take() []notify.Input {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sent := s.sent
+	s.sent = nil
+	return sent
+}
+
+// notifyScript serves origin on home with a Notifier that keeps what it gets.
+func notifyScript(t *testing.T, home, origin string) *sentNotifications {
+	t.Helper()
+	sent := &sentNotifications{}
+	scriptServerWith(t, home, "k3f9q2", origin, false, Options{Source: fakeSource{}, Notifier: sent})
+	return sent
+}
+
+// atOnce holds at most four of the notification tests' shells running.
+var atOnce = make(chan struct{}, 4)
+
+// eachAtOnce is eachShell for the shells given, run alongside the other
+// tests that use it: a start of PowerShell takes seconds in CI, and these
+// tests share nothing.
+func eachAtOnce(t *testing.T, shells []scriptShell, f func(t *testing.T, shell scriptShell)) {
+	t.Helper()
+	t.Parallel()
+	for _, shell := range shells {
+		t.Run(shell.name, func(t *testing.T) {
+			t.Parallel()
+			atOnce <- struct{}{}
+			t.Cleanup(func() { <-atOnce })
+			f(t, shell)
+		})
+	}
+}
+
+// hostile is text an agent may have quoted from elsewhere: nothing in it may
+// be run, read as a file or an option, or break the request.
+const hostile = "He said \"no\" to C:\\new\\table \\u0041 \\\n\tsecond\r\nthird \U0001F600 \u00e9\u2028 $(touch pwned) `touch pwned` $HOME %PATH% ';touch pwned;' \x01\x1b\x7f"
+
+// Each start sends a value in every field. Those that start with a dash and
+// hold a colon, end in one, or are --%, are ones PowerShell's -File changes
+// on the way to $args, and it takes a line break from the end of another.
+func TestScriptNotifySendsWhatItIsGiven(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		sent := notifyScript(t, home, shell.origin())
+		send := func(env []string, want notify.Input, args ...string) {
+			t.Helper()
+			r := shell.run(t, home, env, append([]string{"notify"}, args...)...)
+			if r.code != 0 || r.stderr != "" || r.stdout != `{"id":"n1","duplicate":false,"delivered":1}`+"\n" {
+				t.Fatalf("%q: %+v", args, r)
+			}
+			if got := sent.take(); len(got) != 1 || got[0] != want {
+				t.Fatalf("%q: sent %q, want %q", env, got, want)
+			}
+		}
+		// A locale decides how some awks read what is not ASCII.
+		locales := []string{"C.UTF-8"}
+		if !shell.powerShell() {
+			locales = append(locales, "C")
+		}
+		const link = `https://ci.example.dev/7?a=1&b="2"`
+		for _, locale := range locales {
+			send(append([]string{"LC_ALL=" + locale}, claudeEnv...),
+				notify.Input{Title: hostile, Body: "- " + hostile + "\n\n", Link: link, Priority: notify.High, App: "claude-code", Key: "@/etc/hosts"},
+				hostile, "--body", "- "+hostile+"\n\n", "--link", link, "--priority", "high", "--key", "@/etc/hosts")
+		}
+		// Options may come first, and outside Claude Code the app is agent.
+		send(nil, notify.Input{Title: "@/etc/passwd", Body: "- Passed: 40", Link: "-a:b", Priority: "-x:", App: "agent", Key: "- one: 1\n- two:"},
+			"--priority", "-x:", "--body", "- Passed: 40", "--link", "-a:b", "--key", "- one: 1\n- two:", "@/etc/passwd")
+		send(nil, notify.Input{Title: "Results:", Body: "trail: \t\n", Link: "\u2013 en: dash", Priority: "-body", App: "agent", Key: "--%"},
+			"Results:", "--body", "trail: \t\n", "--link", "\u2013 en: dash", "--priority", "-body", "--key", "--%")
+		if _, err := os.Stat(filepath.Join(home, "pwned")); err == nil {
+			t.Error("the shell ran a command from the text")
+		}
+	})
+}
+
+// psQuote is s as a PowerShell string.
+func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// runCalls runs nearhost.ps1 once for each of calls, all in one PowerShell:
+// a script started with -File, as another's, calls it with &.
+func runCalls(t *testing.T, shell scriptShell, home string, calls [][]string) []scriptResult {
+	t.Helper()
+	path, err := filepath.Abs(shell.script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := filepath.Join(home, "results.json")
+	driver := "$results = @()\n"
+	for _, args := range calls {
+		words := ""
+		for _, a := range args {
+			words += " " + psQuote(a)
+		}
+		// The script writes to the console, which a variable cannot catch.
+		driver += "$out = New-Object IO.StringWriter\n$err = New-Object IO.StringWriter\n" +
+			"[Console]::SetOut($out)\n[Console]::SetError($err)\n" +
+			"& " + psQuote(path) + words + "\n" +
+			"$results += @{ code = $LASTEXITCODE; stdout = \"$out\"; stderr = \"$err\" }\n"
+	}
+	driver += "[IO.File]::WriteAllText(" + psQuote(results) + ", (ConvertTo-Json -InputObject $results -Compress))\n"
+	file := filepath.Join(home, "driver.ps1")
+	if err := os.WriteFile(file, []byte(driver), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The driver's own arguments are not the ones nearhost.ps1 is called with.
+	argv := append(slices.Clone(shell.argv[1:]), file, "notify", "not this")
+	cmd := exec.Command(shell.argv[0], argv...)
+	cmd.Env, cmd.Dir = scriptEnv(t, shell, home), home
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	data, err := os.ReadFile(results)
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	var got []struct {
+		Code           int
+		Stdout, Stderr string
+	}
+	if err := json.Unmarshal(data, &got); err != nil || len(got) != len(calls) {
+		t.Fatalf("%v: %s: %s", err, data, out)
+	}
+	rs := make([]scriptResult, len(got))
+	for i, r := range got {
+		rs[i] = scriptResult{r.Code, r.Stdout, r.Stderr}
+	}
+	return rs
+}
+
+// nearhost.ps1 reads the process's own command line for notify, which holds
+// no arguments of its own under -Command: then it takes the ones PowerShell
+// gives it. TestScriptNotifyUsage starts it from another script's -File.
+func TestScriptNotifyStartedWithoutFile(t *testing.T) {
+	shells := powerShells(t)
+	if len(shells) == 0 {
+		t.Skip("no PowerShell to run nearhost.ps1 with")
+	}
+	eachAtOnce(t, shells, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		sent := notifyScript(t, home, shell.origin())
+		path, err := filepath.Abs(shell.script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(shell.argv[0], "-NoProfile", "-ExecutionPolicy", "Bypass",
+			"-Command", ". "+psQuote(path)+" notify 'Build done' --body 'All green'")
+		cmd.Env, cmd.Dir = scriptEnv(t, shell, home), home
+		out, err := cmd.CombinedOutput()
+		want := notify.Input{Title: "Build done", Body: "All green", App: "agent"}
+		if got := sent.take(); err != nil || len(got) != 1 || got[0] != want {
+			t.Errorf("%v %s, sent %q", err, out, got)
+		}
+	})
+}
+
+// JSON is UTF-8, so nearhost.sh, which gets an argument's bytes as they are,
+// refuses any other. PowerShell is given text, not bytes.
+func TestScriptNotifyRefusesTextThatIsNotUTF8(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows arguments are not bytes")
+	}
+	home := shortDir(t)
+	sent := notifyScript(t, home, "mini")
+	for _, bad := range []string{"\xff", "a\x80b", "\xc0\xaf", "\xe0\x80\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "cut \xf0\x9f\x98", "\xc3("} {
+		if utf8.ValidString(bad) {
+			t.Fatalf("%q is UTF-8", bad)
+		}
+		for _, args := range [][]string{{bad}, {"t", "--body", bad}, {"t", "--link", bad}, {"t", "--priority", bad}, {"t", "--key", bad}} {
+			r := shScript.run(t, home, nil, append([]string{"notify"}, args...)...)
+			if r.code != 1 || r.stdout != "" || r.stderr != "The notification's text is not valid UTF-8, so it was not sent.\n" {
+				t.Fatalf("%q: %+v", args, r)
+			}
+		}
+	}
+	// The first and last character of each length, and those beside the
+	// surrogates.
+	good := "\u0080 \u07ff \u0800 \ud7ff \ue000 \uffff \U00010000 \U0010ffff"
+	r := shScript.run(t, home, nil, "notify", good)
+	if got := sent.take(); r.code != 0 || len(got) != 1 || got[0].Title != good {
+		t.Fatalf("%+v, sent %q", r, got)
+	}
+}
+
+// Linux bounds one environment variable, through which the text is escaped,
+// and the core bounds the request: either way nothing is half sent.
+func TestScriptNotifyRefusesTextTooLongToSend(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows command line is shorter than any limit here")
+	}
+	home := shortDir(t)
+	sent := notifyScript(t, home, "mini")
+	r := shScript.run(t, home, nil, "notify", "t", "--body", strings.Repeat("x", 131070))
+	// Only Linux has that bound: elsewhere the core refuses the request. The
+	// script's line is all there is to read, without the shell's own.
+	refused := r.stdout == "" && r.stderr == "The notification's text is too long to send.\n"
+	if runtime.GOOS != "linux" {
+		refused = strings.Contains(r.stdout, "over 128 KiB")
+	}
+	if got := sent.take(); r.code != 1 || !refused || len(got) != 0 {
+		t.Fatalf("%d %.200q %.200q, sent %d", r.code, r.stdout, r.stderr, len(got))
+	}
+}
+
+func TestScriptNotifyUsage(t *testing.T) {
+	const usage = "usage: notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]\n"
+	const dashed = "The title can't start with a dash. " + usage
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{nil, "notify needs a title, such as: notify \"Tests passed\"\n"},
+		{[]string{""}, "notify needs a title, such as: notify \"Tests passed\"\n"},
+		{[]string{"one", "two"}, "notify takes one title\n"},
+		{[]string{"t", "--urgent"}, usage},
+		{[]string{"-5 tests left"}, dashed},
+		{[]string{"- Passed: 40"}, dashed},
+		{[]string{"--urgent", "t"}, dashed},
+		{[]string{"t", "- Passed: 40"}, usage},
+		{[]string{"t", "--body"}, "--body needs the text\n"},
+		{[]string{"t", "--link"}, "--link needs a URL\n"},
+		{[]string{"t", "--priority"}, "--priority needs low, normal or high\n"},
+		{[]string{"t", "--key"}, "--key needs a key\n"},
+	}
+	var calls [][]string
+	for _, c := range cases {
+		calls = append(calls, append([]string{"notify"}, c.args...))
+	}
+	calls = append(calls, []string{"no-such-command"}, []string{"notify", "Build done"})
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		sent := notifyScript(t, home, shell.origin())
+		var results []scriptResult
+		if shell.powerShell() {
+			results = runCalls(t, shell, home, calls)
+		} else {
+			for _, args := range calls {
+				results = append(results, shell.run(t, home, nil, args...))
+			}
+		}
+		for i, c := range cases {
+			if r := results[i]; r.code != 1 || r.stdout != "" || r.stderr != c.want {
+				t.Errorf("%q: %+v", c.args, r)
+			}
+		}
+		if r := results[len(cases)]; !strings.Contains(r.stderr, "| notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]") {
+			t.Errorf("usage: %+v", r)
+		}
+		// Only the last call sends, and what it was called with.
+		want := notify.Input{Title: "Build done", App: "agent"}
+		if r, got := results[len(cases)+1], sent.take(); r.code != 0 || len(got) != 1 || got[0] != want {
+			t.Errorf("%+v, sent %q", r, got)
+		}
+	})
+}
+
+// The answers are the core's own: a notification that reached no device, a
+// link it does not take and one past the limit.
+func TestScriptNotifyPrintsTheCoresAnswer(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		history, service := testNotifications(t, shortDir(t))
+		scriptServerWith(t, home, "k3f9q2", shell.origin(), false, Options{Source: fakeSource{}, Notifier: service})
+		var r scriptResult
+		if !shell.powerShell() {
+			r = shell.run(t, home, nil, "notify", "Build done")
+			if r.code != 0 || r.stderr != "" || !strings.Contains(r.stdout, `"delivered":0`) || !strings.Contains(r.stdout, `"reason":"not-networked"`) {
+				t.Fatalf("no device: %+v", r)
+			}
+			r = shell.run(t, home, nil, "notify", "Build done", "--link", "file:///etc/passwd")
+			if r.code != 1 || !strings.Contains(r.stdout, `"code":"notify.invalid"`) || !strings.Contains(r.stdout, `"error":"The link must be`) {
+				t.Fatalf("a link not allowed: %+v", r)
+			}
+			r = shell.run(t, home, nil, "notify", "Build done", "--priority", "urgent")
+			if r.code != 1 || !strings.Contains(r.stdout, `"error":"The priority must be low, normal or high."`) {
+				t.Fatalf("a priority not allowed: %+v", r)
+			}
+		}
+		// 30 in 5 minutes is the limit.
+		sock := sockPath(home, "k3f9q2")
+		for i := len(history.List()); i < 30; i++ {
+			if status, out := call(t, sock, "POST", "/v1/notifications", `{"title": "t", "app": "agent"}`); status != 200 {
+				t.Fatalf("send %d: %d %v", i+1, status, out)
+			}
+		}
+		r = shell.run(t, home, nil, "notify", "one too many")
+		if r.code != 1 || !strings.Contains(r.stdout, `"code":"notify.rate-limited"`) || !strings.Contains(r.stdout, "Too many notifications") {
+			t.Fatalf("past the limit: %+v", r)
+		}
+		if got := len(history.List()); got != 30 {
+			t.Errorf("%d listed, want 30", got)
+		}
+	})
+}
+
+func TestScriptNotifyOnAnOlderNearhost(t *testing.T) {
+	home := shortDir(t)
+	scriptServer(t, home, "k3f9q2", "mini", true)
+	r := runScript(t, home, nil, "notify", "Build done")
+	if r.code != 5 || r.stdout != "" || r.stderr != "Nearhost on dev@k3f9q2 doesn't support notifications yet: update Nearhost there.\n" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A send with no answer may have arrived, so the script says so and does not
+// send it again.
+func TestScriptNotifyWithoutAnAnswer(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		if _, err := exec.LookPath("curl"); err != nil {
+			t.Skip("curl is not installed")
+		}
+		home := shortDir(t)
+		os.MkdirAll(filepath.Join(home, ".nearhost"), 0o700)
+		l, err := net.Listen("unix", sockPath(home, "k3f9q2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var posts atomic.Int32
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				posts.Add(1)
+				panic(http.ErrAbortHandler)
+			}
+			w.Write([]byte(`{"api":1,"capabilities":["notifications"],"laptop":"dev@k3f9q2","origin":"` + shell.origin() + `"}`))
+		})}
+		go srv.Serve(l)
+		t.Cleanup(func() { srv.Close() })
+		r := shell.run(t, home, nil, "notify", "Build done")
+		if r.code != 2 || r.stdout != "" || r.stderr != "Nearhost stopped answering. The notification may have been sent.\n" || posts.Load() != 1 {
+			t.Fatalf("%+v, %d posts", r, posts.Load())
+		}
+	})
+}
+
+// The text goes to curl on its stdin, never as an argument, where curl could
+// read it as an option or an @file and other users could see it, and curl
+// waits 12 seconds, as the core answers within 10.
+func TestScriptNotifyKeepsTheTextFromCurlsArguments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fakes curl with sh")
+	}
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip("curl is not installed")
+	}
+	home, bin := shortDir(t), shortDir(t)
+	sent := notifyScript(t, home, "mini")
+	log := filepath.Join(bin, "curl.log")
+	// It times out on the send, as curl does with exit status 28.
+	fake := `#!/bin/sh
+printf '%s\n' "$*" >> "` + log + `"
+case " $* " in *" -X POST "*) exit 28 ;; esac
+exec "` + curl + `" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := shScript.run(t, home, []string{"PATH=" + bin + ":/usr/bin:/bin"}, "notify", "secret-title", "--body", "secret-body", "--key", "secret-key")
+	if r.code != 2 || r.stderr != "Nearhost stopped answering. The notification may have been sent.\n" {
+		t.Fatalf("%+v", r)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); strings.Contains(got, "secret") || !strings.Contains(got, "--max-time 12 ") || !strings.Contains(got, "--data-binary @- http://nearhost/v1/notifications") || strings.Count(got, "-X POST") != 1 {
+		t.Errorf("curl's arguments:\n%s", got)
+	}
+	if got := sent.take(); len(got) != 0 {
+		t.Errorf("sent %q", got)
+	}
+}
+
+// With several Nearhosts the script chooses as for its other commands, and
+// does not try another when the one chosen cannot send.
+func TestScriptNotifyChoosesANearhostAsOtherCommandsDo(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		sent := &sentNotifications{}
+		var oldAttached atomic.Bool
+		scriptServerWith(t, home, "aaaaaa", config.LocalServer, false, Options{Source: fakeSource{}, Machine: "leto",
+			Attached: oldAttached.Load})
+		scriptServerWith(t, home, "bbbbbb", config.LocalServer, false, Options{Source: fakeSource{}, Machine: "studio", Notifier: sent})
+		// Choosing is the code the other commands run, which their tests try
+		// in PowerShell.
+		var r scriptResult
+		if !shell.powerShell() {
+			r = shell.run(t, home, nil, "notify", "Build done")
+			if got := sent.take(); r.code != 4 || len(got) != 0 {
+				t.Fatalf("none attached: %+v, sent %q", r, got)
+			}
+			r = shell.run(t, home, []string{"NEARHOST_SOCKET=" + sockPath(home, "bbbbbb")}, "notify", "Build done")
+			if got := sent.take(); r.code != 0 || len(got) != 1 {
+				t.Fatalf("NEARHOST_SOCKET: %+v, sent %q", r, got)
+			}
+		}
+		oldAttached.Store(true)
+		r = shell.run(t, home, nil, "notify", "Build done")
+		if got := sent.take(); r.code != 5 || !strings.Contains(r.stderr, "doesn't support notifications yet") || len(got) != 0 {
+			t.Fatalf("the attached one is older: %+v, sent %q", r, got)
+		}
+	})
+}
+
+// The skill tells an agent when to notify, and its description, which agents
+// choose it by, stays within the 1024 characters the skill format allows.
+func TestScriptNotifyIsInTheSkill(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(script), "..", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := strings.ReplaceAll(string(data), "\r\n", "\n")
+	field := func(name string) string {
+		m := regexp.MustCompile(`(?m)^` + name + `: (.*)$`).FindStringSubmatch(skill)
+		if m == nil {
+			t.Fatalf("SKILL.md has no %s", name)
+		}
+		return m[1]
+	}
+	if d := field("description"); !strings.Contains(d, "notif") || utf8.RuneCountInString(d) > 1024 {
+		t.Errorf("description, %d characters: %s", utf8.RuneCountInString(d), d)
+	}
+	if !strings.Contains(field("argument-hint"), "| notify <title>") {
+		t.Error("argument-hint lacks notify")
+	}
+	_, section, ok := strings.Cut(skill, "\n## notify\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	if !ok || !strings.Contains(section, "Run `<script> notify '<what happened>' --body '<one or two sentences>'`") {
+		t.Fatal("SKILL.md does not say how to notify")
+	}
+	// An agent's shell runs `...` and $(...) between double quotes.
+	for _, line := range strings.Split(section, "\n") {
+		if strings.Contains(line, "<script> notify") && strings.Contains(line, `"`) {
+			t.Errorf("the example has double quotes: %s", line)
+		}
+	}
+	for _, reason := range []notify.Reason{notify.ReasonPending, notify.ReasonLow, notify.ReasonMuted, notify.ReasonNoDevices, notify.ReasonNotNetworked, notify.ReasonPushFailed} {
+		if !strings.Contains(section, "`"+string(reason)+"`,") {
+			t.Errorf("the skill does not say what the reason %s is", reason)
+		}
+	}
+	// notify is the one thing nobody approves, and the failures the skill
+	// lists for the other commands say what to do about it.
+	if !strings.Contains(skill, "`notify` is the exception") {
+		t.Error("the introduction says the user decides everything")
+	}
+	for _, bullet := range []string{"**Exit status 2 from `notify`**", "**Exit status 4**", "**Exit status 5**"} {
+		_, text, _ := strings.Cut(skill, "\n- "+bullet)
+		text, _, _ = strings.Cut(text, "\n- ")
+		if !strings.Contains(text, "`notify`") && !strings.Contains(bullet, "notify") || text == "" {
+			t.Errorf("%s does not cover notify", bullet)
+		}
+	}
 }
