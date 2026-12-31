@@ -543,6 +543,7 @@ func (c *coreBackend) Status() control.Status {
 	st.Page, _ = c.eng.PageURL() // "" when the page is not served
 	st.Update = c.updates.latestNewer()
 	st.Network = c.networkInfo()
+	st.Push = c.pushStatus()
 	for _, name := range serverNames(cfg) {
 		h := c.eng.ServerHealth(name)
 		st.Servers = append(st.Servers, control.ServerInfo{Name: name, State: string(h.Status), Message: h.LastError, Problem: h.Problem})

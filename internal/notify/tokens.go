@@ -120,11 +120,14 @@ func (t *Tokens) read() ([]tokenRecord, error) {
 	return d.Tokens, nil
 }
 
+// TokenFileAdvice is what to do about a token file that can't be used.
+const TokenFileAdvice = "Repair the file, or delete it and make each sender a new token."
+
 // fileError says the file can't be used; format takes its path. cause may be
 // nil.
 func (t *Tokens) fileError(format string, cause error) error {
 	return report.Errorf(report.NotifyTokenFile, format, t.path).Wrap(cause).
-		Then("Repair the file, or delete it and make each sender a new token.")
+		Then(TokenFileAdvice)
 }
 
 // save writes tokens, which came from read. The caller holds t.mu.

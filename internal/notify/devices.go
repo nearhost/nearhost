@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -93,6 +94,17 @@ type PushStore struct {
 
 	mu   sync.Mutex
 	data *pushData // nil until read
+	// seen is what Seen returns, nil until the file is first read. It is
+	// apart from mu, which is held while the file is written.
+	seen atomic.Pointer[pushSeen]
+}
+
+// pushSeen is the file as last read or written. It is not changed once
+// stored.
+type pushSeen struct {
+	devices map[string]PushDevice
+	err     error       // why the file could not be used, or nil
+	file    fs.FileInfo // the file that could not be used; nil if there was none to see
 }
 
 // OpenPushStore returns the store whose file is at path; now is the clock
@@ -106,28 +118,88 @@ func (s *PushStore) load() error {
 	if s.data != nil {
 		return nil
 	}
-	d := &pushData{}
+	// Looked at before the file is read, so that a change made while it is
+	// read is taken for one.
+	file, _ := os.Stat(s.path)
 	data, err := os.ReadFile(s.path)
+	var d *pushData
 	if err == nil {
-		if err := makePrivate(s.path); err != nil {
-			return s.fileError("Nearhost can't stop others reading %s, which holds the push key.", err)
+		if private := makePrivate(s.path); private != nil {
+			err = s.fileError("Nearhost can't stop others reading %s, which holds the push key.", private)
+		} else {
+			d, err = s.parse(data, nil)
 		}
+	} else {
+		d, err = s.parse(nil, err)
 	}
+	if err != nil {
+		s.seen.Store(&pushSeen{err: err, file: file})
+		return err
+	}
+	s.data = d
+	s.seen.Store(&pushSeen{devices: d.Devices})
+	return nil
+}
+
+// parse is the push file's content, from what reading it gave: data, or err.
+// No file holds nothing yet.
+func (s *PushStore) parse(data []byte, err error) (*pushData, error) {
+	d := &pushData{}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return s.fileError("Nearhost can't read %s.", err)
+		return nil, s.fileError("Nearhost can't read %s.", err)
 	// Unmarshal takes null without an error, so the object is checked for.
 	// Its error is left out: it can quote the file, which holds the private
 	// key.
 	case !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")), json.Unmarshal(data, d) != nil, !d.keysUsable():
-		return s.fileError("Nearhost can't understand %s, so it is left as it is.", nil)
+		return nil, s.fileError("Nearhost can't understand %s, so it is left as it is.", nil)
 	}
 	if d.Devices == nil {
 		d.Devices = map[string]PushDevice{}
 	}
-	s.data = d
-	return nil
+	return d, nil
+}
+
+// ReadPush returns what the push file at path holds for each device, by ID,
+// and changes nothing, unlike a PushStore, which makes the file private. It
+// is for reading while no core runs.
+func ReadPush(path string) (map[string]PushDevice, error) {
+	data, err := os.ReadFile(path)
+	d, err := OpenPushStore(path, nil).parse(data, err)
+	if err != nil {
+		return nil, err
+	}
+	return d.Devices, nil
+}
+
+// Seen returns what is held for each device, by ID, as last read or written,
+// or why the file could not be used; nothing before the file is first read.
+// It is for a status asked for every second: it reads no file and waits for
+// no lock. Only while the file could not be used does it look whether the
+// file has changed since, and then reads it again, so that the problem goes
+// once it is put right. The caller must not change what it returns.
+func (s *PushStore) Seen() (map[string]PushDevice, error) {
+	v := s.seen.Load()
+	if v != nil && v.err != nil && changedSince(s.path, v.file) && s.mu.TryLock() {
+		_ = s.load() // what it finds is in seen
+		s.mu.Unlock()
+		v = s.seen.Load()
+	}
+	if v == nil {
+		return nil, nil
+	}
+	return v.devices, v.err
+}
+
+// changedSince reports whether the file at path is not as it was when then
+// described it; then is nil if there was no file to describe.
+func changedSince(path string, then fs.FileInfo) bool {
+	now, err := os.Stat(path)
+	if err != nil || then == nil {
+		return (err == nil) != (then != nil)
+	}
+	return !now.ModTime().Equal(then.ModTime()) || now.Size() != then.Size() || now.Mode() != then.Mode()
 }
 
 // makePrivate takes away others' access to the file at path, which holds the
@@ -169,11 +241,14 @@ func (d *pushData) keysUsable() bool {
 	return err == nil && bytes.Equal(public, key.PublicKey().Bytes())
 }
 
+// PushFileAdvice is what to do about a push file that can't be used.
+const PushFileAdvice = "Repair the file, or delete it: every device then has to turn notifications on again."
+
 // fileError says push.json can't be used; format takes its path. cause may be
 // nil.
 func (s *PushStore) fileError(format string, cause error) error {
 	return report.Errorf(report.NotifyPushFile, format, s.path).Wrap(cause).
-		Then("Repair the file, or delete it: every device then has to turn notifications on again.")
+		Then(PushFileAdvice)
 }
 
 // save writes d and then holds it. A change that could not be saved is not
@@ -191,6 +266,7 @@ func (s *PushStore) save(d pushData) error {
 		return err
 	}
 	s.data = &d
+	s.seen.Store(&pushSeen{devices: d.Devices})
 	return nil
 }
 
@@ -301,13 +377,15 @@ func (d *PushDevice) unsubscribe() {
 	d.Sub, d.Key = nil, ""
 }
 
-// Unsubscribe stops pushes to deviceID, keeping its settings.
+// Unsubscribe stops pushes to deviceID, keeping its settings. It forgets why
+// the last push failed, which no longer matters.
 func (s *PushStore) Unsubscribe(deviceID string) error {
 	return s.change(deviceID, func(d *PushDevice) bool {
-		if d.Sub == nil {
+		if d.Sub == nil && d.LastError == "" {
 			return false
 		}
 		d.unsubscribe()
+		d.LastError = ""
 		return true
 	})
 }

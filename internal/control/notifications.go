@@ -48,6 +48,8 @@ type PushInfo struct {
 // DevicePush is how pushes to one paired device go, for any of the user's
 // interfaces to show. It has no endpoint, which is the device's secret.
 type DevicePush struct {
+	// Name is the device's, where the list is not of devices already.
+	Name string `json:"name,omitempty"`
 	// Subscribed is whether the device takes pushes now.
 	Subscribed bool `json:"subscribed"`
 	// Confirmed is when its app last confirmed a subscription.

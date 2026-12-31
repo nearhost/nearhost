@@ -1525,6 +1525,14 @@ export interface components {
             /** @description The newer release the core has found, without "v". */
             update?: string;
             network?: components["schemas"]["NetworkInfo"];
+            push?: components["schemas"]["PushStatus"];
+        };
+        /** @description How pushes to the paired devices go. A core with nothing to say about push leaves it out. */
+        PushStatus: {
+            /** @description Why push.json can't be used. */
+            problem?: string;
+            /** @description The paired devices that have subscribed at some time, in the order they are listed. */
+            devices: components["schemas"]["DevicePush"][] | null;
         };
         /** @description The state of one server, as the core last saw it. */
         ServerInfo: {
@@ -2195,6 +2203,8 @@ export interface components {
         };
         /** @description How pushes to a paired device go. */
         DevicePush: {
+            /** @description The device's name, in the list in Status. */
+            name?: string;
             /** @description Whether it takes pushes now. */
             subscribed: boolean;
             /**

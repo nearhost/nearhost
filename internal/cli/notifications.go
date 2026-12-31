@@ -26,7 +26,11 @@ type notifications struct {
 	// paired devices, as the service has them.
 	networked func() bool
 	paired    func() ([]string, error)
-	pruning   sync.WaitGroup // forgetUnpaired's goroutine
+	// offline is devices.json, opened once for status to name devices from
+	// while the core has no store open. It reads the file only when it has
+	// changed.
+	offline func() (*devices.Store, error)
+	pruning sync.WaitGroup // forgetUnpaired's goroutine
 }
 
 // notesClosing runs as a core is about to close its notification service. It
@@ -146,6 +150,7 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 	return &notifications{
 		Service: svc, history: history, push: push, tokens: notify.OpenTokens(tokensPath, time.Now),
 		networked: networked, paired: pairedIDs,
+		offline: sync.OnceValues(offlineDevices),
 	}, problem, nil
 }
 
@@ -166,6 +171,26 @@ func (o *coreOps) NotificationShown(device, id string) { o.notes.Shown(device, i
 
 // SetVisible says whether the device's app is open and in view.
 func (o *coreOps) SetVisible(device string, visible bool) { o.notes.SetVisible(device, visible) }
+
+// pushStatus is how pushes to the paired devices go, for status; nil when
+// there is nothing to say. Clients ask for status every second, so it reads
+// what the push store has seen, and a file only after that file changes.
+func (o *coreOps) pushStatus() *control.PushStatus {
+	if o.notes == nil {
+		return nil
+	}
+	records, err := o.notes.push.Seen()
+	return pushStatusOf(records, err, func() ([]devices.Device, error) {
+		store := o.devices
+		if store == nil {
+			var err error
+			if store, err = o.notes.offline(); err != nil {
+				return nil, err
+			}
+		}
+		return store.List()
+	})
+}
 
 // PushInfo is what the device's app needs to take pushes, and its choices.
 func (o *coreOps) PushInfo(device string) (control.PushInfo, error) {
@@ -229,7 +254,15 @@ func (n *notifications) devicePush(id string) *control.DevicePush {
 		return nil
 	}
 	d, err := n.push.Device(id)
-	if err != nil || d.Sub == nil && d.Confirmed.IsZero() {
+	if err != nil {
+		return nil
+	}
+	return devicePushOf(d)
+}
+
+// devicePushOf is d as clients are told of it; nil when it never subscribed.
+func devicePushOf(d notify.PushDevice) *control.DevicePush {
+	if d.Sub == nil && d.Confirmed.IsZero() {
 		return nil
 	}
 	return &control.DevicePush{Subscribed: d.Sub != nil, Confirmed: d.Confirmed, LastPush: d.LastPush, LastError: d.LastError}

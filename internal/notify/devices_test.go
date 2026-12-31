@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
@@ -625,4 +626,94 @@ func TestPrune(t *testing.T) {
 	if held(t, again, "revoked").Sub != nil || held(t, again, "phone").Sub == nil {
 		t.Error("Prune didn't forget just the revoked device")
 	}
+}
+
+// ReadPush is for a reader that must change nothing.
+func TestReadPushChangesNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.json")
+	if got, err := ReadPush(path); err != nil || len(got) != 0 {
+		t.Errorf("no file = %v, %v", got, err)
+	}
+	s := OpenPushStore(path, time.Now)
+	must(t, s.Subscribe("phone", browserSub(t, oldEndpoint)))
+	must(t, os.Chmod(path, 0o644))
+	got, err := ReadPush(path)
+	if err != nil || got["phone"].Sub == nil {
+		t.Errorf("ReadPush = %v, %v", got, err)
+	}
+	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
+		t.Errorf("mode changed: %v, %v", info.Mode(), err)
+	}
+	must(t, os.WriteFile(path, []byte("broken"), 0o644))
+	if _, err := ReadPush(path); !errorIs(err, report.NotifyPushFile) {
+		t.Errorf("broken file = %v", err)
+	}
+}
+
+// Seen is asked every second, so it reads no file and waits for no lock.
+func TestSeenReadsNothingAndWaitsForNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.json")
+	s := OpenPushStore(path, time.Now)
+	if got, err := s.Seen(); err != nil || got != nil {
+		t.Errorf("before anything is read = %v, %v", got, err)
+	}
+	must(t, s.Subscribe("phone", browserSub(t, oldEndpoint)))
+	must(t, os.WriteFile(path, []byte("broken"), 0o600))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	got, err := s.Seen()
+	if err != nil || got["phone"].Sub == nil {
+		t.Errorf("Seen = %v, %v", got, err)
+	}
+}
+
+func TestSeenFollowsChanges(t *testing.T) {
+	s := OpenPushStore(filepath.Join(t.TempDir(), "push.json"), time.Now)
+	must(t, s.Subscribe("phone", browserSub(t, oldEndpoint)))
+	must(t, s.Result("phone", oldEndpoint, "403 Forbidden"))
+	if got, _ := s.Seen(); got["phone"].LastError != "403 Forbidden" {
+		t.Errorf("after a failed push = %+v", got["phone"])
+	}
+	must(t, s.Forget("phone"))
+	if got, _ := s.Seen(); len(got) != 0 {
+		t.Errorf("after Forget = %+v", got)
+	}
+}
+
+// A file that could not be used is read again once it has changed, so that
+// the problem goes when the user has put it right.
+func TestSeenReadsARepairedFileAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.json")
+	must(t, os.WriteFile(path, []byte("broken"), 0o600))
+	s := OpenPushStore(path, time.Now)
+	if _, err := s.Device("phone"); err == nil {
+		t.Fatal("no error from a broken file")
+	}
+	for range 2 {
+		if _, err := s.Seen(); !errorIs(err, report.NotifyPushFile) {
+			t.Errorf("Seen of a broken file = %v", err)
+		}
+	}
+	must(t, os.Remove(path))
+	if got, err := s.Seen(); err != nil || len(got) != 0 {
+		t.Errorf("Seen once it is deleted = %v, %v", got, err)
+	}
+}
+
+// Turning notifications off in the app forgets why a push failed, also after
+// the push service had already ended the subscription.
+func TestUnsubscribeForgetsTheLastError(t *testing.T) {
+	s := OpenPushStore(filepath.Join(t.TempDir(), "push.json"), time.Now)
+	must(t, s.Subscribe("phone", browserSub(t, oldEndpoint)))
+	must(t, s.Gone("phone", oldEndpoint))
+	must(t, s.Unsubscribe("phone"))
+	if d, err := s.Device("phone"); err != nil || d.LastError != "" || d.Confirmed.IsZero() {
+		t.Errorf("after Unsubscribe = %+v, %v", d, err)
+	}
+}
+
+// errorIs reports whether err is a message with code.
+func errorIs(err error, code report.Code) bool {
+	m, ok := report.As(err)
+	return ok && m.Code == code
 }
