@@ -2,7 +2,9 @@ package documents
 
 import (
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -45,6 +47,48 @@ type MediaFile struct {
 	Caption string
 	Kind    MediaKind
 	Path    string
+	// folder is the path the laptop's system gave for the file's folder,
+	// opened when the file was approved, as a tree's RootHandle is for its
+	// root (see folderHandle). Collections.Add sets it, never a caller.
+	folder string
+}
+
+// swappedFolder is folderHandle's answer for a folder that isn't the one at
+// its path. It is no absolute path, so no folder opened later has it, and the
+// file isn't served.
+const swappedFolder = "swapped"
+
+// folderHandle returns the path the system gives for the folder of the file
+// at p on the laptop, or "" when the folder can't be opened or named. The
+// folder must be at its path when it is opened: a symlink put there before the
+// user's answer would otherwise be what the file is bound to. That gives
+// swappedFolder.
+func folderHandle(p string) string {
+	dir := folderOf(p)
+	d, err := os.Open(dir)
+	if err != nil {
+		return ""
+	}
+	defer d.Close()
+	handle, err := openedPath(d)
+	if err != nil {
+		return ""
+	}
+	if !sameFileAt(d, filepath.Clean(dir)) {
+		return swappedFolder
+	}
+	return handle
+}
+
+// folderOf returns the folder of the file at p with a trailing slash. So
+// C:/a.png is in C:/, not in C:, which Windows takes as the drive's current
+// folder, and opening it fails at once when a pipe is in its place.
+func folderOf(p string) string {
+	dir := path.Dir(p)
+	if strings.HasSuffix(dir, "/") {
+		return dir
+	}
+	return dir + "/"
 }
 
 // Collection is a set of media files on a server that an agent, Requester,
@@ -109,12 +153,34 @@ func NewCollections(now func() time.Time) *Collections {
 // requester and set of paths as one served already updates that one, in c's
 // order, and keeps its ID; any other gets a fresh one. c's own ID and Opened
 // aren't used.
+//
+// Files on the laptop are bound to their folders as they are now
+// (folderHandle). The same set again keeps the folders it was first approved
+// with: Add can't tell whether the user has just answered or nobody was asked,
+// and an agent that shows the set again mustn't move it to another folder.
+// Only a file that got no folder the first time, because it couldn't be read
+// or was swapped, takes the one there now.
 func (t *Collections) Add(c Collection) Collection {
 	c = c.clone()
+	for i := range c.Files {
+		c.Files[i].folder = ""
+		if c.Server == LocalServer {
+			c.Files[i].folder = folderHandle(c.Files[i].Path)
+		}
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if served, ok := t.find(c.Server, c.Requester, c.paths()); ok {
 		c.ID = served.ID
+		folders := map[string]string{}
+		for _, f := range served.Files {
+			folders[f.Path] = f.folder
+		}
+		for i, f := range c.Files {
+			if first := folders[f.Path]; first != "" && first != swappedFolder {
+				c.Files[i].folder = first
+			}
+		}
 	} else {
 		c.ID = newID()
 	}

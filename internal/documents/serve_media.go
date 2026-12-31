@@ -5,14 +5,22 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/text/unicode/norm"
 )
 
-// mediaCSP is the policy of a collection's file: opened by itself, an SVG
-// runs no scripts.
-const mediaCSP = "sandbox"
+// The policies of a collection's files, for one opened by itself. An SVG is a
+// document, so it is sandboxed, runs no scripts and loads nothing. Any other
+// file is shown in a page the browser makes for it, which loads the file from
+// its own address: Chrome plays no video in a sandbox.
+const (
+	mediaCSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'"
+	svgCSP   = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+)
 
 // serveCollection answers for the collection c: its link leads to its page in
 // the app, and each of its files is at its number, from 1, and its name.
@@ -93,16 +101,44 @@ func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request, server stri
 	if beforeOpen != nil {
 		beforeOpen(real)
 	}
-	// The file or its folder may have been swapped for a symlink since the
-	// checks above, so what counts is the file Open actually opened: it must
-	// be the approved one, not merely one in the same folder.
-	file, opened, err := fsys.Open(ctx, path.Dir(real), "", real)
+	// The file or its folder may have been swapped since the checks above, so
+	// they are applied again to the file Open opened. On the laptop Open names
+	// it from the open file and refuses one outside the folder the file was
+	// approved in. On a server, and where the system can't name a file or the
+	// folder couldn't be opened, the name is only real's, and Open has checked
+	// that the file at real is the one it opened.
+	file, opened, err := fsys.Open(ctx, folderOf(real), f.folder, real)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	if opened != path.Base(real) {
+	if !sameName(runtime.GOOS, opened, path.Base(real)) {
 		return fs.ErrNotExist
 	}
-	return streamCSP(w, r, file, assetTypes[strings.ToLower(path.Ext(opened))], mediaCSP)
+	if info, err = file.Stat(); err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fs.ErrNotExist
+	}
+	ext, csp := strings.ToLower(path.Ext(opened)), mediaCSP
+	if ext == ".svg" {
+		csp = svgCSP
+	}
+	return streamCSP(w, r, file, assetTypes[ext], csp)
+}
+
+// sameName reports whether opened, the name goos gives for an open file, is
+// that of the file approved as name. The system gives the name as stored, and
+// macOS and Windows open a file by it in another case, and macOS in another
+// Unicode form, so there those are the same name. On a macOS volume that tells
+// case apart, two files in one folder may pass for each other here.
+func sameName(goos, opened, name string) bool {
+	switch goos {
+	case "windows":
+		return strings.EqualFold(opened, name)
+	case "darwin":
+		return strings.EqualFold(norm.NFC.String(opened), norm.NFC.String(name))
+	}
+	return opened == name
 }

@@ -1,8 +1,10 @@
 package documents
 
 import (
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -158,6 +160,75 @@ func TestCollectionsRemoveAndPrune(t *testing.T) {
 	}
 	if _, ok := tbl.Get(leto); ok {
 		t.Error("a removed collection is still served")
+	}
+}
+
+// Only Add binds a file to a folder, and the same set again keeps the first.
+func TestCollectionsAddKeepsTheFirstFolder(t *testing.T) {
+	namesOpenFiles(t)
+	f := newFixture(t)
+	f.write(t, "1.png", "x")
+	tbl := newTestCollections()
+	files := mediaFiles(f.root + "/1.png")
+	files[0].folder = "a caller's"
+	add := func(server string) Collection {
+		return tbl.Add(Collection{Server: server, Requester: "claude", Files: files})
+	}
+	want := rootHandlePath(f.root)
+	c := add(LocalServer)
+	if got := c.Files[0].folder; got != want {
+		t.Errorf("bound to %q, want %q", got, want)
+	}
+	if got := add("leto").Files[0].folder; got != "" {
+		t.Errorf("on a server, bound to %q, want none", got)
+	}
+	for first, want := range map[string]string{"/first": "/first", "": want, swappedFolder: want} {
+		tbl.byID[c.ID].Files[0].folder = first
+		if got := add(LocalServer); got.ID != c.ID || got.Files[0].folder != want {
+			t.Errorf("again after %q: bound to %q, want %q", first, got.Files[0].folder, want)
+		}
+	}
+}
+
+// Agents show the same set and others at once, while requests read the table
+// and change what they got.
+func TestCollectionsAtOnce(t *testing.T) {
+	tbl := newTestCollections()
+	same := func() Collection {
+		return Collection{Server: "leto", Requester: "claude", Files: mediaFiles("/a/1.png", "/a/2.png")}
+	}
+	id := tbl.Add(same()).ID
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for n := range 50 {
+				if got := tbl.Add(same()); got.ID != id {
+					t.Errorf("the same set got ID %q, want %q", got.ID, id)
+				}
+				own := tbl.Add(Collection{Server: "hera", Requester: "claude", Files: mediaFiles(fmt.Sprintf("/%d/%d.png", i, n))})
+				got, ok := tbl.Get(id)
+				if !ok || len(got.Files) != 2 || got.Files[0].Path != "/a/1.png" {
+					t.Errorf("Get = %+v, %v", got, ok)
+					return
+				}
+				got.Files[0].Path = "/etc/passwd"
+				for _, c := range tbl.List("") {
+					c.Files[0].Path = "/etc/passwd"
+				}
+				if n%2 == 0 {
+					tbl.Remove(own.ID)
+				} else {
+					tbl.Prune([]string{"leto"})
+				}
+				if _, ok := tbl.Get(own.ID); ok {
+					t.Error("a removed collection is still served")
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if list := tbl.List(""); len(list) != 1 || list[0].ID != id {
+		t.Errorf("left: %+v, want the shared one", list)
 	}
 }
 

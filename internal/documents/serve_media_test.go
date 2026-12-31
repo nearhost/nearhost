@@ -16,6 +16,13 @@ import (
 	"github.com/nearhost/nearhost/internal/testutil"
 )
 
+// playCSP and drawCSP are the policies a collection's files must carry:
+// drawCSP an SVG, and playCSP any other.
+const (
+	playCSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'"
+	drawCSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+)
+
 // overBothMedia runs test against a handler of an empty table of collections,
 // once through LocalFS and once through SFTPFS.
 func overBothMedia(t *testing.T, test func(t *testing.T, f *fixture)) {
@@ -123,7 +130,7 @@ func TestOnlyACollectionsLinkAllowsItsRedirect(t *testing.T) {
 
 func TestServesACollectionsFile(t *testing.T) {
 	overBothMedia(t, func(t *testing.T, f *fixture) {
-		c := f.show(t, "hero.png", "sound.MP3")
+		c := f.show(t, "hero.png", "sound.MP3", "clip.mp4", "logo.SVG")
 		for _, p := range []string{"/1/hero.png", "/1/hero.png?v=anything", "/1/hero.png?raw&theme=paper"} {
 			rec := f.get(c.ID + p)
 			if rec.Code != http.StatusOK || rec.Body.String() != "hero.png" {
@@ -132,13 +139,16 @@ func TestServesACollectionsFile(t *testing.T) {
 			if ct := rec.Header().Get("Content-Type"); ct != "image/png" {
 				t.Errorf("%s: Content-Type = %q", p, ct)
 			}
-			checkHeaders(t, rec, "sandbox")
+			checkHeaders(t, rec, playCSP)
 			if v, ok := rec.Header()["Access-Control-Allow-Origin"]; ok {
 				t.Errorf("%s: Access-Control-Allow-Origin = %q, want none", p, v)
 			}
 		}
 		if rec := f.get(c.ID + "/2/sound.MP3"); rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "audio/mpeg" {
 			t.Errorf("sound.MP3: %d %q", rec.Code, rec.Header().Get("Content-Type"))
+		}
+		for p, csp := range map[string]string{"/2/sound.MP3": playCSP, "/3/clip.mp4": playCSP, "/4/logo.SVG": drawCSP} {
+			checkHeaders(t, f.get(c.ID+p), csp)
 		}
 		rec := f.get(c.ID+"/1/hero.png", "Range", "bytes=0-1")
 		if rec.Code != http.StatusPartialContent || rec.Body.String() != "he" {
@@ -310,6 +320,160 @@ func TestMediaSwappedBeforeTheOpenIsMissing(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A folder put in the file's place once it was checked is no file, though it
+// opens as one.
+func TestMediaReplacedByAFolderBeforeTheOpenIsMissing(t *testing.T) {
+	overBothMedia(t, func(t *testing.T, f *fixture) {
+		c := f.show(t, "hero.png")
+		hero := filepath.Join(filepath.FromSlash(f.root), "hero.png")
+		beforeOpen = func(string) {
+			if err := os.Remove(hero); err != nil {
+				t.Error(err)
+			}
+			if err := os.Mkdir(hero, 0o755); err != nil {
+				t.Error(err)
+			}
+		}
+		t.Cleanup(func() { beforeOpen = nil })
+		isMissing(t, "a folder at hero.png", f.get(c.ID+"/1/hero.png"))
+	})
+}
+
+// namesOpenFiles skips the test where the system can't name an open file, so
+// no folder is kept.
+func namesOpenFiles(t *testing.T) {
+	t.Helper()
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+	default:
+		t.Skip("this system can't name an open file")
+	}
+}
+
+// handleFS records the folder handle each Open was given.
+type handleFS struct {
+	LocalFS
+	handles *[]string
+}
+
+func (h handleFS) Open(ctx context.Context, root, rootHandle, p string) (File, string, error) {
+	*h.handles = append(*h.handles, rootHandle)
+	return h.LocalFS.Open(ctx, root, rootHandle, p)
+}
+
+// A file is bound to the folder it was approved in, which is never read again
+// at a request.
+func TestMediaIsBoundToItsFolder(t *testing.T) {
+	namesOpenFiles(t)
+	f := newFixture(t)
+	c := f.show(t, "shots/hero.png")
+	var handles []string
+	f.h = NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return handleFS{handles: &handles}, nil })
+	want := rootHandlePath(f.root + "/shots")
+	if rec := f.get(c.ID + "/1/hero.png"); rec.Code != http.StatusOK || len(handles) != 1 || handles[0] != want {
+		t.Fatalf("as approved: %d, opened with the folders %q, want %q", rec.Code, handles, want)
+	}
+	f.media.byID[c.ID].Files[0].folder = rootHandlePath(f.root)
+	isMissing(t, "approved in another folder", f.get(c.ID+"/1/hero.png"))
+}
+
+// A folder that was a symlink when the user answered isn't what the file is
+// bound to, whenever the link comes and goes afterwards.
+func TestMediaFolderSwappedWhenApproved(t *testing.T) {
+	namesOpenFiles(t)
+	f := newFixture(t)
+	f.write(t, "shots/hero.png", "approved")
+	f.write(t, "outside/hero.png", "SECRET")
+	shots := filepath.Join(filepath.FromSlash(f.root), "shots")
+	link := func() {
+		if err := os.Rename(shots, shots+"-old"); err != nil {
+			t.Fatal(err)
+		}
+		testutil.Symlink(t, "outside", shots)
+	}
+	unlink := func() {
+		if err := os.Remove(shots); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(shots+"-old", shots); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func() Collection {
+		return f.media.Add(Collection{Server: LocalServer, Requester: "claude",
+			Files: []MediaFile{{Name: "hero.png", Kind: KindImage, Path: f.root + "/shots/hero.png"}}})
+	}
+	link()
+	c := add()
+	unlink()
+	beforeOpen = func(string) { link() }
+	t.Cleanup(func() { beforeOpen = nil })
+	isMissing(t, "swapped at the answer and at the open", f.get(c.ID+"/1/hero.png"))
+	beforeOpen = nil
+	unlink()
+	// Shown again with the folder in place, it is served.
+	if again := add(); again.ID != c.ID {
+		t.Fatalf("shown again: ID %q, want %q", again.ID, c.ID)
+	}
+	if rec := f.get(c.ID + "/1/hero.png"); rec.Code != http.StatusOK || rec.Body.String() != "approved" {
+		t.Errorf("shown again: %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// A folder made anew at the same path is the approved one: a build that
+// clears its output doesn't end the collection.
+func TestMediaInAFolderMadeAnew(t *testing.T) {
+	overBothMedia(t, func(t *testing.T, f *fixture) {
+		c := f.show(t, "shots/hero.png")
+		if err := os.RemoveAll(filepath.Join(filepath.FromSlash(f.root), "shots")); err != nil {
+			t.Fatal(err)
+		}
+		isMissing(t, "its folder deleted", f.get(c.ID+"/1/hero.png"))
+		f.write(t, "shots/hero.png", "new")
+		if rec := f.get(c.ID + "/1/hero.png"); rec.Code != http.StatusOK || rec.Body.String() != "new" {
+			t.Errorf("its folder made anew: %d %q", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// A file approved as Shots/Hero.png and stored as shots/hero.png is one file
+// where the file system ignores case.
+func TestMediaApprovedInAnotherCase(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "shots/hero.png", "hero")
+	real, err := LocalFS{}.RealPath(context.Background(), f.root+"/Shots/Hero.png")
+	if err != nil {
+		t.Skip("this file system tells case apart")
+	}
+	c := f.media.Add(Collection{Server: LocalServer, Requester: "claude",
+		Files: []MediaFile{{Name: "Hero.png", Kind: KindImage, Path: real}}})
+	if rec := f.get(c.ID + "/1/Hero.png"); rec.Code != http.StatusOK || rec.Body.String() != "hero" {
+		t.Errorf("%s: %d %q", real, rec.Code, rec.Body.String())
+	}
+}
+
+func TestSameName(t *testing.T) {
+	const composed, decomposed = "caf\u00e9.png", "cafe\u0301.png"
+	for _, tc := range []struct {
+		goos, opened, name string
+		want               bool
+	}{
+		{"linux", "hero.png", "hero.png", true},
+		{"linux", "hero.png", "Hero.png", false},
+		{"linux", decomposed, composed, false},
+		{"darwin", "hero.png", "Hero.png", true},
+		{"darwin", decomposed, composed, true},
+		{"darwin", "other.png", "hero.png", false},
+		{"windows", "hero.png", "Hero.PNG", true},
+		{"windows", decomposed, composed, false},
+		{"windows", "other.png", "hero.png", false},
+	} {
+		if got := sameName(tc.goos, tc.opened, tc.name); got != tc.want {
+			t.Errorf("sameName(%s, %q, %q) = %v", tc.goos, tc.opened, tc.name, got)
+		}
 	}
 }
 
