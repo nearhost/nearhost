@@ -841,3 +841,23 @@ func TestSwapBetweenAnswersIsRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestDocumentThatShrinksOnceOpenIsChanging(t *testing.T) {
+	f := newFixture(t)
+	client := inProcessSFTP(t, f.dir)
+	f.h = NewHandler(f.table, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
+	for _, name := range []string{"plan.md", "page.html"} {
+		f.write(t, name, strings.Repeat("words ", 100))
+		setSFTPCheckHook(t, func(stage string) {
+			if stage == "end" {
+				if err := os.Truncate(filepath.Join(f.root, name), 100); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		rec := f.askWith(t, WithTheme(context.Background(), Theme{Name: "paper", CSS: []byte("x")}), "GET", name)
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "keeps changing") {
+			t.Errorf("%s cut short: %d %q, want the page that says it keeps changing", name, rec.Code, rec.Body.String())
+		}
+	}
+}

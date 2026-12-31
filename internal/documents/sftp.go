@@ -144,6 +144,8 @@ func (f sftpFile) Stat() (fs.FileInfo, error) { return f.info, nil }
 // changing: on every try the file, or a folder on the way to it, changed in
 // size or modification time while it was checked. Nothing was read. It is
 // not fs.ErrNotExist, because the file is there.
+//
+// Reading a file whole gives it too, for one that became shorter once open.
 var ErrChanging = errors.New("the file or a folder above it keeps changing")
 
 // openTries is how many times Open opens and checks a file that changes

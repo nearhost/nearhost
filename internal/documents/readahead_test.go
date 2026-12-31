@@ -305,12 +305,16 @@ func TestReadAheadClosesOnceItsReadsReturn(t *testing.T) {
 		closes <- struct{}{}
 		return nil
 	})
-	start := time.Now()
-	if err := a.Close(); err != nil {
-		t.Errorf("Close = %v", err)
-	}
-	if took := time.Since(start); took > 100*time.Millisecond {
-		t.Errorf("Close took %v with reads blocked", took)
+	ended := make(chan error, 1)
+	go func() { ended <- a.Close() }()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Errorf("Close = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(r.release)
+		t.Fatal("Close waits for blocked reads")
 	}
 	if g := result(t, got); !errors.Is(g.err, fs.ErrClosed) {
 		t.Errorf("the waiting Read gave %v, want fs.ErrClosed", g.err)

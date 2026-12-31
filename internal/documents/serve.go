@@ -299,7 +299,7 @@ func sendFile(w http.ResponseWriter, r *http.Request, f File, name string, size 
 			w.WriteHeader(http.StatusOK)
 			return nil
 		}
-		head, err := io.ReadAll(io.LimitReader(f, markdownLimit+1))
+		head, err := readWhole(f)
 		if err != nil {
 			return err
 		}
@@ -342,6 +342,17 @@ func sendFile(w http.ResponseWriter, r *http.Request, f File, name string, size 
 	return stream(w, r, f, ctype)
 }
 
+// readWhole reads f to its end, or to a byte past markdownLimit. A file on a
+// server that ends before the size it was opened with (readAhead) is being
+// written, so it gives ErrChanging: part of a document isn't rendered.
+func readWhole(f File) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(f, markdownLimit+1))
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, ErrChanging
+	}
+	return b, err
+}
+
 // isHTML reports whether ctype is HTML's media type.
 func isHTML(ctype string) bool {
 	mt, _, err := mime.ParseMediaType(ctype)
@@ -363,7 +374,7 @@ func sendThemedHTML(w http.ResponseWriter, r *http.Request, f File, ctype string
 		w.WriteHeader(http.StatusOK)
 		return nil
 	}
-	doc, err := io.ReadAll(io.LimitReader(f, markdownLimit+1))
+	doc, err := readWhole(f)
 	if err != nil {
 		return err
 	}
