@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -284,43 +285,142 @@ func TestMediaChangedAfterApproval(t *testing.T) {
 	}
 }
 
+// swaps are what someone who writes in the root can put in the way of
+// p/shots/hero.png: a link in place of the file, its folder or the folder above
+// that, each leading to a hero.png of their own.
+var swaps = map[string]struct{ at, to string }{
+	"the file":            {"p/shots/hero.png", "other.png"},
+	"its folder":          {"p/shots", "outside"},
+	"the folder's parent": {"p", "outside"},
+}
+
+// showSwappable writes p/shots/hero.png and the files the swaps lead to, and
+// returns a function that adds a collection of it, as often as it is called.
+func showSwappable(t *testing.T, f *fixture) (add func() Collection) {
+	t.Helper()
+	f.write(t, "p/shots/hero.png", "approved")
+	for _, rel := range []string{"p/shots/other.png", "p/outside/hero.png", "outside/shots/hero.png"} {
+		f.write(t, rel, "SECRET")
+	}
+	return func() Collection {
+		return f.media.Add(Collection{Server: LocalServer, Requester: "claude",
+			Files: []MediaFile{{Name: "hero.png", Kind: KindImage, Path: f.root + "/p/shots/hero.png"}}})
+	}
+}
+
+// aside moves rel, below the root, out of the way.
+func (f *fixture) aside(t *testing.T, rel string) {
+	t.Helper()
+	p := filepath.Join(filepath.FromSlash(f.root), filepath.FromSlash(rel))
+	change(t, rel+" moved aside", func() error { return os.Rename(p, p+"-old") })
+}
+
+// back undoes aside, and removes the link at rel if there is one.
+func (f *fixture) back(t *testing.T, rel string) {
+	t.Helper()
+	p := filepath.Join(filepath.FromSlash(f.root), filepath.FromSlash(rel))
+	os.Remove(p)
+	change(t, rel+" moved back", func() error { return os.Rename(p+"-old", p) })
+}
+
+// link moves rel aside and puts a symlink to the relative path to there.
+func (f *fixture) link(t *testing.T, rel, to string) {
+	t.Helper()
+	f.aside(t, rel)
+	testutil.Symlink(t, to, filepath.Join(filepath.FromSlash(f.root), filepath.FromSlash(rel)))
+}
+
+// isApproved fails unless rec is the file showSwappable wrote.
+func isApproved(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusOK || rec.Body.String() != "approved" {
+		t.Errorf("%s: %d %q, want the approved file", what, rec.Code, rec.Body.String())
+	}
+}
+
 // The same swaps between the checks on the path and the open.
 func TestMediaSwappedBeforeTheOpenIsMissing(t *testing.T) {
-	for name, swap := range map[string]func(t *testing.T, shots string){
-		"the file": func(t *testing.T, shots string) {
-			hero := filepath.Join(shots, "hero.png")
-			if err := os.Remove(hero); err != nil {
-				t.Error(err)
-				return
-			}
-			testutil.Symlink(t, "other.png", hero)
-		},
-		"its folder": func(t *testing.T, shots string) {
-			if err := os.Rename(shots, shots+"-old"); err != nil {
-				t.Error(err)
-				return
-			}
-			testutil.Symlink(t, "outside", shots)
-		},
-	} {
+	for name, swap := range swaps {
 		t.Run(name, func(t *testing.T) {
 			overBothMedia(t, func(t *testing.T, f *fixture) {
-				c := f.show(t, "shots/hero.png")
-				f.write(t, "shots/other.png", "SECRET")
-				f.write(t, "outside/hero.png", "SECRET")
+				link := showSwappable(t, f)().ID + "/1/hero.png"
 				swapped := false
 				beforeOpen = func(string) {
 					swapped = true
-					swap(t, filepath.Join(filepath.FromSlash(f.root), "shots"))
+					f.link(t, swap.at, swap.to)
 				}
 				t.Cleanup(func() { beforeOpen = nil })
-				isMissing(t, name, f.get(c.ID+"/1/hero.png"))
+				isMissing(t, name, f.get(link))
 				if !swapped {
-					t.Error("nothing was swapped before the open")
+					t.Fatal("nothing was swapped before the open")
 				}
+				beforeOpen = nil
+				f.back(t, swap.at)
+				isApproved(t, name+" put back", f.get(link))
 			})
 		})
 	}
+}
+
+// Whatever is at the path while the user answers, or while the set is shown
+// again, the path is all that is approved: nothing else is served later, and
+// the approved file is once it is back.
+func TestMediaSwappedWhenApproved(t *testing.T) {
+	for name, swap := range swaps {
+		for _, away := range []string{"absent", "a link"} {
+			t.Run(name+" "+away, func(t *testing.T) {
+				overBothMedia(t, func(t *testing.T, f *fixture) {
+					add := showSwappable(t, f)
+					hide := func() {
+						if away == "absent" {
+							f.aside(t, swap.at)
+						} else {
+							f.link(t, swap.at, swap.to)
+						}
+					}
+					hide()
+					c := add()
+					link := c.ID + "/1/hero.png"
+					isMissing(t, "while approved", f.get(link))
+					f.back(t, swap.at)
+					isApproved(t, "put back", f.get(link))
+
+					beforeOpen = func(string) { f.link(t, swap.at, swap.to) }
+					t.Cleanup(func() { beforeOpen = nil })
+					isMissing(t, "swapped again before the open", f.get(link))
+					beforeOpen = nil
+					f.back(t, swap.at)
+
+					hide()
+					if again := add(); again.ID != c.ID || !slices.Equal(again.Files, c.Files) {
+						t.Errorf("shown again while swapped: %+v, want %+v", again, c)
+					}
+					isMissing(t, "shown again while swapped", f.get(link))
+					f.back(t, swap.at)
+					isApproved(t, "put back after it was shown again", f.get(link))
+				})
+			})
+		}
+	}
+}
+
+// Only the file is opened, so a folder that can be searched but not listed is
+// no obstacle.
+func TestMediaInAFolderThatCannotBeListed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("folder permission bits are Unix only")
+	}
+	overBothMedia(t, func(t *testing.T, f *fixture) {
+		c := f.show(t, "shots/hero.png")
+		shots := f.root + "/shots"
+		if err := os.Chmod(shots, 0o311); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(shots, 0o755) })
+		if rec := f.get(c.ID + "/1/hero.png"); rec.Code != http.StatusOK {
+			t.Errorf("%d %q", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 // A folder put in the file's place once it was checked is no file, though it
@@ -340,87 +440,6 @@ func TestMediaReplacedByAFolderBeforeTheOpenIsMissing(t *testing.T) {
 		t.Cleanup(func() { beforeOpen = nil })
 		isMissing(t, "a folder at hero.png", f.get(c.ID+"/1/hero.png"))
 	})
-}
-
-// namesOpenFiles skips the test where the system can't name an open file, so
-// no folder is kept.
-func namesOpenFiles(t *testing.T) {
-	t.Helper()
-	switch runtime.GOOS {
-	case "linux", "darwin", "windows":
-	default:
-		t.Skip("this system can't name an open file")
-	}
-}
-
-// handleFS records the folder handle each Open was given.
-type handleFS struct {
-	LocalFS
-	handles *[]string
-}
-
-func (h handleFS) Open(ctx context.Context, root, rootHandle, p string) (File, string, error) {
-	*h.handles = append(*h.handles, rootHandle)
-	return h.LocalFS.Open(ctx, root, rootHandle, p)
-}
-
-// A file is bound to the folder it was approved in, which is never read again
-// at a request.
-func TestMediaIsBoundToItsFolder(t *testing.T) {
-	namesOpenFiles(t)
-	f := newFixture(t)
-	c := f.show(t, "shots/hero.png")
-	var handles []string
-	f.h = NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return handleFS{handles: &handles}, nil })
-	want := rootHandlePath(f.root + "/shots")
-	if rec := f.get(c.ID + "/1/hero.png"); rec.Code != http.StatusOK || len(handles) != 1 || handles[0] != want {
-		t.Fatalf("as approved: %d, opened with the folders %q, want %q", rec.Code, handles, want)
-	}
-	f.media.byID[c.ID].Files[0].folder = rootHandlePath(f.root)
-	isMissing(t, "approved in another folder", f.get(c.ID+"/1/hero.png"))
-}
-
-// A folder that was a symlink when the user answered isn't what the file is
-// bound to, whenever the link comes and goes afterwards.
-func TestMediaFolderSwappedWhenApproved(t *testing.T) {
-	namesOpenFiles(t)
-	f := newFixture(t)
-	f.write(t, "shots/hero.png", "approved")
-	f.write(t, "outside/hero.png", "SECRET")
-	shots := filepath.Join(filepath.FromSlash(f.root), "shots")
-	link := func() {
-		if err := os.Rename(shots, shots+"-old"); err != nil {
-			t.Fatal(err)
-		}
-		testutil.Symlink(t, "outside", shots)
-	}
-	unlink := func() {
-		if err := os.Remove(shots); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(shots+"-old", shots); err != nil {
-			t.Fatal(err)
-		}
-	}
-	add := func() Collection {
-		return f.media.Add(Collection{Server: LocalServer, Requester: "claude",
-			Files: []MediaFile{{Name: "hero.png", Kind: KindImage, Path: f.root + "/shots/hero.png"}}})
-	}
-	link()
-	c := add()
-	unlink()
-	beforeOpen = func(string) { link() }
-	t.Cleanup(func() { beforeOpen = nil })
-	isMissing(t, "swapped at the answer and at the open", f.get(c.ID+"/1/hero.png"))
-	beforeOpen = nil
-	unlink()
-	// Shown again with the folder in place, it is served.
-	if again := add(); again.ID != c.ID {
-		t.Fatalf("shown again: ID %q, want %q", again.ID, c.ID)
-	}
-	if rec := f.get(c.ID + "/1/hero.png"); rec.Code != http.StatusOK || rec.Body.String() != "approved" {
-		t.Errorf("shown again: %d %q", rec.Code, rec.Body.String())
-	}
 }
 
 // A folder made anew at the same path is the approved one: a build that
@@ -455,58 +474,13 @@ func TestMediaApprovedInAnotherCase(t *testing.T) {
 	}
 }
 
-func TestSameName(t *testing.T) {
-	const composed, decomposed = "caf\u00e9.png", "cafe\u0301.png"
-	for _, tc := range []struct {
-		goos, opened, name string
-		want               bool
-	}{
-		{"linux", "hero.png", "hero.png", true},
-		{"linux", "hero.png", "Hero.png", false},
-		{"linux", decomposed, composed, false},
-		{"darwin", "hero.png", "Hero.png", true},
-		{"darwin", decomposed, composed, true},
-		{"darwin", "other.png", "hero.png", false},
-		{"windows", "hero.png", "Hero.PNG", true},
-		{"windows", decomposed, composed, false},
-		{"windows", "other.png", "hero.png", false},
-	} {
-		if got := sameName(tc.goos, tc.opened, tc.name); got != tc.want {
-			t.Errorf("sameName(%s, %q, %q) = %v", tc.goos, tc.opened, tc.name, got)
-		}
-	}
-}
-
-// elsewhereFS says of every file it opens that it was at rel below the root.
-type elsewhereFS struct {
-	LocalFS
-	rel string
-}
-
-func (e elsewhereFS) Open(ctx context.Context, root, rootHandle, p string) (File, string, error) {
-	f, _, err := e.LocalFS.Open(ctx, root, rootHandle, p)
-	return f, e.rel, err
-}
-
-// Open's answer about the file it opened counts, not the path asked for: a
-// file beside the approved one is in the same folder, and is refused.
-func TestMediaOpenedElsewhereIsMissing(t *testing.T) {
-	f := newFixture(t)
-	c := f.show(t, "hero.png")
-	for rel, want := range map[string]int{"hero.png": 200, "other.png": 404, "sub/hero.png": 404, "id_ed25519": 404} {
-		f.h = NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return elsewhereFS{rel: rel}, nil })
-		if rec := f.get(c.ID + "/1/hero.png"); rec.Code != want {
-			t.Errorf("opened at %s: %d, want %d", rel, rec.Code, want)
-		}
-	}
-}
-
 // The table holds only media, but a file is judged again when it is served.
 func TestCollectionServesOnlyMedia(t *testing.T) {
 	f := newFixture(t)
 	f.write(t, "id_ed25519", "SECRET")
 	f.write(t, "page.html", "SECRET")
-	for _, name := range []string{"id_ed25519", "page.html"} {
+	f.write(t, ".hero.png", "SECRET")
+	for _, name := range []string{"id_ed25519", "page.html", ".hero.png"} {
 		c := f.media.Add(Collection{Server: "local", Requester: "claude",
 			Files: []MediaFile{{Name: "hero.png", Kind: KindImage, Path: f.root + "/" + name}}})
 		isMissing(t, name, f.get(c.ID+"/1/hero.png"))

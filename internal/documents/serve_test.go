@@ -55,6 +55,14 @@ func (f fakeFS) Open(ctx context.Context, root, rootHandle, p string) (File, str
 	return f.LocalFS.Open(ctx, root, rootHandle, p)
 }
 
+// OpenAt fails with f.err when it is set.
+func (f fakeFS) OpenAt(ctx context.Context, p string) (File, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.LocalFS.OpenAt(ctx, p)
+}
+
 // fixture is a tree on disk served by a handler.
 type fixture struct {
 	dir, root string

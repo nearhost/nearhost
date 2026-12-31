@@ -60,6 +60,11 @@ func (v volumeFS) Open(ctx context.Context, root, rootHandle, p string) (File, s
 	return v.FS.Open(ctx, serverPath(root), rootHandle, serverPath(p))
 }
 
+// OpenAt is SFTPFS's, with the server's spelling of the volume.
+func (v volumeFS) OpenAt(ctx context.Context, p string) (File, error) {
+	return v.FS.OpenAt(ctx, serverPath(p))
+}
+
 // Home is SFTPFS's, with the volume spelt as the documents package does.
 func (v volumeFS) Home(ctx context.Context) (string, error) {
 	got, err := v.FS.Home(ctx)

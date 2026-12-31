@@ -129,6 +129,12 @@ func (f sftpFS) Open(ctx context.Context, root, _, p string) (File, string, erro
 	return r, rel, nil
 }
 
+// OpenAt is Open with p's folder as the root, which checks every element of p.
+func (f sftpFS) OpenAt(ctx context.Context, p string) (File, error) {
+	file, _, err := f.Open(ctx, path.Dir(p), "", p)
+	return file, err
+}
+
 // sftpFile is a file open over SFTP, read ahead of its reader, with the
 // information compareOpened read from its handle.
 type sftpFile struct {

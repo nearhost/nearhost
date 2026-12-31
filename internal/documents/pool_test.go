@@ -186,6 +186,22 @@ func TestPoolIdle(t *testing.T) {
 }
 
 func TestPoolKeepsAnOpenFile(t *testing.T) {
+	for name, open := range map[string]func(ctx context.Context, fsys FS, dir string) (File, error){
+		"Open": func(ctx context.Context, fsys FS, dir string) (File, error) {
+			f, _, err := fsys.Open(ctx, dir, rootHandlePath(dir), dir+"/pool_test.go")
+			return f, err
+		},
+		"OpenAt": func(ctx context.Context, fsys FS, dir string) (File, error) {
+			return fsys.OpenAt(ctx, dir+"/pool_test.go")
+		},
+	} {
+		t.Run(name, func(t *testing.T) { keepsAnOpenFile(t, open) })
+	}
+}
+
+// keepsAnOpenFile checks that the pool keeps its client while the file open
+// opens, in the resolved folder dir, is open.
+func keepsAnOpenFile(t *testing.T, open func(ctx context.Context, fsys FS, dir string) (File, error)) {
 	d := &dialer{}
 	p := newTestPool(t, d, 50*time.Millisecond)
 	ctx := context.Background()
@@ -201,7 +217,7 @@ func TestPoolKeepsAnOpenFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, _, err := fsys.Open(ctx, wd, rootHandlePath(wd), wd+"/pool_test.go")
+	f, err := open(ctx, fsys, wd)
 	if err != nil {
 		t.Fatal(err)
 	}

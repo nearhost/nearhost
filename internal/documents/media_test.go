@@ -163,33 +163,6 @@ func TestCollectionsRemoveAndPrune(t *testing.T) {
 	}
 }
 
-// Only Add binds a file to a folder, and the same set again keeps the first.
-func TestCollectionsAddKeepsTheFirstFolder(t *testing.T) {
-	namesOpenFiles(t)
-	f := newFixture(t)
-	f.write(t, "1.png", "x")
-	tbl := newTestCollections()
-	files := mediaFiles(f.root + "/1.png")
-	files[0].folder = "a caller's"
-	add := func(server string) Collection {
-		return tbl.Add(Collection{Server: server, Requester: "claude", Files: files})
-	}
-	want := rootHandlePath(f.root)
-	c := add(LocalServer)
-	if got := c.Files[0].folder; got != want {
-		t.Errorf("bound to %q, want %q", got, want)
-	}
-	if got := add("leto").Files[0].folder; got != "" {
-		t.Errorf("on a server, bound to %q, want none", got)
-	}
-	for first, want := range map[string]string{"/first": "/first", "": want, swappedFolder: want} {
-		tbl.byID[c.ID].Files[0].folder = first
-		if got := add(LocalServer); got.ID != c.ID || got.Files[0].folder != want {
-			t.Errorf("again after %q: bound to %q, want %q", first, got.Files[0].folder, want)
-		}
-	}
-}
-
 // Agents show the same set and others at once, while requests read the table
 // and change what they got.
 func TestCollectionsAtOnce(t *testing.T) {

@@ -5,12 +5,9 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
-
-	"golang.org/x/text/unicode/norm"
 )
 
 // The policies of a collection's files, for one opened by itself. An SVG is a
@@ -95,50 +92,29 @@ func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request, server stri
 	if err != nil {
 		return err
 	}
-	if _, ok := MediaKindOf(real); !ok || !info.Mode().IsRegular() {
+	name := path.Base(real)
+	if _, ok := MediaKindOf(name); !ok || strings.HasPrefix(name, ".") || !info.Mode().IsRegular() {
 		return fs.ErrNotExist
 	}
 	if beforeOpen != nil {
 		beforeOpen(real)
 	}
-	// The file or its folder may have been swapped since the checks above, so
-	// they are applied again to the file Open opened. On the laptop Open names
-	// it from the open file and refuses one outside the folder the file was
-	// approved in. On a server, and where the system can't name a file or the
-	// folder couldn't be opened, the name is only real's, and Open has checked
-	// that the file at real is the one it opened.
-	file, opened, err := fsys.Open(ctx, folderOf(real), f.folder, real)
+	// The file, or a folder above it, may have been swapped since the checks
+	// above. OpenAt answers for the file it opened: the one at real, or none.
+	file, err := fsys.OpenAt(ctx, real)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	if !sameName(runtime.GOOS, opened, path.Base(real)) {
-		return fs.ErrNotExist
-	}
 	if info, err = file.Stat(); err != nil {
 		return err
 	}
 	if !info.Mode().IsRegular() {
 		return fs.ErrNotExist
 	}
-	ext, csp := strings.ToLower(path.Ext(opened)), mediaCSP
+	ext, csp := strings.ToLower(path.Ext(name)), mediaCSP
 	if ext == ".svg" {
 		csp = svgCSP
 	}
 	return streamCSP(w, r, file, assetTypes[ext], csp)
-}
-
-// sameName reports whether opened, the name goos gives for an open file, is
-// that of the file approved as name. The system gives the name as stored, and
-// macOS and Windows open a file by it in another case, and macOS in another
-// Unicode form, so there those are the same name. On a macOS volume that tells
-// case apart, two files in one folder may pass for each other here.
-func sameName(goos, opened, name string) bool {
-	switch goos {
-	case "windows":
-		return strings.EqualFold(opened, name)
-	case "darwin":
-		return strings.EqualFold(norm.NFC.String(opened), norm.NFC.String(name))
-	}
-	return opened == name
 }

@@ -283,6 +283,12 @@ func (f pooledFS) Open(ctx context.Context, root, rootHandle, p string) (File, s
 	return o.r, o.rel, err
 }
 
+// OpenAt opens the file at p on the server, and holds the client as Open does.
+func (f pooledFS) OpenAt(ctx context.Context, p string) (File, error) {
+	return use(ctx, f, func(fsys FS) (File, error) { return fsys.OpenAt(ctx, p) },
+		func(r File, release func()) File { return &heldFile{File: r, release: release} })
+}
+
 // openedFile is what FS.Open returns, as one value.
 type openedFile struct {
 	r   File

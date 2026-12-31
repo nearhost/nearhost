@@ -930,3 +930,94 @@ func TestDocumentThatShrinksOnceOpenIsChanging(t *testing.T) {
 		}
 	}
 }
+
+func TestSameOpened(t *testing.T) {
+	const composed, decomposed = "/a/caf\u00e9.png", "/a/cafe\u0301.png"
+	for _, tc := range []struct {
+		goos, opened, p string
+		want            bool
+	}{
+		{"linux", "/a/hero.png", "/a/hero.png", true},
+		{"linux", "/a/hero.png", "/a/Hero.png", false},
+		{"linux", "/a/hero.png (deleted)", "/a/hero.png", false},
+		{"linux", "/outside/hero.png", "/a/hero.png", false},
+		{"linux", decomposed, composed, false},
+		{"darwin", "/A/hero.png", "/a/Hero.png", true},
+		{"darwin", decomposed, composed, true},
+		{"darwin", "/a/other.png", "/a/hero.png", false},
+		{"darwin", "/Users/x/hero.png", "/System/Volumes/Data/Users/x/hero.png", true},
+		{"darwin", "/Users/y/hero.png", "/System/Volumes/Data/Users/x/hero.png", false},
+		{"darwin", "/System/Volumes/Data/Users/x/hero.png", "/Users/x/hero.png", false},
+		{"windows", `\\?\C:\a\hero.png`, "C:/a/Hero.PNG", true},
+		{"windows", `\\?\C:\outside\hero.png`, "C:/a/hero.png", false},
+		{"windows", `\\?\UNC\srv\share\hero.png`, "//srv/share/hero.png", true},
+		{"windows", `\\?\D:\work\a\hero.png`, "Z:/a/hero.png", false},
+		{"windows", `\\?\D:\work\a\hero.png`, onDrive(`\\?\D:\work`, "/a/hero.png"), true},
+		{"windows", `\\?\D:\work\outside\hero.png`, onDrive(`\\?\D:\work`, "/a/hero.png"), false},
+		{"windows", `\\?\D:\a\hero.png`, onDrive(`\\?\D:\`, "/a/hero.png"), true},
+	} {
+		if got := sameOpened(tc.goos, tc.opened, tc.p); got != tc.want {
+			t.Errorf("sameOpened(%s, %q, %q) = %v", tc.goos, tc.opened, tc.p, got)
+		}
+	}
+}
+
+// The path decides, not the file: the same file by a link's path is refused.
+func TestLocalOpenAt(t *testing.T) {
+	dir, p := openTree(t)
+	f, err := LocalFS{}.OpenAt(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	swapNotes(t, dir)
+	if f, err := (LocalFS{}).OpenAt(context.Background(), p); !errors.Is(err, fs.ErrNotExist) {
+		if f != nil {
+			f.Close()
+		}
+		t.Errorf("through a link: err = %v, want fs.ErrNotExist", err)
+	}
+}
+
+// The name the system gives decides, not the file's identity: a hard link to
+// the file at p, opened by its own path, is the same file and isn't at p. A
+// check by identity can be beaten by a folder swapped in a loop.
+func TestOpenedAtGoesByTheName(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux is sure to name a hard link by the path it was opened by")
+	}
+	dir, p := openTree(t)
+	other := dir + "/outside/link.md"
+	if err := os.Link(p, other); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if !sameFileAt(f, p) || openedAt(f, p) {
+		t.Errorf("sameFileAt %v, openedAt %v; want true, false", sameFileAt(f, p), openedAt(f, p))
+	}
+	if !openedAt(f, other) {
+		t.Error("the link isn't at its own path")
+	}
+}
+
+// macOS serves a file whose path is spelled through its data volume.
+func TestLocalOpenAtOnTheDataVolume(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	_, p := openTree(t)
+	if _, err := os.Stat(dataVolume + p); err != nil {
+		t.Skipf("the temporary folder isn't on the data volume: %v", err)
+	}
+	f, err := LocalFS{}.OpenAt(context.Background(), dataVolume+p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	opened, err := openedPath(f.(*os.File))
+	t.Logf("%s is open as %s, %v", dataVolume+p, opened, err)
+}
