@@ -14,8 +14,7 @@ type Resolved struct {
 }
 
 // Shower serves the documents agents ask to show. The documents package
-// answers it, adapted by the caller, so agentapi needs neither it nor the
-// engine.
+// answers it, adapted by the caller, so agentapi needs no engine.
 type Shower interface {
 	// Resolve finds the document at path on origin's machine and the tree
 	// it is shown from, applying the root rules to root. Its error wraps
@@ -76,42 +75,11 @@ type DocRequest struct {
 	Expires time.Time
 }
 
-// docRecord is a document request and what became of it. done is closed
-// when it leaves StatePending.
+// docRecord is a document request and what became of it. Its granted is the
+// valid token it came with, to whose grant Always allow adds Root.
 type docRecord struct {
 	DocRequest
-	// prompted is set for a request shown to the reviewer; one that opens
-	// without asking does not count against maxPending.
-	prompted bool
-	// shown is set while the reviewer has been shown it and not yet told
-	// it ended.
-	shown bool
-	// opening is set while Shower.Show runs for it. It does not expire
-	// meanwhile, and can't be answered again.
-	opening bool
-	state   State
-	reason  string
-	url     string
-	// inBrowser is whether the core opened the document in a browser on
-	// its machine, as Shower.Show said when it showed it.
-	inBrowser bool
-	// netURL is url at the page's network address, "" when the core is
-	// not networked.
-	netURL string
-	// token is the Always allow token, until the agent has read it.
-	token string
-	// granted is the valid token a prompted request came with, kept while
-	// it waits so that Always allow adds Root to that token's grant, which
-	// the agent keeps, rather than giving it a new one.
-	granted string
-	// held is set when a No to another of its origin's requests ended it.
-	held bool
-	seq  uint64 // creation order, for lists
-	// opened is the order the request opened in, among all document
-	// requests, so the latest open one is the one shown last.
-	opened uint64
-	ended  time.Time
-	done   chan struct{}
+	showing
 }
 
 // documenting reports whether this server has documents.
@@ -133,14 +101,15 @@ func (s *Server) documenting() bool {
 // waiting wraps ErrPassEnded, and one for a request this answer ended
 // because it could not show it wraps ErrNotOpened too. An answer while
 // another still opens the request wraps ErrBeingAnswered. A No to a
-// waiting request refuses its origin's next document requests for backoff,
-// and ends its other prompts as held back; AnswerClose does neither.
+// waiting request refuses its origin's next document and media requests for
+// backoff, and ends its other prompts for either as held back; AnswerClose
+// does neither.
 func (s *Server) AnswerDocument(ctx context.Context, id string, a Answer) error {
 	if !s.documenting() {
 		return errors.New("this nearhost has no documents")
 	}
 	s.mu.Lock()
-	s.sweepDocsLocked()
+	s.sweepShowsLocked()
 	r := s.docs[id]
 	no := a == AnswerNo || a == AnswerClose
 	switch {
@@ -159,15 +128,14 @@ func (s *Server) AnswerDocument(ctx context.Context, id string, a Answer) error 
 		return passEnded{fmt.Errorf("the request for %s has ended: %s", r.Doc, state)}
 	case a == AnswerAlways && !r.CanAlways:
 		s.mu.Unlock()
-		return fmt.Errorf("%s can't be always allowed, as it didn't say which tool it is", r.Requester)
+		return cantAlways(r.Requester)
 	case a == AnswerClose:
-		s.endDocLocked(r, StateDeclined, closedReason)
+		s.endShowLocked(&r.showing, r.ID, StateDeclined, closedReason)
 		s.mu.Unlock()
 		return nil
 	case a == AnswerNo:
-		s.endDocLocked(r, StateDeclined, "")
-		s.refuseLocked(r.Origin, kindDocument)
-		s.holdDocsLocked(r.Origin)
+		s.endShowLocked(&r.showing, r.ID, StateDeclined, "")
+		s.refuseShowsLocked(r.Origin, kindDocument)
 		s.mu.Unlock()
 		return nil
 	}
@@ -180,7 +148,7 @@ func (s *Server) AnswerDocument(ctx context.Context, id string, a Answer) error 
 	if err != nil {
 		s.mu.Lock()
 		r.opening = false
-		s.endDocLocked(r, StateDeclined, err.Error())
+		s.endShowLocked(&r.showing, r.ID, StateDeclined, err.Error())
 		s.mu.Unlock()
 		return passEnded{notOpened{err}}
 	}
@@ -193,7 +161,7 @@ func (s *Server) AnswerDocument(ctx context.Context, id string, a Answer) error 
 
 	s.mu.Lock()
 	r.opening = false
-	s.openDocLocked(r, url, netURL, token, opened)
+	s.openShowLocked(&r.showing, r.ID, url, netURL, token, opened)
 	s.mu.Unlock()
 	if allowErr != nil {
 		return fmt.Errorf("%s is open, but %w", r.Doc, allowNotSaved(allowErr))
@@ -216,52 +184,6 @@ func (s *Server) allowDoc(r *docRecord, granted string) (string, error) {
 	return s.opts.DocGrants.Allow(r.Origin, r.Requester, r.Root)
 }
 
-// endDocLocked ends a pending request, unless it has already ended.
-func (s *Server) endDocLocked(r *docRecord, state State, reason string) {
-	if r.state != StatePending {
-		return
-	}
-	r.state, r.reason, r.ended, r.granted = state, reason, s.opts.Now(), ""
-	close(r.done)
-	s.endedLocked(&r.shown, r.ID)
-}
-
-// holdDocsLocked ends origin's document prompts still waiting for the
-// user, as the user's No to one of them holds the rest back: see backoff.
-// One being shown is left alone.
-func (s *Server) holdDocsLocked(origin string) {
-	for _, r := range s.docs {
-		if r.Origin == origin && r.prompted && r.state == StatePending && !r.opening {
-			r.held = true
-			s.endDocLocked(r, StateDeclined, heldReason(kindDocument))
-		}
-	}
-}
-
-// openDocLocked records a pending request as open at url, and at netURL on
-// the network, and whether the core opened it in a browser (inBrowser). An
-// open record counts as ended when it opened, for sweeping.
-func (s *Server) openDocLocked(r *docRecord, url, netURL, token string, inBrowser bool) {
-	if r.state != StatePending {
-		return
-	}
-	s.docOpens++
-	r.state, r.url, r.netURL, r.token, r.ended, r.opened = StateOpen, url, netURL, token, s.opts.Now(), s.docOpens
-	r.inBrowser, r.granted = inBrowser, ""
-	close(r.done)
-	s.endedLocked(&r.shown, r.ID)
-}
-
-// expireDocLocked ends a pending request whose time has passed, unless it
-// is being shown.
-func (s *Server) expireDocLocked(r *docRecord) {
-	if r.state == StatePending && !r.opening && !s.opts.Now().Before(r.Expires) {
-		r.state, r.ended, r.granted = StateExpired, r.Expires, ""
-		close(r.done)
-		s.endedLocked(&r.shown, r.ID)
-	}
-}
-
 // sweepDocsLocked expires requests and forgets those that ended long enough
 // ago, except the latest open one of each tree, which GET /v1/documents
 // lists while its tree is served. It keeps that one whether or not the tree
@@ -271,7 +193,7 @@ func (s *Server) sweepDocsLocked() {
 	now := s.opts.Now()
 	latest := s.latestDocsLocked()
 	for id, r := range s.docs {
-		s.expireDocLocked(r)
+		s.expireShowLocked(&r.showing, r.ID, r.Expires)
 		if r.state != StatePending && now.Sub(r.ended) >= keep && latest[treeOf(r)] != r {
 			delete(s.docs, id)
 		}

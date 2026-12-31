@@ -185,6 +185,12 @@ type docEnv struct {
 // and apollo's sockets.
 func newDocServer(t *testing.T, review bool) *docEnv {
 	t.Helper()
+	return newDocServerWith(t, review, func(*Options) {})
+}
+
+// newDocServerWith is newDocServer with its options changed by change.
+func newDocServerWith(t *testing.T, review bool, change func(*Options)) *docEnv {
+	t.Helper()
 	e := &docEnv{
 		r:  &fakeReviewer{},
 		sh: &fakeShower{served: map[[2]string]string{}},
@@ -192,11 +198,13 @@ func newDocServer(t *testing.T, review bool) *docEnv {
 		pg: &fakeGrants{tokens: map[[2]string]string{}},
 		c:  &clock{now: time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)},
 	}
-	e.s = New(Options{
+	opts := Options{
 		ID: "laptop-id", Laptop: "dev@laptop", Source: fakeSource{"apollo": apollo},
 		Passer: &fakePasser{live: map[string]Passthrough{}, taken: map[int]bool{}}, Grants: e.pg,
 		Shower: e.sh, DocGrants: e.g, Now: e.c.Now,
-	})
+	}
+	change(&opts)
+	e.s = New(opts)
 	if review {
 		e.s.SetReviewer(e.r)
 	}

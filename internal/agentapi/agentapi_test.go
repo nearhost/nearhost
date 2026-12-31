@@ -58,6 +58,9 @@ type fakeReviewer struct {
 	shown  [][3]string // origin, requester, doc
 	// shownURLs are the addresses of shown.
 	shownURLs []string
+	media     []MediaRequest
+	// shownMedia are the collections shown without asking.
+	shownMedia []ShownMedia
 	// log is "review <id>" for each Review*, and "ended <id>" for each
 	// Ended, in the order they came.
 	log []string
@@ -126,6 +129,31 @@ func (f *fakeReviewer) shownDocs() [][3]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([][3]string(nil), f.shown...)
+}
+
+func (f *fakeReviewer) ReviewMedia(r MediaRequest) {
+	f.mu.Lock()
+	f.media = append(f.media, r)
+	f.logLocked("review", r.ID)
+	f.mu.Unlock()
+}
+
+func (f *fakeReviewer) ShownMedia(m ShownMedia) {
+	f.mu.Lock()
+	f.shownMedia = append(f.shownMedia, m)
+	f.mu.Unlock()
+}
+
+func (f *fakeReviewer) mediaPrompts() []MediaRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]MediaRequest(nil), f.media...)
+}
+
+func (f *fakeReviewer) shownSets() []ShownMedia {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]ShownMedia(nil), f.shownMedia...)
 }
 
 func (f *fakeReviewer) ReviewPassthrough(r PassRequest) {

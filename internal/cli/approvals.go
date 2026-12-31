@@ -45,7 +45,8 @@ type approvals struct {
 	// nor call the queue. It is set when onAdd is.
 	onEnd func()
 	// onOpened and onShown, when set, are told what Opened and Shown are, as
-	// onAdd is told of a request: they must not block either.
+	// onAdd is told of a request: they must not block either. onShown is told
+	// of shown media too, with the collection's name as doc.
 	onOpened func(agentapi.Passthrough)
 	onShown  func(requester, doc, url string)
 
@@ -80,6 +81,11 @@ func (q *approvals) ReviewDocument(r agentapi.DocRequest) {
 	q.add(control.Approval{ID: r.ID, Doc: &r}, r.Expires)
 }
 
+// ReviewMedia queues a request to show media.
+func (q *approvals) ReviewMedia(r agentapi.MediaRequest) {
+	q.add(control.Approval{ID: r.ID, Media: &r}, r.Expires)
+}
+
 // Opened tells the clients of a passthrough that opened without asking.
 // Nothing waits on it, so nothing is queued.
 func (q *approvals) Opened(p agentapi.Passthrough) {
@@ -94,6 +100,16 @@ func (q *approvals) Shown(origin, requester, doc, url string) {
 	q.publish(control.Envelope{Kind: control.KindShown, Shown: &control.Shown{Origin: origin, Requester: requester, Doc: doc}})
 	if q.onShown != nil {
 		q.onShown(requester, doc, url)
+	}
+}
+
+// ShownMedia tells the clients of media shown without asking.
+func (q *approvals) ShownMedia(m agentapi.ShownMedia) {
+	q.publish(control.Envelope{Kind: control.KindShown, Shown: &control.Shown{
+		Origin: m.Origin, Requester: m.Requester, Doc: m.Name, Media: &control.ShownCollection{ID: m.ID, Files: m.Files},
+	}})
+	if q.onShown != nil {
+		q.onShown(m.Requester, m.Name, m.URL)
 	}
 }
 
@@ -220,11 +236,29 @@ func approvalSummary(a control.Approval) string {
 		return fmt.Sprintf("%s %s asks to open port %d", tui.RequesterName(a.Pass.Requester), onOrigin(a.Pass.Origin), a.Pass.Remote)
 	case a.Doc != nil:
 		return fmt.Sprintf("%s %s asks to show %s", tui.RequesterName(a.Doc.Requester), onOrigin(a.Doc.Origin), printable(a.Doc.Doc))
+	case a.Media != nil:
+		return fmt.Sprintf("%s %s asks to show %s", tui.RequesterName(a.Media.Requester), onOrigin(a.Media.Origin), mediaSummary(a.Media))
 	case a.Proposal != nil:
 		return fmt.Sprintf("A coding agent %s proposes adding %s", onOrigin(a.Proposal.Origin), printable(config.Project{Server: a.Proposal.Origin, Path: a.Proposal.Path}.ShownPath()))
 	}
-	// The queue only holds the three kinds; an approval of none asks nothing.
+	// The queue only holds the four kinds; an approval of none asks nothing.
 	return "A coding agent asks for something"
+}
+
+// mediaSummary is what r asks to show: its title with the number of files,
+// or without a title its file, or how many it has.
+func mediaSummary(r *agentapi.MediaRequest) string {
+	files := fmt.Sprintf("%d files", len(r.Files))
+	if len(r.Files) == 1 {
+		files = "1 file"
+	}
+	switch {
+	case r.Title != "":
+		return fmt.Sprintf("%s (%s)", printable(r.Title), files)
+	case len(r.Files) == 1:
+		return printable(r.Files[0].Name)
+	}
+	return files
 }
 
 // onOrigin names the machine a request came from in a sentence, as the

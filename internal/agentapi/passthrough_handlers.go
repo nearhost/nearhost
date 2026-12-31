@@ -290,7 +290,7 @@ func (s *Server) heldLocked(w http.ResponseWriter, origin string, req passBody, 
 	return false
 }
 
-// pendingReply is the 202 for the passthrough or document request id,
+// pendingReply is the 202 for the passthrough, document or media request id,
 // which waits until expires, with the link to answer it on Nearhost's page
 // at page when there is one.
 func pendingReply(id string, expires time.Time, page pages) map[string]any {

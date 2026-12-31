@@ -165,7 +165,7 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 
 	page := s.pageURL()
 	s.mu.Lock()
-	s.sweepDocsLocked()
+	s.sweepShowsLocked()
 	for allowed {
 		rec := s.reopenLocked(o, req.Requester, res)
 		if rec == nil {
@@ -179,17 +179,10 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		// It is being shown: its answer is this one's too, unless Show
 		// fails, when this one shows it again.
-		done, waiting := rec.done, s.reopenWaiting
-		s.mu.Unlock()
-		if waiting != nil {
-			waiting()
-		}
-		select {
-		case <-done:
-		case <-r.Context().Done():
+		if !s.awaitShowLocked(r.Context(), &rec.showing) {
+			s.mu.Unlock()
 			return
 		}
-		s.mu.Lock()
 	}
 	// Past maxFreeOpens the user is asked, as a loop with a token or in a
 	// served tree could otherwise open tab after tab.
@@ -216,34 +209,22 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 			s.mu.Unlock()
 			return
 		}
-		if reviewer == nil {
+		if status, m := s.cannotAskLocked(o); m != nil {
 			s.mu.Unlock()
-			fail(w, http.StatusConflict, s.noReviewer())
-			return
-		}
-		if n := s.docPromptsLocked(o); n >= maxPending {
-			s.mu.Unlock()
-			fail(w, http.StatusTooManyRequests, report.Errorf(report.AgentTooManyWaiting, "%d document requests are already waiting for approval; wait for them first", n))
+			fail(w, status, m)
 			return
 		}
 	}
 	if allowed {
 		granted = "" // only a prompt's answer needs it
 	}
-	s.docSeq++
 	rec := &docRecord{
 		DocRequest: DocRequest{
 			ID: newID(), Origin: o, Requester: req.Requester, Session: req.Session, Label: req.Label,
 			Root: res.Root, Doc: res.Doc, CanAlways: req.Requester != RequesterUnknown,
 			NewRoot: newRoot && !allowed, Expires: s.opts.Now().Add(expiry),
 		},
-		granted:  granted,
-		prompted: !allowed,
-		shown:    !allowed,
-		opening:  allowed,
-		state:    StatePending,
-		seq:      s.docSeq,
-		done:     make(chan struct{}),
+		showing: s.newShowingLocked(!allowed, granted),
 	}
 	s.docs[rec.ID] = rec
 	if !allowed {
@@ -261,19 +242,12 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	rec.opening = false
 	if err != nil {
-		s.endDocLocked(rec, StateDeclined, err.Error())
+		s.endShowLocked(&rec.showing, rec.ID, StateDeclined, err.Error())
 		s.mu.Unlock()
-		switch {
-		case errors.Is(err, ErrNoPage):
-			fail(w, http.StatusConflict, failed(report.AgentNoPage, err))
-		case errors.Is(err, ErrNotConnected):
-			s.notConnected(w, o)
-		default:
-			fail(w, http.StatusBadGateway, failed(report.AgentDocumentFailed, err))
-		}
+		s.showFailed(w, o, err)
 		return
 	}
-	s.openDocLocked(rec, url, netURL, "", opened)
+	s.openShowLocked(&rec.showing, rec.ID, url, netURL, "", opened)
 	out := s.viewDocLocked(rec, false)
 	if s.reviewer != nil {
 		s.reviewer.Shown(o, req.Requester, res.Doc, url)
@@ -286,41 +260,19 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 // without a prompt under reopenWindow ago, or is being shown so, or nil.
 // One that was prompted is left out, as its reply may hold a token.
 func (s *Server) reopenLocked(origin, requester string, res Resolved) *docRecord {
-	now := s.opts.Now()
 	for _, r := range s.docs {
-		if r.Origin != origin || r.prompted || r.Requester != requester || r.Root != res.Root || r.Doc != res.Doc {
-			continue
-		}
-		if r.opening || r.state == StateOpen && now.Sub(r.ended) < reopenWindow {
+		if r.Origin == origin && r.Requester == requester && r.Root == res.Root && r.Doc == res.Doc && s.reopenableLocked(&r.showing) {
 			return r
 		}
 	}
 	return nil
 }
 
-// freeOpensLocked counts origin's opens without a prompt under
-// freeOpenWindow ago, forgetting those older.
-func (s *Server) freeOpensLocked(origin string) int {
-	now := s.opts.Now()
-	recent := s.freeOpens[origin][:0]
-	for _, at := range s.freeOpens[origin] {
-		if now.Sub(at) < freeOpenWindow {
-			recent = append(recent, at)
-		}
-	}
-	if len(recent) == 0 {
-		delete(s.freeOpens, origin)
-	} else {
-		s.freeOpens[origin] = recent
-	}
-	return len(recent)
-}
-
 // repeatLocked is origin's pending prompt for the same document, requester
 // and session as req, as agents may ask again while it waits, or nil.
 func (s *Server) repeatLocked(origin string, res Resolved, req docReqBody) *docRecord {
 	for _, r := range s.docs {
-		if r.Origin == origin && r.prompted && r.state == StatePending && r.Root == res.Root && r.Doc == res.Doc &&
+		if r.Origin == origin && r.waiting() && r.Root == res.Root && r.Doc == res.Doc &&
 			r.Requester == req.Requester && r.Session == req.Session {
 			return r
 		}
@@ -328,38 +280,10 @@ func (s *Server) repeatLocked(origin string, res Resolved, req docReqBody) *docR
 	return nil
 }
 
-// docPromptsLocked counts origin's document prompts waiting for the user.
-func (s *Server) docPromptsLocked(origin string) int {
-	n := 0
-	for _, r := range s.docs {
-		if r.Origin == origin && r.prompted && r.state == StatePending {
-			n++
-		}
-	}
-	return n
-}
-
 // viewDocLocked is a record as an agent sees it. full adds what the request
-// asked for, for lists. A request held back by a No to another says so, as
-// viewLocked does. A token is given once, and only outside lists.
+// asked for, for lists; see viewShowLocked.
 func (s *Server) viewDocLocked(r *docRecord, full bool) map[string]any {
-	out := map[string]any{"id": r.ID, "state": r.state}
-	if r.reason != "" {
-		out["reason"] = r.reason
-	}
-	if r.held {
-		out["held"], out["retry_after"] = true, s.holdLeftLocked(r.Origin, kindDocument)
-	}
-	if r.state == StateOpen {
-		out["url"], out["opened"] = r.url, r.inBrowser
-		if r.netURL != "" {
-			out["network_url"] = r.netURL
-		}
-		preferNetwork(out)
-		if r.token != "" && !full {
-			out["token"], r.token = r.token, ""
-		}
-	}
+	out := s.viewShowLocked(&r.showing, r.ID, r.Origin, full)
 	if full {
 		out["requester"], out["session"], out["label"], out["root"], out["path"] = r.Requester, r.Session, r.Label, r.Root, r.Doc
 		if r.state == StatePending {
@@ -391,20 +315,12 @@ func (s *Server) docGet(w http.ResponseWriter, r *http.Request) {
 	pending, done, left := rec.state == StatePending, rec.done, rec.Expires.Sub(s.opts.Now())
 	s.mu.Unlock()
 
-	if wait > 0 && pending {
-		t := time.NewTimer(min(wait, max(left, 0)))
-		select {
-		case <-done:
-		case <-t.C:
-		case <-r.Context().Done():
-			t.Stop()
-			return
-		}
-		t.Stop()
+	if wait > 0 && pending && !waitDone(r.Context(), done, min(wait, max(left, 0))) {
+		return
 	}
 
 	s.mu.Lock()
-	s.expireDocLocked(rec)
+	s.expireShowLocked(&rec.showing, rec.ID, rec.Expires)
 	out := s.viewDocLocked(rec, false)
 	delete(out, "id")
 	s.mu.Unlock()

@@ -375,6 +375,9 @@ func TestStateRoundTrip(t *testing.T) {
 			{ID: "a1", Proposal: &agentapi.Proposal{ID: "a1", Origin: "leto", Path: "/srv/blog", Name: "blog", Web: 4000, Expires: at}},
 			{ID: "a2", Pass: &agentapi.PassRequest{ID: "a2", Origin: "leto", Requester: "claude-code", Session: "s", Label: "api", Remote: 8000, LocalTaken: true, CanAlways: true, Expires: at}},
 			{ID: "a3", Doc: &agentapi.DocRequest{ID: "a3", Origin: "leto", Requester: "claude-code", Session: "s", Label: "plan", Root: "/srv/shop", Doc: "plan.md", CanAlways: true, NewRoot: true, Expires: at}},
+			{ID: "a4", Media: &agentapi.MediaRequest{ID: "a4", Origin: "leto", Requester: "claude-code", Session: "s", Title: "Heroes",
+				Files:     []documents.MediaFile{{Name: "a.png", Caption: "Linen", Kind: documents.KindImage, Path: "/srv/shop/a.png"}, {Name: "b.mp4", Kind: documents.KindVideo, Path: "/srv/shop/b.mp4"}},
+				CanAlways: true, Expires: at}},
 		},
 	}
 	hub, c := serveHub(t, b)
