@@ -11,9 +11,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/pkg/sftp"
 
 	"github.com/nearhost/nearhost/internal/testutil"
 )
@@ -636,4 +639,205 @@ func TestChangingPage(t *testing.T) {
 		}
 	}
 	checkHeaders(t, rec, mdCSP)
+}
+
+// checkOpened opens p over client and returns what compareOpened, with lstat
+// in place of the client's when it is set, gives for it.
+func checkOpened(t *testing.T, client *sftp.Client, p string, lstat func(string) (fs.FileInfo, error)) error {
+	t.Helper()
+	fsys := SFTPFS(client).(sftpFS)
+	if lstat != nil {
+		fsys.lstat = lstat
+	}
+	file, err := client.Open(serverPath(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	_, err = fsys.compareOpened(file, serverPath(p))
+	return err
+}
+
+// touch gives name the modification time n minutes after a time in the past.
+func touch(t *testing.T, name string, n int) {
+	t.Helper()
+	at := time.Unix(1796890000, 0).Add(time.Duration(n) * time.Minute)
+	if err := os.Chtimes(name, at, at); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCompareOpenedSeesAFolderChange(t *testing.T) {
+	for _, tc := range []struct {
+		name, stage string
+		change      func(t *testing.T, dir string)
+		want        error
+	}{
+		{"a link at the walk", "walk", swapNotes, errMoved},
+		{"a link at the fstat", "fstat", swapNotes, errMoved},
+		{"a new time at the fstat", "fstat", func(t *testing.T, dir string) { touch(t, filepath.Join(dir, "notes"), 1) }, errChanged},
+		{"a new time and a link", "fstat", func(t *testing.T, dir string) { swapNotes(t, dir); touch(t, dir, 1) }, errMoved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, p := openTree(t)
+			setSFTPCheckHook(t, func(stage string) {
+				if stage == tc.stage {
+					tc.change(t, dir)
+				}
+			})
+			if err := checkOpened(t, inProcessSFTP(t, dir), p, nil); err != tc.want {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// Of several elements that fail, the first from the root down decides.
+func TestCompareOpenedGivesTheFirstFailure(t *testing.T) {
+	dir, p := openTree(t)
+	client := inProcessSFTP(t, dir)
+	notes, file := serverPath(dir)+"/notes", serverPath(p)
+	link := fakeInfo{mode: fs.ModeSymlink}
+	regular := fakeInfo{}
+	for _, tc := range []struct {
+		name    string
+		info    fs.FileInfo // what notes is
+		err     error       // or its error
+		fileErr error
+		want    error
+	}{
+		{"denied, then missing", nil, fs.ErrPermission, fs.ErrNotExist, fs.ErrPermission},
+		{"missing, then denied", nil, fs.ErrNotExist, fs.ErrPermission, errMoved},
+		{"a link, then denied", link, nil, fs.ErrPermission, errMoved},
+		{"a file, then denied", regular, nil, fs.ErrPermission, errMoved},
+	} {
+		real := SFTPFS(client).(sftpFS).lstat
+		err := checkOpened(t, client, p, func(name string) (fs.FileInfo, error) {
+			switch name {
+			case notes:
+				return tc.info, tc.err
+			case file:
+				return nil, tc.fileErr
+			}
+			return real(name)
+		})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+// lookGate answers the lookups of notes, the folder above it and the file in
+// it in an order a test chooses: before runs ahead of the nth lookup of one of
+// them, and may wait for others to be answered.
+type lookGate struct {
+	mu       sync.Mutex
+	answered map[string]int
+	asked    map[string]int
+}
+
+// answeredBy waits until the nth lookup of name is answered. A check that
+// never asks for it would wait for ever, so it gives up after a while.
+func (g *lookGate) answeredBy(name string, n int) {
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		g.mu.Lock()
+		done := g.answered[name] >= n
+		g.mu.Unlock()
+		if done {
+			return
+		}
+	}
+}
+
+// Swaps timed between the answers of one look: the file outside is opened
+// through a link, and looked up through it too, so that it matches itself.
+// Answers in these orders got it past a check whose steps were one look at the
+// folders and the file, or one at the folders and one at the file.
+func TestSwapBetweenAnswersIsRefused(t *testing.T) {
+	const above, notes, file = "above", "notes", "file"
+	for _, tc := range []struct {
+		name string
+		// before and after run around the nth lookup of an element.
+		before, after func(g *lookGate, swap func(), what string, n int)
+	}{
+		{
+			name: "the file is answered before the folders",
+			before: func(g *lookGate, swap func(), what string, n int) {
+				if what != file && n == 1 {
+					g.answeredBy(file, 1)
+				}
+				if what == above && n == 1 {
+					swap()
+					return
+				}
+				if what == notes && n == 1 {
+					g.answeredBy(above, 1)
+				}
+			},
+		},
+		{
+			name: "a folder is answered before the one above it",
+			before: func(g *lookGate, swap func(), what string, n int) {
+				switch {
+				case what == notes && n == 1:
+					swap()
+				case what == above && n == 1:
+					g.answeredBy(notes, 1)
+				case what == notes && n == 2:
+					g.answeredBy(file, 1)
+					g.answeredBy(above, 2)
+					swap()
+				}
+			},
+			after: func(_ *lookGate, swap func(), what string, n int) {
+				if what == notes && n == 1 {
+					swap()
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, p := openTree(t)
+			client := inProcessSFTP(t, dir)
+			real := SFTPFS(client).(sftpFS).lstat
+			// Each swap gives the folder above a time of its own, as swaps
+			// in different seconds do.
+			swaps, linked := 0, false
+			swap := func() {
+				if linked {
+					unswapNotes(t, dir)
+				} else {
+					swapNotes(t, dir)
+				}
+				linked = !linked
+				swaps++
+				touch(t, dir, swaps)
+			}
+			swap()
+			whats := map[string]string{serverPath(dir): above, serverPath(dir) + "/notes": notes, serverPath(p): file}
+			g := &lookGate{answered: map[string]int{}, asked: map[string]int{}}
+			err := checkOpened(t, client, p, func(name string) (fs.FileInfo, error) {
+				what := whats[name]
+				if what == "" {
+					return real(name)
+				}
+				g.mu.Lock()
+				g.asked[what]++
+				n := g.asked[what]
+				g.mu.Unlock()
+				tc.before(g, swap, what, n)
+				info, err := real(name)
+				if tc.after != nil {
+					tc.after(g, swap, what, n)
+				}
+				g.mu.Lock()
+				g.answered[what] = n
+				g.mu.Unlock()
+				return info, err
+			})
+			if !errors.Is(err, errMoved) && !errors.Is(err, errChanged) {
+				t.Errorf("err = %v, want the file outside refused", err)
+			}
+		})
+	}
 }
