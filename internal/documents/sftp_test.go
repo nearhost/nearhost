@@ -55,7 +55,7 @@ func (v volumeFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 }
 
 // Open is SFTPFS's, with the server's spelling of the volume.
-func (v volumeFS) Open(ctx context.Context, root, rootHandle, p string) (io.ReadCloser, string, error) {
+func (v volumeFS) Open(ctx context.Context, root, rootHandle, p string) (File, string, error) {
 	return v.FS.Open(ctx, serverPath(root), rootHandle, serverPath(p))
 }
 
@@ -147,6 +147,11 @@ func TestSFTPFS(t *testing.T) {
 	f.Close()
 	if err != nil || string(b) != "# P" {
 		t.Errorf("Open read %q, %v", b, err)
+	}
+	// Stat is what the check after the open read, so it asks the server
+	// nothing: it answers for a file already closed.
+	if info, err := f.Stat(); err != nil || info.Size() != 3 {
+		t.Errorf("Stat of the opened file = %v, %v; want its 3 bytes", info, err)
 	}
 	if home, err := fsys.Home(ctx); err != nil || home != dir {
 		t.Errorf("Home = %q, %v; want %q", home, err, dir)

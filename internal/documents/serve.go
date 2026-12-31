@@ -1,7 +1,6 @@
 package documents
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"html"
@@ -280,11 +279,12 @@ func explain(ctx context.Context, fsys FS, root, rel string, err error) error {
 }
 
 // sendFile sends the open file f named name, size bytes long: markdown
-// rendered unless ?raw or too big, anything else streamed with its type. For
+// rendered unless ?raw or too big, anything else streamed with its type, with
+// byte ranges. A page Nearhost changes, rendered or themed, has none. For
 // HEAD, markdown's type is chosen by size, so the file isn't read. A request
 // whose context carries a theme (WithTheme) gets rendered markdown styled by
 // it, and an HTML document no bigger than markdownLimit with it inlined.
-func sendFile(w http.ResponseWriter, r *http.Request, f io.Reader, name string, size int64) error {
+func sendFile(w http.ResponseWriter, r *http.Request, f File, name string, size int64) error {
 	ext := strings.ToLower(path.Ext(name))
 	var th *Theme
 	if t, ok := themeFrom(r.Context()); ok {
@@ -292,7 +292,7 @@ func sendFile(w http.ResponseWriter, r *http.Request, f io.Reader, name string, 
 	}
 	if ext == ".md" || ext == ".markdown" {
 		if r.URL.Query().Has("raw") || (isHead(w) && size > markdownLimit) {
-			return stream(w, f, textPlain, nil)
+			return stream(w, r, f, textPlain)
 		}
 		if isHead(w) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -304,7 +304,10 @@ func sendFile(w http.ResponseWriter, r *http.Request, f io.Reader, name string, 
 			return err
 		}
 		if len(head) > markdownLimit {
-			return stream(w, f, textPlain, head)
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			return stream(w, r, f, textPlain)
 		}
 		out, err := renderMarkdown(head, name, th, !withoutHomeFrom(r.Context()))
 		if err != nil {
@@ -317,25 +320,26 @@ func sendFile(w http.ResponseWriter, r *http.Request, f io.Reader, name string, 
 	}
 	ctype := webType(ext)
 	if th != nil && isHTML(ctype) {
-		return sendThemedHTML(w, f, ctype, th, size)
+		return sendThemedHTML(w, r, f, ctype, th, size)
 	}
-	var head []byte
 	if ctype == "" {
 		buf := make([]byte, 512)
 		n, err := io.ReadFull(f, buf)
 		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return err
 		}
-		head = buf[:n]
 		ctype = "application/octet-stream"
-		if strings.HasPrefix(http.DetectContentType(head), "text/") {
+		if strings.HasPrefix(http.DetectContentType(buf[:n]), "text/") {
 			ctype = textPlain
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
 		}
 	}
 	if webAsset(ext, ctype) {
 		w.Header().Set("Access-Control-Allow-Origin", "null")
 	}
-	return stream(w, f, ctype, head)
+	return stream(w, r, f, ctype)
 }
 
 // isHTML reports whether ctype is HTML's media type.
@@ -349,22 +353,25 @@ func isHTML(ctype string) bool {
 // themed answer runs scripts. A HEAD request reads none of f. A document
 // bigger than markdownLimit, when measured or as read, is sent as written,
 // still under themedHTMLCSP.
-func sendThemedHTML(w http.ResponseWriter, f io.Reader, ctype string, th *Theme, size int64) error {
+func sendThemedHTML(w http.ResponseWriter, r *http.Request, f File, ctype string, th *Theme, size int64) error {
+	if size > markdownLimit {
+		return streamCSP(w, r, f, ctype, themedHTMLCSP)
+	}
 	if isHead(w) {
 		w.Header().Set("Content-Type", ctype)
 		w.Header().Set("Content-Security-Policy", themedHTMLCSP)
 		w.WriteHeader(http.StatusOK)
 		return nil
 	}
-	if size > markdownLimit {
-		return streamCSP(w, f, ctype, nil, themedHTMLCSP)
-	}
 	doc, err := io.ReadAll(io.LimitReader(f, markdownLimit+1))
 	if err != nil {
 		return err
 	}
 	if len(doc) > markdownLimit {
-		return streamCSP(w, f, ctype, doc, themedHTMLCSP)
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		return streamCSP(w, r, f, ctype, themedHTMLCSP)
 	}
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Security-Policy", themedHTMLCSP)
@@ -387,24 +394,16 @@ func webAsset(ext, ctype string) bool {
 	return ok && ctype == want
 }
 
-// stream sends head and then the rest of f as ctype, with the files' CSP. A
-// HEAD request reads no more of f; an unknown type has had its first 512
-// bytes read to sniff it. A failure once the body has begun can't be
-// reported, so it is dropped.
-func stream(w http.ResponseWriter, f io.Reader, ctype string, head []byte) error {
-	return streamCSP(w, f, ctype, head, fileCSP)
+// stream sends f, from its start, as ctype with the files' CSP, as
+// serveContent does.
+func stream(w http.ResponseWriter, r *http.Request, f File, ctype string) error {
+	return streamCSP(w, r, f, ctype, fileCSP)
 }
 
 // streamCSP is stream with the policy csp in place of the files' CSP.
-func streamCSP(w http.ResponseWriter, f io.Reader, ctype string, head []byte, csp string) error {
-	w.Header().Set("Content-Type", ctype)
+func streamCSP(w http.ResponseWriter, r *http.Request, f File, ctype, csp string) error {
 	w.Header().Set("Content-Security-Policy", csp)
-	w.WriteHeader(http.StatusOK)
-	if isHead(w) {
-		return nil
-	}
-	_, _ = io.Copy(w, io.MultiReader(bytes.NewReader(head), f))
-	return nil
+	return serveContent(w, r, f, ctype)
 }
 
 // webTypes are the media types served under their own name. Others are

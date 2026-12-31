@@ -271,13 +271,13 @@ func (f pooledFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 
 // Open opens p below root on the server. The client stays busy, so it isn't
 // closed as idle, until the file is closed.
-func (f pooledFS) Open(ctx context.Context, root, rootHandle, p string) (io.ReadCloser, string, error) {
+func (f pooledFS) Open(ctx context.Context, root, rootHandle, p string) (File, string, error) {
 	open := func(fsys FS) (openedFile, error) {
 		r, rel, err := fsys.Open(ctx, root, rootHandle, p)
 		return openedFile{r, rel}, err
 	}
 	hold := func(o openedFile, release func()) openedFile {
-		return openedFile{&heldFile{ReadCloser: o.r, release: release}, o.rel}
+		return openedFile{&heldFile{File: o.r, release: release}, o.rel}
 	}
 	o, err := use(ctx, f, open, hold)
 	return o.r, o.rel, err
@@ -285,7 +285,7 @@ func (f pooledFS) Open(ctx context.Context, root, rootHandle, p string) (io.Read
 
 // openedFile is what FS.Open returns, as one value.
 type openedFile struct {
-	r   io.ReadCloser
+	r   File
 	rel string
 }
 
@@ -346,14 +346,14 @@ func brokenClient(ctx context.Context, err error) bool {
 // heldFile is a file open on a pooled client, which it keeps busy until it is
 // closed.
 type heldFile struct {
-	io.ReadCloser
+	File
 	release func()
 }
 
 // Close closes the file and releases its client.
 func (h *heldFile) Close() error {
 	defer h.release()
-	return h.ReadCloser.Close()
+	return h.File.Close()
 }
 
 // Compile-time checks that the pool's FS is an FS and Open is an Opener.
