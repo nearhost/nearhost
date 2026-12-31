@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 )
@@ -64,6 +65,9 @@ type DeviceInfo struct {
 	Paired   time.Time `json:"paired"`
 	LastSeen time.Time `json:"last_seen"`
 	LastAddr string    `json:"last_addr"`
+	// Push is how pushes to it go; nil for a device that never subscribed,
+	// and when the push file can't be read.
+	Push *DevicePush `json:"push,omitempty"`
 }
 
 // ErrNoRoute is what asking the core for something it has no route for gives:
@@ -123,6 +127,37 @@ type Actions interface {
 	// now, rather than at its next look. It does nothing where no rule is
 	// needed or none is waited for.
 	RecheckFirewall() error
+
+	// The notifications, and the pushes to paired devices. A device is given
+	// by its ID, which only the page host's gate says.
+
+	// Notifications is the history, newest first.
+	Notifications() []notify.Notification
+	// MarkNotificationsRead marks the notifications with ids as read, or
+	// every one when ids is nil, and returns the IDs of those that were
+	// unread. The server tells the clients.
+	MarkNotificationsRead(ids []string) (changed []string)
+	// NotificationShown says that the app on the device showed the
+	// notification with id, so it needs no push.
+	NotificationShown(device, id string)
+	// SetVisible says whether the app on the device is open and in view.
+	SetVisible(device string, visible bool)
+	// PushInfo is what the device's app needs to take pushes.
+	PushInfo(device string) (PushInfo, error)
+	// SubscribePush keeps sub as where the device takes pushes.
+	SubscribePush(device string, sub notify.Subscription) error
+	// UnsubscribePush stops pushes to the device, keeping its settings.
+	UnsubscribePush(device string) error
+	// SetPushSettings replaces the device's choices.
+	SetPushSettings(device string, v notify.Settings) error
+	// TestPush pushes a test to the device and says what became of it.
+	TestPush(ctx context.Context, device string) (notify.Result, error)
+	// NotifyTokens lists the tokens that send notifications.
+	NotifyTokens() ([]NotifyToken, error)
+	// AddNotifyToken makes a token called name and returns it.
+	AddNotifyToken(name string) (token string, err error)
+	// RemoveNotifyToken ends the token called name.
+	RemoveNotifyToken(name string) error
 
 	// The setup routes: what the forms that add, change and remove servers
 	// and projects ask of the core.
@@ -231,6 +266,23 @@ func (UnimplementedActions) PairStatus(string) (PairState, error) {
 func (UnimplementedActions) Devices() ([]DeviceInfo, error) { return nil, ErrUnimplemented }
 func (UnimplementedActions) RevokeDevice(string) error      { return ErrUnimplemented }
 func (UnimplementedActions) RecheckFirewall() error         { return ErrUnimplemented }
+
+func (UnimplementedActions) Notifications() []notify.Notification    { return nil }
+func (UnimplementedActions) MarkNotificationsRead([]string) []string { return nil }
+func (UnimplementedActions) NotificationShown(string, string)        {}
+func (UnimplementedActions) SetVisible(string, bool)                 {}
+func (UnimplementedActions) PushInfo(string) (PushInfo, error)       { return PushInfo{}, ErrUnimplemented }
+func (UnimplementedActions) SubscribePush(string, notify.Subscription) error {
+	return ErrUnimplemented
+}
+func (UnimplementedActions) UnsubscribePush(string) error                  { return ErrUnimplemented }
+func (UnimplementedActions) SetPushSettings(string, notify.Settings) error { return ErrUnimplemented }
+func (UnimplementedActions) TestPush(context.Context, string) (notify.Result, error) {
+	return notify.Result{}, ErrUnimplemented
+}
+func (UnimplementedActions) NotifyTokens() ([]NotifyToken, error)  { return nil, ErrUnimplemented }
+func (UnimplementedActions) AddNotifyToken(string) (string, error) { return "", ErrUnimplemented }
+func (UnimplementedActions) RemoveNotifyToken(string) error        { return ErrUnimplemented }
 
 func (UnimplementedActions) SSHHosts(context.Context) ([]SSHHost, error) {
 	return nil, ErrUnimplemented
@@ -509,6 +561,7 @@ func (s *Server) registerActions() {
 			URL string `json:"url"`
 		}{u})
 	})
+	s.registerNotifications(body, noContent)
 	s.registerSetup(body, noContent)
 }
 

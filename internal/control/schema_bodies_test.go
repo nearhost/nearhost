@@ -13,6 +13,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
 )
@@ -210,7 +211,14 @@ func TestEnumsMatchGoConstants(t *testing.T) {
 	for name, consts := range map[string][]string{
 		"StartedBy": {string(StartedService), string(StartedDetached), string(StartedTUI), string(StartedForeground)},
 		// Add a new Kind* constant (control/state.go) here.
-		"EnvelopeKind": {KindEvent, KindApproval, KindEnded, KindOpened, KindShown, KindReset, KindConfig},
+		"EnvelopeKind": {KindEvent, KindApproval, KindEnded, KindOpened, KindShown, KindReset, KindConfig, KindNotification, KindRead},
+		// The rows are listed once, in internal/notify.
+		"NotificationEvent": notify.EventRows(),
+		// Add a new Priority, SourceKind or Reason (notify/notification.go) here.
+		"NotificationPriority":   {string(notify.Low), string(notify.Normal), string(notify.High)},
+		"NotificationSourceKind": {string(notify.FromNearhost), string(notify.FromMachine), string(notify.FromToken)},
+		"NotificationReason": {string(notify.ReasonLow), string(notify.ReasonMuted), string(notify.ReasonNoDevices),
+			string(notify.ReasonNotNetworked), string(notify.ReasonPushFailed), string(notify.ReasonPending)},
 		// Add a new Status constant (transport/session.go) here.
 		"TransportStatus": {string(transport.StatusDisconnected), string(transport.StatusConnecting), string(transport.StatusConnected),
 			string(transport.StatusReconnecting), string(transport.StatusAuthFailed)},

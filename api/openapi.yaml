@@ -57,6 +57,13 @@ info:
     which install-key answers for an account on a server that refused too
     many passwords, whichever device sent them.
 
+    One device's own routes. The routes about pushes to a device
+    (`/v1/push` and below, `/v1/notifications/presence` and
+    `/v1/notifications/{id}/shown`) act on the paired device whose cookie or
+    token the request carries, which nothing else in it can change. With the
+    page's cookie, or on the control socket, they answer `409` with the code
+    `notify.device-needed`.
+
     Times are RFC 3339. A Go time that was never set is sent as
     `0001-01-01T00:00:00Z`. A list or map the core has none of may be sent as
     `null` rather than empty, which the schemas show as a `null` type.
@@ -76,6 +83,8 @@ tags:
     description: Requests and responses the proxy kept.
   - name: network
     description: Networked mode and paired devices.
+  - name: notifications
+    description: Notifications, their pushes to paired devices, and the tokens that send them.
   - name: setup
     description: What the forms that add, change and remove servers and projects ask of the core.
 
@@ -115,10 +124,14 @@ paths:
       operationId: getState
       x-nearhost-network: true
       tags: [core]
-      summary: Everything a client mirrors.
+      summary: Everything a client mirrors, but for the notifications.
       description: |
         The state includes every envelope up to its `seq`, and may include
         some numbered after it. A client then follows `GET /v1/events?after=<seq>`.
+        `GET /v1/events` says when it fetches the state again.
+
+        The state has the count of unread notifications but not the
+        notifications, which `GET /v1/notifications` lists.
       responses:
         "200":
           description: The state.
@@ -179,8 +192,17 @@ paths:
 
         The stream starts with the envelopes numbered after `after`. When
         the core no longer keeps them, or the client falls behind, it is sent
-        an envelope of kind `reset` instead: the client fetches the state
-        again and goes on with the envelopes numbered after the reset's.
+        an envelope of kind `reset` instead, and goes on with the envelopes
+        numbered after the reset's.
+
+        A client fetches `GET /v1/state`, and `GET /v1/notifications` if it
+        keeps the notifications, each time its stream has attached, the first
+        time included, and after each `reset`. Once a later fetch of either
+        has started, it drops the answer of an earlier one. A `reset` alone
+        is not enough, nor is `seq` to tell which answer is newer: a core
+        that starts again numbers its envelopes from the beginning, and once
+        it has published as many as `after`, it sends no `reset`.
+
         A client also fetches the state again on an envelope of kind
         `config`, which the core sends after a new config was applied: the
         projects, their routes (`sites`) and servers may have changed.
@@ -1344,6 +1366,273 @@ paths:
         "501": {$ref: "#/components/responses/Unimplemented"}
         default: {$ref: "#/components/responses/ActionFailed"}
 
+  # ------------------------------------------------------- notifications
+  /v1/notifications:
+    get:
+      operationId: listNotifications
+      x-nearhost-network: true
+      tags: [notifications]
+      summary: The notifications kept.
+      description: |
+        The history: at most 500 notifications, none older than 30 days, newest
+        first. Of those with the same source, app and `key` it has only the
+        newest. The answer comes whole, with no paging.
+
+        `GET /v1/events` says when a client that keeps the notifications
+        fetches this, so that it misses none. It takes the answer as
+        its new list, keeps as read those it knows to be read, and then
+        applies the `notification` and `read` envelopes that came while it
+        waited, by the rules of `Envelope`. An `id` it had seen before is
+        still no new alert.
+
+        The core sends nothing when it drops a notification for its age or
+        for the limit of 500, so a list kept for long can hold, and count,
+        more than this one and `State.unread` do until it is fetched again.
+      responses:
+        "200":
+          description: The notifications.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotificationList"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/notifications/read:
+    post:
+      operationId: markNotificationsRead
+      x-nearhost-network: true
+      tags: [notifications]
+      summary: Mark notifications as read.
+      description: |
+        Takes either `ids` or `all: true`; a body with neither, or both, is
+        refused with 400. An ID the core doesn't have is ignored. When any was
+        unread, every client is sent one envelope of kind `read` with those that
+        were. A notification that was read is never unread again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ReadBody"}
+      responses:
+        "204": {$ref: "#/components/responses/Done"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/notifications/{id}/shown:
+    post:
+      operationId: notificationShown
+      x-nearhost-network: true
+      tags: [notifications]
+      summary: Say that this device showed a notification.
+      description: |
+        For a paired device alone. An app that said it is visible (see
+        `setPresence`) has three seconds from the envelope of kind
+        `notification` to show it and call this; otherwise the core pushes it to
+        the device. Later, or for an ID the core doesn't have, it does nothing.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The notification's `id`.
+          schema: {type: string}
+      responses:
+        "204": {$ref: "#/components/responses/Done"}
+        "409": {$ref: "#/components/responses/DeviceNeeded"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/notifications/presence:
+    post:
+      operationId: setPresence
+      x-nearhost-network: true
+      tags: [notifications]
+      summary: Say whether this device's app is open and in view.
+      description: |
+        For a paired device alone. The core believes `visible: true` for 45
+        seconds, so an app that stays in view says it again before that. While
+        it holds, a notification is given to the app to show before it is pushed
+        (see `notificationShown`). `visible: false` takes effect at once: what
+        the app was given and hasn't shown is pushed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PresenceBody"}
+      responses:
+        "204": {$ref: "#/components/responses/Done"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/DeviceNeeded"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/push:
+    get:
+      operationId: getPush
+      x-nearhost-network: true
+      tags: [notifications]
+      summary: What this device needs to take pushes, and its choices.
+      description: |
+        For a paired device alone, about itself. The app compares `endpoint`
+        with its browser's own subscription at each launch, and subscribes again
+        when they differ.
+      responses:
+        "200":
+          description: The device's pushes.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PushInfo"}
+        "409": {$ref: "#/components/responses/DeviceNeeded"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/push/subscription:
+    put:
+      operationId: subscribePush
+      x-nearhost-network: true
+      tags: [notifications]
+      summary: Send this device's pushes to a subscription.
+      description: |
+        For a paired device alone. The subscription replaces the one the device
+        had. An app sends it at each launch, the same one too, which tells the
+        core that it still holds. An endpoint that is not https on Apple's,
+        Google's, Mozilla's or Microsoft's push service, or keys a push can't be
+        encrypted with, are refused with 400 and the code `notify.invalid`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PushSubscription"}
+      responses:
+        "204": {$ref: "#/components/responses/Done"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/DeviceNeeded"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+    delete:
+      operationId: unsubscribePush
+      x-nearhost-network: true
+      tags: [notifications]
+      summary: Stop pushes to this device.
+      description: |
+        For a paired device alone. Its settings are kept.
+      responses:
+        "204": {$ref: "#/components/responses/Done"}
+        "409": {$ref: "#/components/responses/DeviceNeeded"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/push/settings:
+    put:
+      operationId: setPushSettings
+      x-nearhost-network: true
+      tags: [notifications]
+      summary: Choose what is pushed to this device.
+      description: |
+        For a paired device alone. Replaces all its settings. They stop pushes
+        only: what is muted or turned off is still listed and sent to open apps.
+        An unknown row, over 100 mutes, or a name that is too long is refused
+        with 400 and the code `notify.invalid`, and changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PushSettings"}
+      responses:
+        "204": {$ref: "#/components/responses/Done"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/DeviceNeeded"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/push/test:
+    post:
+      operationId: testPush
+      x-nearhost-network: true
+      tags: [notifications]
+      summary: Push a test to this device.
+      description: |
+        For a paired device alone. Takes no body. The test is pushed whatever
+        the device's settings, tried once, and neither listed nor sent as an
+        envelope. A push that failed is a 200 with a `reason`; the device's
+        `push.last_error` in `GET /v1/devices` then says why.
+      responses:
+        "200":
+          description: What became of the test.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PushResult"}
+        "409": {$ref: "#/components/responses/DeviceNeeded"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/notify/tokens:
+    get:
+      operationId: listNotifyTokens
+      tags: [notifications]
+      summary: List the tokens that send notifications.
+      responses:
+        "200":
+          description: The tokens, without their secrets.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/NotifyToken"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+    post:
+      operationId: addNotifyToken
+      tags: [notifications]
+      summary: Make a token that sends notifications.
+      description: |
+        The answer is the only time the token is told.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NotifyTokenBody"}
+      responses:
+        "201":
+          description: The token made.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NewNotifyToken"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/notify/tokens/{name}:
+    delete:
+      operationId: removeNotifyToken
+      tags: [notifications]
+      summary: End a token that sends notifications.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The token's name.
+          schema: {type: string}
+      responses:
+        "204": {$ref: "#/components/responses/Done"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
 components:
   # ==================================================== security schemes
   securitySchemes:
@@ -1445,6 +1734,13 @@ components:
         The action cannot be done now. A request to answer that had ended
         has `ended: true` and the code `control.request-ended`; networked
         mode that is off has the code `network.off`.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    DeviceNeeded:
+      description: |
+        The request carries no paired device's credential, with the code
+        `notify.device-needed`.
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
@@ -1783,7 +2079,7 @@ components:
 
     # ----------------------------------------------------------- the state
     State:
-      description: Everything a client mirrors.
+      description: Everything a client mirrors, but for the notifications, which `GET /v1/notifications` lists.
       type: object
       additionalProperties: false
       required:
@@ -1804,6 +2100,7 @@ components:
         - grants
         - approvals
         - clients
+        - unread
       properties:
         info: {$ref: "#/components/schemas/Info"}
         seq:
@@ -1861,6 +2158,17 @@ components:
         clients:
           type: integer
           description: The clients attached to the stream, the asker's own included.
+        unread:
+          type: integer
+          minimum: 0
+          description: |
+            How many of the notifications `GET /v1/notifications` lists are
+            unread, as of this state. No envelope carries the count: a client
+            counts the list it keeps, or fetches the state again on each
+            envelope of kind `notification` or `read`. `GET /v1/events` says
+            when to fetch the list again. The core drops notifications over 500 or 30
+            days old without an envelope, so a list kept for long can count
+            more than this.
         update:
           type: string
           description: The newer release the core has found, without "v".
@@ -2147,8 +2455,33 @@ components:
         One item on the stream, the payload of each `data:` line of
         `GET /v1/events`. Which member is set follows the kind: `event` for
         an event, `approval` for an approval, `id` for ended (the approval
-        that is gone), `opened` for opened and `shown` for shown. A reset
-        and a config have none.
+        that is gone), `opened` for opened, `shown` for shown,
+        `notification` for notification, and `ids` for read. A reset and a
+        config have none.
+
+        A `notification` is one notification as it is now, and the history
+        has it by then. A client keeps them by these rules, which hold in
+        whatever order envelopes come and however often one does:
+
+        - One whose `id` the client has seen is an update, such as a new
+          `delivered` or `reason`, and not a new alert: replace what is
+          held, and don't show it again.
+        - Of several with the same `source`, `app` and `key`, where `key` is
+          not empty, only the newest by `created` counts, even when an older
+          one arrives after it. Those without a `key` never replace each
+          other.
+        - Once read, always read: an envelope with `read: false` for an `id`
+          the client knows to be read doesn't make it unread.
+
+        A `read` has the `ids` that were unread and now are read. They can
+        include ones the client doesn't list, as a newer one replaced them,
+        or ones it hasn't seen yet, as a `read` can come before the
+        `notification` it is about: the client remembers those IDs, and takes
+        such a notification as read when it comes.
+
+        The stream alone is not enough: `GET /v1/events` says when a client
+        fetches the state and the notifications, and `GET /v1/notifications`
+        how it joins those with the envelopes.
       type: object
       additionalProperties: false
       required: [seq, kind]
@@ -2163,16 +2496,22 @@ components:
         id: {type: string}
         opened: {$ref: "#/components/schemas/AgentapiPassthrough"}
         shown: {$ref: "#/components/schemas/Shown"}
+        notification: {$ref: "#/components/schemas/Notification"}
+        ids:
+          type: array
+          items: {type: string}
 
     EnvelopeKind:
       description: |
         What an envelope carries: an engine event; a request that waits for
         the user's answer; that an approval waits no longer; a passthrough
         opened without asking; a document shown without asking; a reset,
-        after which the client fetches the state again; or a config, sent
-        after a new config was applied, after which it does the same.
+        after which the client fetches again what `GET /v1/events` says; a
+        config, sent after a new config was applied, after which it fetches
+        the state again; a notification, new or updated; or that
+        notifications were read.
       type: string
-      enum: [event, approval, ended, opened, shown, reset, config]
+      enum: [event, approval, ended, opened, shown, reset, config, notification, read]
 
     EngineEvent:
       description: A log line or a state change of a project or server, with the Go field names.
@@ -2415,6 +2754,211 @@ components:
         paired: {type: string, format: date-time}
         last_seen: {type: string, format: date-time}
         last_addr: {type: string}
+        push:
+          $ref: "#/components/schemas/DevicePush"
+          description: Absent for a device that never subscribed, and when the core can't read its push file.
+
+    # ------------------------------------------------------- notifications
+    Notification:
+      description: |
+        A notification in the history. The `Envelope` says how a client keeps
+        them.
+      type: object
+      additionalProperties: false
+      required: [id, title, priority, source, core, created, read, delivered]
+      properties:
+        id:
+          type: string
+          description: |
+            Unique in the history. It can differ from the ID the sender gave,
+            when another source had used that; the sender's result has this
+            one.
+        title: {type: string, description: "At most 200 characters."}
+        body: {type: string, description: "At most 4,000 characters, with line breaks."}
+        link: {type: string, description: "What to open: an http or https address, or a path in the app starting with one /."}
+        priority: {$ref: "#/components/schemas/NotificationPriority"}
+        app: {type: string, description: "What sent it, on its source."}
+        key: {type: string, description: "What it is about: a newer one with the same source, app and key replaces it."}
+        source: {$ref: "#/components/schemas/NotificationSource"}
+        core: {type: string, description: "The ID of the Nearhost install it was made on."}
+        event: {$ref: "#/components/schemas/NotificationEvent"}
+        approval: {type: string, description: "The `id` of the approval it is about."}
+        expires: {type: string, format: date-time, description: "It is not pushed after this."}
+        created: {type: string, format: date-time}
+        read: {type: boolean}
+        delivered: {type: integer, minimum: 0, description: "The devices a push service took it for, or whose app showed it."}
+        reason: {$ref: "#/components/schemas/NotificationReason"}
+
+    NotificationSource:
+      description: Who sent a notification. The core sets it, never the sender.
+      type: object
+      additionalProperties: false
+      required: [kind, name]
+      properties:
+        kind: {$ref: "#/components/schemas/NotificationSourceKind"}
+        name: {type: string, description: "The machine or the token; for `nearhost`, the core's machine."}
+
+    NotificationSourceKind:
+      type: string
+      description: Nearhost itself, a machine, or a sender's token.
+      enum: [nearhost, machine, token]
+
+    NotificationPriority:
+      type: string
+      description: A `low` notification is listed without a push.
+      enum: [low, normal, high]
+
+    NotificationEvent:
+      type: string
+      description: |
+        A row of Nearhost's own events, which a device can turn off: something
+        waits for the user's answer; an agent opened a port or showed a
+        document; a project was added; a project or server failed or
+        recovered; a device was paired.
+      enum: [requests, opened, projects, problems, devices]
+
+    NotificationReason:
+      type: string
+      description: |
+        Why a notification has reached no device: its priority is low; every
+        device muted it; no device takes pushes; networked mode is off; the
+        pushes failed; or they are still being tried, and an update follows.
+        Absent when it did reach one.
+      enum: [low, muted, no-devices, not-networked, push-failed, pending]
+
+    NotificationList:
+      description: The history of notifications.
+      type: object
+      additionalProperties: false
+      required: [notifications, unread]
+      properties:
+        notifications:
+          type: array
+          description: Newest first; empty rather than null.
+          items: {$ref: "#/components/schemas/Notification"}
+        unread: {type: integer, minimum: 0, description: "How many of them are unread."}
+
+    ReadBody:
+      description: Which notifications to mark as read. Exactly one of the two members is given.
+      type: object
+      additionalProperties: false
+      properties:
+        ids:
+          type: array
+          items: {type: string}
+        all: {type: boolean, description: "Every one, when true."}
+
+    PresenceBody:
+      description: Whether the app is open and in view.
+      type: object
+      additionalProperties: false
+      required: [visible]
+      properties:
+        visible: {type: boolean}
+
+    PushInfo:
+      description: What a device's app needs to take pushes, and its choices.
+      type: object
+      additionalProperties: false
+      required: [available, publicKey, endpoint, settings, events]
+      properties:
+        available: {type: boolean, description: "Whether networked mode is on. When it is off nothing is pushed."}
+        publicKey: {type: string, description: "The `applicationServerKey` to subscribe with, in unpadded base64url."}
+        endpoint: {type: string, description: "Where this device takes pushes; empty when it is not subscribed. It is a secret address, told to this device alone."}
+        settings: {$ref: "#/components/schemas/PushSettings"}
+        events:
+          type: array
+          description: Every row of Nearhost's own events a device can turn off, in the order to show them.
+          items: {$ref: "#/components/schemas/NotificationEvent"}
+
+    PushSubscription:
+      description: |
+        A browser's push subscription, flat: `auth` and `p256dh` are the
+        `keys` of what `PushSubscription.toJSON()` gives.
+      type: object
+      additionalProperties: false
+      required: [endpoint, auth, p256dh]
+      properties:
+        endpoint: {type: string, maxLength: 2048}
+        auth: {type: string}
+        p256dh: {type: string}
+
+    PushSettings:
+      description: One device's choices. The core always sends both lists, empty rather than null.
+      type: object
+      additionalProperties: false
+      required: [off, muted]
+      properties:
+        off:
+          type: array
+          description: The rows of Nearhost's own events that are turned off, each once.
+          items: {$ref: "#/components/schemas/NotificationEvent"}
+        muted:
+          type: array
+          maxItems: 100
+          items: {$ref: "#/components/schemas/PushMute"}
+
+    PushMute:
+      description: |
+        A muted sender: all of a source, or one app of it. Without `all`, no
+        `app` means what the source sends without an app. The source's name
+        can have at most 255 characters.
+      type: object
+      additionalProperties: false
+      required: [source]
+      properties:
+        source: {$ref: "#/components/schemas/NotificationSource"}
+        app: {type: string, maxLength: 64}
+        all: {type: boolean}
+
+    PushResult:
+      description: What a sender hears about its notification.
+      type: object
+      additionalProperties: false
+      required: [id, duplicate, delivered]
+      properties:
+        id: {type: string, description: "The notification's ID, which can differ from the one its sender gave."}
+        duplicate: {type: boolean, description: "Whether the sender had sent this ID before, so nothing new was sent."}
+        delivered: {type: integer, minimum: 0}
+        reason: {$ref: "#/components/schemas/NotificationReason"}
+
+    DevicePush:
+      description: How pushes to a paired device go.
+      type: object
+      additionalProperties: false
+      required: [subscribed, confirmed, last_push, last_error]
+      properties:
+        subscribed: {type: boolean, description: "Whether it takes pushes now."}
+        confirmed: {type: string, format: date-time, description: "When its app last confirmed a subscription, also one that has ended."}
+        last_push: {type: string, format: date-time, description: "When a push service last accepted a push for it, which doesn't prove it arrived; `0001-01-01T00:00:00Z` for never."}
+        last_error: {type: string, description: "Why the last push failed; empty when it didn't."}
+
+    NotifyToken:
+      description: A token that sends notifications, without its secret.
+      type: object
+      additionalProperties: false
+      required: [name, created, last_used]
+      properties:
+        name: {type: string}
+        created: {type: string, format: date-time}
+        last_used: {type: string, format: date-time, description: "`0001-01-01T00:00:00Z` for never."}
+
+    NotifyTokenBody:
+      description: The token to make.
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string}
+
+    NewNotifyToken:
+      description: A token just made. It is a secret, told this once.
+      type: object
+      additionalProperties: false
+      required: [name, token]
+      properties:
+        name: {type: string}
+        token: {type: string}
 
     Session:
       description: What the app learns about its session from the page host.

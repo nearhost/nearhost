@@ -918,3 +918,55 @@ func TestAPIRateLimitsABearerDeviceAsItsDevice(t *testing.T) {
 	wantProblem(t, "31st, by bearer", w, http.StatusTooManyRequests, "setup.rate-limited")
 	wantProblem(t, "31st, by cookie", hit(t, "good-token", "/api/v1/setup/key"), http.StatusTooManyRequests, "setup.rate-limited")
 }
+
+// The handler is told which paired device a request is from by the gate
+// alone: from its cookie or its token, and never from what else the request
+// says. The page cookie is no device.
+func TestRequestDeviceIsTheGates(t *testing.T) {
+	secret := freshSecret(t)
+	devs := setFakeDevices(t)
+	devs.devices["other-token"] = devices.Device{Name: "Phone", ID: "dev2"}
+	var got devices.Device
+	var ok bool
+	SetAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got, ok = RequestDevice(r.Context()) }))
+	t.Cleanup(func() { SetAPI(nil) })
+
+	// claim says in every way a client might that it is another device.
+	claim := func(r *http.Request) *http.Request {
+		for _, h := range []string{"X-Nearhost-Device", "X-Device-Id", "Device", "X-Forwarded-User"} {
+			r.Header.Set(h, "dev2")
+		}
+		r.URL.RawQuery = "device=dev2&deviceID=dev2"
+		return r
+	}
+	body := func() io.Reader { return strings.NewReader(`{"device":"dev2","deviceID":"dev2","DeviceID":"dev2"}`) }
+	cookieWrite := deviceWrite("good-token", deviceAPIToken(t, "good-token"))
+	cookieWrite.Body = io.NopCloser(body())
+	bearerWrite := withBearer(netRequest("PUT", "/api/v1/push/settings", body()), "good-token")
+	bearerWrite.Header.Set("Content-Type", "application/json")
+	for _, tc := range []struct {
+		name string
+		h    *Home
+		r    *http.Request
+		id   string // "" for no device
+	}{
+		{"device cookie", netHome(), withDevice(netRequest("GET", "/api/v1/push", nil), "good-token"), "dev1"},
+		{"another device's cookie", netHome(), withDevice(netRequest("GET", "/api/v1/push", nil), "other-token"), "dev2"},
+		{"device cookie, write", netHome(), cookieWrite, "dev1"},
+		{"bearer token, write", netHome(), bearerWrite, "dev1"},
+		{"page cookie", &Home{}, withCookie("/api/v1/push", secret), ""},
+		{"page cookie, write", &Home{}, apiWrite(t, "PUT", "/api/v1/push/settings", secret, body()), ""},
+	} {
+		got, ok = devices.Device{Name: "not called"}, true
+		if tc.id != "dev2" {
+			claim(tc.r)
+		}
+		w := serveNet(t, tc.h, tc.r)
+		if w.Code != http.StatusOK || ok != (tc.id != "") || got.ID != tc.id || got.Name == "not called" {
+			t.Errorf("%s: status %d, RequestDevice = %+v, %v, want %q", tc.name, w.Code, got, ok, tc.id)
+		}
+	}
+	if d, ok := RequestDevice(context.Background()); ok {
+		t.Errorf("RequestDevice outside the gate = %+v", d)
+	}
+}

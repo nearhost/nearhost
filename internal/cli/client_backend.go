@@ -325,6 +325,9 @@ func (b *clientBackend) take(e control.Envelope) {
 		// from its queue or closes its box. The ID is forgotten, as nothing
 		// will give it again; an unknown one needs nothing.
 		b.ended(e.ID)
+	case control.KindNotification, control.KindRead:
+		// The state has the unread count.
+		b.ask()
 	}
 }
 

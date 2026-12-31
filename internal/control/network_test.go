@@ -203,6 +203,9 @@ func TestNetworkHandlerHidesDeniedRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/documents/d1/open"},
 		{http.MethodGet, "/api/v1/captured/x1"},
 		{http.MethodGet, "/api/v1/session"},
+		{http.MethodGet, "/api/v1/notify/tokens"},
+		{http.MethodPost, "/api/v1/notify/tokens"},
+		{http.MethodDelete, "/api/v1/notify/tokens/backup"},
 	} {
 		code, body := netDo(t, ts, tc.method, tc.path)
 		if want := notFoundBody(t, ts, tc.path); code != http.StatusNotFound || body != want {
