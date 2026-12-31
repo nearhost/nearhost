@@ -143,6 +143,20 @@ func (m *mirror) documents(server string) []documents.Tree {
 	return out
 }
 
+// media are the collections served on server, newest first, or on every server
+// when it is empty. A core from before collections gives none.
+func (m *mirror) media(server string) []documents.Collection {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []documents.Collection
+	for _, c := range m.state.Media {
+		if server == "" || c.Server == server {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // grants are the grants given on server, or why the core cannot read them.
 // An empty server matches none.
 func (m *mirror) grants(server string) ([]grants.Grant, error) {

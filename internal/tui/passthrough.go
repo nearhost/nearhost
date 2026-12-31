@@ -282,5 +282,8 @@ func (a asked) expires() time.Time {
 	if a.doc != nil {
 		return a.doc.Expires
 	}
+	if a.media != nil {
+		return a.media.Expires
+	}
 	return a.prop.Expires
 }

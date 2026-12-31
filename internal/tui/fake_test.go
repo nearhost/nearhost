@@ -92,6 +92,13 @@ type fakeBackend struct {
 	treeCalls []string
 	treeErr   error
 
+	// media are what Media lists, mediaCalls records the answers and the
+	// calls on them, and mediaErr is what those return, but for a No or a
+	// close.
+	media      []documents.Collection
+	mediaCalls []string
+	mediaErr   error
+
 	// inbox is what Inbox gives. marks counts the calls to mark it all read,
 	// and markErr is the core's refusal of them.
 	inbox   Inbox
@@ -269,6 +276,58 @@ func (f *fakeBackend) RemoveDocuments(id string) error {
 	}
 	f.trees = slices.DeleteFunc(f.trees, func(tr documents.Tree) bool { return tr.ID == id })
 	return nil
+}
+
+// Media records nothing and lists the fake's collections, as Documents does
+// its trees.
+func (f *fakeBackend) Media(server string) []documents.Collection {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []documents.Collection
+	for _, c := range f.media {
+		if server == "" || c.Server == server {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// AnswerMedia records the answer.
+func (f *fakeBackend) AnswerMedia(_ context.Context, id string, a Answer) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mediaCalls = append(f.mediaCalls, fmt.Sprintf("answer %s %d", id, a))
+	if a == AnswerNo || a == AnswerClose {
+		return nil
+	}
+	return f.mediaErr
+}
+
+// OpenMedia records the open.
+func (f *fakeBackend) OpenMedia(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mediaCalls = append(f.mediaCalls, "open "+id)
+	return f.mediaErr
+}
+
+// RemoveMedia records the removal and drops the collection, unless it fails.
+func (f *fakeBackend) RemoveMedia(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mediaCalls = append(f.mediaCalls, "remove "+id)
+	if f.mediaErr != nil {
+		return f.mediaErr
+	}
+	f.media = slices.DeleteFunc(f.media, func(c documents.Collection) bool { return c.ID == id })
+	return nil
+}
+
+// mediaCallsMade are the media answers and calls made, in order.
+func (f *fakeBackend) mediaCallsMade() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.mediaCalls...)
 }
 
 // documentTreeCalls are the calls made on served trees, in order.

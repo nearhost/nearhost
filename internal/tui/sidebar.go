@@ -20,7 +20,7 @@ const (
 	rowServer
 	rowProject
 	rowPasses
-	rowDocs
+	rowFiles
 )
 
 // row is one line of the sidebar.
@@ -40,8 +40,8 @@ func rowKey(kind rowKind, name string) string {
 		return "project:" + name
 	case rowPasses:
 		return "passthroughs"
-	case rowDocs:
-		return "documents"
+	case rowFiles:
+		return "files"
 	}
 	return homeKey
 }
@@ -50,7 +50,7 @@ func (r row) key() string { return rowKey(r.kind, r.name) }
 
 // rows lists the sidebar: Home, then Local and each server in config order,
 // each followed by its projects in config order unless it is collapsed, and
-// the pinned passthroughs and documents rows last.
+// the pinned passthroughs and files rows last.
 // Filtered by query, it lists the projects whose names hold it, under
 // their servers, and nothing else.
 func rows(cfg *config.Config, collapsed map[string]bool, query string) []row {
@@ -69,7 +69,7 @@ func rows(cfg *config.Config, collapsed map[string]bool, query string) []row {
 			}
 		}
 	}
-	return append(out, row{kind: rowPasses}, row{kind: rowDocs})
+	return append(out, row{kind: rowPasses}, row{kind: rowFiles})
 }
 
 // filteredRows are the projects whose names hold query, under their
@@ -121,7 +121,7 @@ func (m *Model) sideLines(width int) []sideLine {
 		}
 	}
 	for _, r := range m.rows() {
-		if r.kind == rowPasses || r.kind == rowDocs {
+		if r.kind == rowPasses || r.kind == rowFiles {
 			continue
 		}
 		lines = append(lines, sideLine{key: r.key(), draw: func(selected bool) string { return m.taggedRow(r, width, selected) }})
@@ -132,7 +132,7 @@ func (m *Model) sideLines(width int) []sideLine {
 	return lines
 }
 
-// pinned is whether the passthroughs and documents rows are drawn below the
+// pinned is whether the passthroughs and files rows are drawn below the
 // list: not while a filter is on, and not when the sidebar is too short to
 // hold them and a project.
 func (m *Model) pinned(height int) bool { return m.query() == "" && height >= 4 }
@@ -165,7 +165,7 @@ func (m *Model) sidebar(width, height int) ([]string, []string) {
 	bar := scrollbar(top, len(all), list)
 	if m.pinned(height) {
 		out = append(out, blankLine(width))
-		for _, k := range []rowKind{rowPasses, rowDocs} {
+		for _, k := range []rowKind{rowPasses, rowFiles} {
 			r := row{kind: k}
 			out = append(out, m.taggedRow(r, width, r.key() == m.sel))
 		}
@@ -254,10 +254,10 @@ func (m *Model) rowLine(r row, width int, selected bool) string {
 			word.style = styleText
 		}
 		return renderRow(left, []seg{dot, word}, width, selected)
-	case rowPasses, rowDocs:
+	case rowPasses, rowFiles:
 		count, label := len(m.b.Passthroughs("")), "passthroughs"
-		if r.kind == rowDocs {
-			count, label = len(m.b.Documents("")), "documents"
+		if r.kind == rowFiles {
+			count, label = len(m.b.Documents(""))+len(m.b.Media("")), "files"
 		}
 		right := []seg{glyph(markRunning), {styleRunning, fmt.Sprintf(" %d", count)}}
 		switch {

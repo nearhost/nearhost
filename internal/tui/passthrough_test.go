@@ -423,6 +423,8 @@ func askedIDs(m *Model) []string {
 		ids = append(ids, f.r.ID)
 	case *docForm:
 		ids = append(ids, f.r.ID)
+	case *mediaForm:
+		ids = append(ids, f.r.ID)
 	}
 	for _, a := range m.waiting {
 		switch {
@@ -430,6 +432,8 @@ func askedIDs(m *Model) []string {
 			ids = append(ids, a.pass.ID)
 		case a.doc != nil:
 			ids = append(ids, a.doc.ID)
+		case a.media != nil:
+			ids = append(ids, a.media.ID)
 		}
 	}
 	return ids

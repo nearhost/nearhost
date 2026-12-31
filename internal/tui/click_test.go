@@ -280,7 +280,7 @@ func TestClickSidebarRowSelects(t *testing.T) {
 		{"website", rowKey(rowProject, "website")},
 		{"mini", rowKey(rowServer, "mini")},
 		{"passthroughs", "passthroughs"},
-		{"documents", "documents"},
+		{"files", "files"},
 		{"home", homeKey},
 	} {
 		m := sized(newFake(t, sampleConfig()))

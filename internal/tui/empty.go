@@ -44,11 +44,11 @@ const emptyWidth = 56
 
 // empty reports whether the first-run screen is drawn: there is nothing to
 // serve, no server was connected from that screen, and no agent has anything
-// open, which the sidebar's passthroughs and documents rows are there to
+// open, which the sidebar's passthroughs and files rows are there to
 // show. A form opens over it.
 func (m *Model) empty() bool {
 	return len(m.cfg.Projects) == 0 && !m.leftEmpty &&
-		len(m.b.Passthroughs("")) == 0 && len(m.b.Documents("")) == 0
+		len(m.b.Passthroughs("")) == 0 && len(m.b.Documents("")) == 0 && len(m.b.Media("")) == 0
 }
 
 // emptyKeys are the keys that work on the first-run screen: c only once

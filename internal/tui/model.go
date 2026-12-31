@@ -80,7 +80,7 @@ type Model struct {
 	routeFocus bool // the project panel's routes have the keys
 	routeRow   int  // the route selected there
 	// passFocus is set while a panel's rows have the keys: a server's
-	// always allowed grants, or a pinned row's passthroughs or documents.
+	// always allowed grants, or a pinned row's passthroughs or files.
 	// passRow is the row selected there, and passSel the key of that row,
 	// by which panelRows finds it again in rows read afresh.
 	passFocus bool
@@ -518,23 +518,27 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case passOpenedMsg:
 		return m, m.passOpened(msg)
 	case docMsg:
-		return m, m.gotDoc(msg.r)
+		return m, m.gotShow(asked{doc: &msg.r})
 	case docShownMsg:
 		return m, m.docShown(msg)
+	case mediaMsg:
+		return m, m.gotShow(asked{media: &msg.r})
+	case mediaShownMsg:
+		return m, m.mediaShown(msg)
 	case requestEndedMsg:
 		return m, m.requestEnded(msg.id)
-	case docAnsweredMsg:
-		return m, m.docAnswered(msg)
+	case showAnsweredMsg:
+		return m, m.showAnswered(msg)
 	case grantsMsg:
 		m.gotGrants(msg)
 	case passClosedMsg:
 		m.passClosed(msg)
 	case revokedMsg:
 		m.revoked(msg)
-	case treeOpenedMsg:
-		m.treeOpened(msg)
-	case treeRemovedMsg:
-		m.treeRemoved(msg)
+	case servedOpenedMsg:
+		m.servedOpened(msg)
+	case unservedMsg:
+		m.unserved(msg)
 	case notifiedMsg:
 		return m, m.gotNotification(msg.n)
 	case linkFailedMsg:
@@ -760,7 +764,7 @@ func (m *Model) main(width, height int) ([]string, []string) {
 		details = m.serverPanel(name, width, height-3)
 	case rowProject:
 		details = m.projectPanel(name, width)
-	case rowPasses, rowDocs:
+	case rowPasses, rowFiles:
 		details = m.agentsPanel(kind, width, height-3)
 	default:
 		details = m.home(width)

@@ -72,21 +72,15 @@ func (m *Model) formBox(base string, f boxed) string {
 		top = append(top, progress(hd.at, hd.of, inner))
 	}
 	top = append(top, "")
-	keys := m.help
-	keys.SetWidth(inner)
-	var items []footerItem
-	if f != m.form || !m.guarding() {
-		items = f.keys() // a request box shows its keys once its guard ends
-	}
-	bottom := []string{"", keys.ShortHelpView(bindings(items))}
+	const below = 2 // a blank line and the keys
 	// A form with steps keeps one height from step to step; a box without,
 	// such as the password box or a question, is as tall as what it says.
-	h := len(top) + len(body) + len(bottom) + 2
+	h := len(top) + len(body) + below + 2
 	if hd.of > 0 {
 		h = max(boxHeight, h)
 	}
 	h = min(h, m.height-2)
-	room := h - 2 - len(top) - len(bottom)
+	room := h - 2 - len(top) - below
 	// A body taller than its room scrolls to keep the selected row in
 	// view, with a scrollbar on the box's right edge. A few lines below
 	// the row stay in view too, where what it does is said.
@@ -102,7 +96,14 @@ func (m *Model) formBox(base string, f boxed) string {
 	for len(body) < room {
 		body = append(body, "")
 	}
-	lines := append(append(top, body...), bottom...)
+	// The keys come once viewFrom has said whether the body scrolls.
+	keys := m.help
+	keys.SetWidth(inner)
+	var items []footerItem
+	if f != m.form || !m.guarding() {
+		items = f.keys() // a request box shows its keys once its guard ends
+	}
+	lines := append(append(top, body...), "", keys.ShortHelpView(bindings(items)))
 	for i, l := range lines {
 		lines[i] = fit(l, inner)
 	}

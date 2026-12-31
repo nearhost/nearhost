@@ -325,7 +325,7 @@ func TestFirstRunScreenKeysActAsHomeWhateverIsSelected(t *testing.T) {
 }
 
 // An agent that has opened something needs the sidebar's passthroughs and
-// documents rows, so the first-run screen gives way until it closes.
+// files rows, so the first-run screen gives way until it closes.
 func TestFirstRunGivesWayWhileAgentsHaveSomethingOpen(t *testing.T) {
 	f := newFake(t, &config.Config{})
 	m := sized(f)
@@ -337,7 +337,7 @@ func TestFirstRunGivesWayWhileAgentsHaveSomethingOpen(t *testing.T) {
 	if m.empty() {
 		t.Fatal("the first-run screen hides an open passthrough")
 	}
-	wantScreen(t, m, "home", "passthroughs", "documents")
+	wantScreen(t, m, "home", "passthroughs", "files")
 	f.passes = nil
 	if !m.empty() {
 		t.Fatal("the first-run screen does not return when the passthrough closes")

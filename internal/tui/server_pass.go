@@ -17,26 +17,37 @@ import (
 	"github.com/nearhost/nearhost/internal/grants"
 )
 
-// passRow is a row of the agent rows a panel lists, one of three: an open
+// passRow is a row of the agent rows a panel lists, one of four: an open
 // passthrough on the pinned passthroughs row's panel, a served tree of
-// documents on the pinned documents row's, or an Always allow grant in a
-// server panel's always allowed section.
+// documents or collection of media on the pinned files row's, or an Always
+// allow grant in a server panel's always allowed section.
 type passRow struct {
 	pass  *engine.Passthrough
 	tree  *documents.Tree
+	media *documents.Collection
 	grant *grants.Grant
 }
 
-// key names the row's passthrough, tree or grant, so the selection can
-// follow it while rows come and go around it.
+// key names the row's passthrough, tree, collection or grant, so the
+// selection can follow it while rows come and go around it.
 func (r passRow) key() string {
 	switch {
 	case r.grant != nil:
 		return "grant " + r.grant.Kind + " " + r.grant.Requester
 	case r.tree != nil:
 		return "tree " + r.tree.ID
+	case r.media != nil:
+		return "media " + r.media.ID
 	}
 	return "pass " + r.pass.ID
+}
+
+// served is the server of a row of the files panel, and when it was opened.
+func (r passRow) served() (server string, opened time.Time) {
+	if r.media != nil {
+		return r.media.Server, r.media.Opened
+	}
+	return r.tree.Server, r.tree.Opened
 }
 
 // kindOrder places passthrough grants before documents grants, and any
@@ -54,8 +65,8 @@ func kindOrder(kind string) int {
 // panelRows are the rows of the selected row's panel, and the error that
 // kept its grants from being read, when one did. A server's panel has its
 // grants, sorted by requester and kind. The passthroughs row has every
-// server's passthroughs and the documents row every server's trees. They
-// are read from the backend each time, so what the engine closes is gone at
+// server's passthroughs and the files row every server's trees and
+// collections. They are read from the backend each time, so what the engine closes is gone at
 // once. The grants are those fetchGrants last read, since reading them
 // blocks. The focus on the rows ends when none are left. The
 // selected row is found again by its key, so a row opened or closed
@@ -83,17 +94,23 @@ func (m *Model) rowsOf(kind rowKind, name string) ([]passRow, error) {
 			rows = append(rows, passRow{pass: &passes[i]})
 		}
 		return rows, nil
-	case rowDocs:
-		trees := slices.Clone(m.b.Documents(""))
-		sort.SliceStable(trees, func(i, j int) bool {
-			if a, b := serverRank(m.cfg, trees[i].Server), serverRank(m.cfg, trees[j].Server); a != b {
-				return a < b
-			}
-			return trees[i].Opened.After(trees[j].Opened)
-		})
+	case rowFiles:
+		trees, media := slices.Clone(m.b.Documents("")), slices.Clone(m.b.Media(""))
 		for i := range trees {
 			rows = append(rows, passRow{tree: &trees[i]})
 		}
+		for i := range media {
+			rows = append(rows, passRow{media: &media[i]})
+		}
+		// By server, the newest first on each.
+		sort.SliceStable(rows, func(i, j int) bool {
+			si, oi := rows[i].served()
+			sj, oj := rows[j].served()
+			if a, b := serverRank(m.cfg, si), serverRank(m.cfg, sj); a != b {
+				return a < b
+			}
+			return oi.After(oj)
+		})
 		return rows, nil
 	case rowServer:
 	default:
@@ -301,11 +318,11 @@ func (m *Model) passWindow(drawn [][]string, room int) (int, int) {
 }
 
 // passKey handles a key while a panel's rows have the focus: a server's
-// always allowed grants, or the passthroughs or documents of a pinned row.
+// always allowed grants, or the passthroughs or files of a pinned row.
 // It reports whether the key was one of theirs.
 func (m *Model) passKey(s string) (tea.Cmd, bool) {
 	kind, name := m.selected()
-	if kind != rowServer && kind != rowPasses && kind != rowDocs {
+	if kind != rowServer && kind != rowPasses && kind != rowFiles {
 		m.passFocus = false
 		return nil, false
 	}
@@ -327,14 +344,14 @@ func (m *Model) passKey(s string) (tea.Cmd, bool) {
 		m.passRow = min(m.passRow+1, len(rows)-1)
 		m.passSel = rows[m.passRow].key()
 	case "enter":
-		tr := rows[m.passRow].tree
-		if tr == nil {
+		r := rows[m.passRow]
+		if r.tree == nil && r.media == nil {
 			return nil, false
 		}
 		if moved {
-			return nil, true // the next draw shows the tree enter would open
+			return nil, true // the next draw shows the row enter would open
 		}
-		return m.openTree(*tr), true
+		return m.openFiles(r), true
 	case "x":
 		if moved {
 			return nil, true // the next draw shows the row x would close
@@ -349,14 +366,16 @@ func (m *Model) passKey(s string) (tea.Cmd, bool) {
 			server = r.pass.Server
 		case r.tree != nil:
 			server = r.tree.Server
+		case r.media != nil:
+			server = r.media.Server
 		}
 		return m.closeRow(server, r), true
 	case "o":
-		if tr := rows[m.passRow].tree; tr != nil && kind == rowDocs {
+		if r := rows[m.passRow]; kind == rowFiles {
 			if moved {
 				return nil, true
 			}
-			return m.openTree(*tr), true
+			return m.openFiles(r), true
 		}
 		p := rows[m.passRow].pass
 		if p == nil || kind != rowPasses {
@@ -382,8 +401,17 @@ func (m *Model) passKey(s string) (tea.Cmd, bool) {
 	return nil, true
 }
 
+// openFiles opens the row of the files panel in the browser: a tree's newest
+// document, or a collection's page.
+func (m *Model) openFiles(r passRow) tea.Cmd {
+	if r.media != nil {
+		return m.openCollection(*r.media)
+	}
+	return m.openTree(*r.tree)
+}
+
 // closeRow closes the selected passthrough, or asks before revoking the
-// selected grant or no longer serving the selected tree.
+// selected grant or no longer serving the selected tree or collection.
 func (m *Model) closeRow(server string, r passRow) tea.Cmd {
 	m.panelErr = ""
 	if g := r.grant; g != nil {
@@ -391,7 +419,13 @@ func (m *Model) closeRow(server string, r passRow) tea.Cmd {
 		return nil
 	}
 	if tr := r.tree; tr != nil {
-		m.form = &treeForm{b: m.b, w: m.work, server: server, id: tr.ID, root: m.treeRoot(*tr)}
+		m.form = &unserveForm{w: m.work, server: server, id: tr.ID, what: m.treeRoot(*tr), remove: m.b.RemoveDocuments,
+			note: "Its pages stop loading in the browser. The files stay where they are."}
+		return nil
+	}
+	if c := r.media; c != nil {
+		m.form = &unserveForm{w: m.work, server: server, id: c.ID, what: clean(c.Name()), remove: m.b.RemoveMedia,
+			note: "Its page stops loading in the browser. The files stay where they are."}
 		return nil
 	}
 	b, p, key := m.b, *r.pass, m.sel
@@ -537,7 +571,7 @@ func (m *Model) revoked(msg revokedMsg) {
 }
 
 // openCounts says what is open on the server for agents, as the open field
-// shows it: "1 passthrough, 2 documents", and "" when nothing is.
+// shows it: "1 passthrough, 2 documents, 1 collection", and "" when nothing is.
 func (m *Model) openCounts(server string) string {
 	var counts []string
 	if n := len(m.b.Passthroughs(server)); n > 0 {
@@ -545,6 +579,9 @@ func (m *Model) openCounts(server string) string {
 	}
 	if n := len(m.b.Documents(server)); n > 0 {
 		counts = append(counts, plural(n, "document"))
+	}
+	if n := len(m.b.Media(server)); n > 0 {
+		counts = append(counts, plural(n, "collection"))
 	}
 	return strings.Join(counts, ", ")
 }
