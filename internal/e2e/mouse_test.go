@@ -84,7 +84,7 @@ func TestAddAProjectWithTheMouse(t *testing.T) {
 	term.waitFor("the first project running", "● shop", "n add")
 
 	term.click("n add")
-	term.waitFor("the server step", "Add project · server", "1 of 7", "this machine")
+	term.waitFor("the server step", "Add project · server", "1 of 7", "this machine", "enter choose")
 	term.click("this machine")
 	term.click("enter choose")
 	term.waitFor("the path step, in the folder nearhost was started in", "Add project · path", "esc back")
@@ -94,13 +94,13 @@ func TestAddAProjectWithTheMouse(t *testing.T) {
 	x, y := term.find("blob  blog")
 	term.clickAt(x+len("blob  "), y)
 	term.clickAt(x+len("blob  "), y)
-	term.waitFor("blog taken", "blog/▏")
+	term.waitFor("blog taken", "blog/▏", "enter next")
 	term.click("enter next")
 
 	// The presets question would fetch a registry from the network.
 	term.waitFor("the presets question", "Add project · presets", "Don't ask again")
 	term.click("Don't ask again")
-	term.waitFor("Don't ask again chosen", "▸ Don't ask again")
+	term.waitFor("Don't ask again chosen", "▸ Don't ask again", "enter answer")
 	term.click("enter answer")
 
 	term.waitFor("the routes step", "Add project · routes", "app (APP_PORT)", "vite (VITE_PORT)")
@@ -113,10 +113,10 @@ func TestAddAProjectWithTheMouse(t *testing.T) {
 	term.waitFor("the app ignored again by ‹", "‹ ignore ›")
 	x, y = term.find("‹ ignore ›")
 	term.clickAt(x+len([]rune("‹ ignore ")), y)
-	term.waitFor("the app web again", "‹ web ›")
+	term.waitFor("the app web again", "‹ web ›", "enter next")
 	term.click("enter next")
 
-	term.waitFor("the name step", "Add project · name", "name      blog", "alias     https://blog.test")
+	term.waitFor("the name step", "Add project · name", "name      blog", "alias     https://blog.test", "enter next")
 	term.click("enter next")
 	term.waitFor("the confirm step", "Add project · confirm", "7 of 7", fmt.Sprintf("%d  web", blog), "enter add")
 	term.click("enter add")

@@ -189,22 +189,29 @@ func (t *Collections) List(server string) []Collection {
 	return out
 }
 
-// Remove stops serving the collection with the given ID.
-func (t *Collections) Remove(id string) {
+// Remove stops serving the collection with the given ID and reports whether
+// it was served.
+func (t *Collections) Remove(id string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	_, ok := t.byID[id]
 	delete(t.byID, id)
+	return ok
 }
 
-// Prune removes the collections whose server is not in servers.
-func (t *Collections) Prune(servers []string) {
+// Prune removes the collections whose server is not in servers and returns
+// how many it removed.
+func (t *Collections) Prune(servers []string) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	n := 0
 	for id, c := range t.byID {
 		if !slices.Contains(servers, c.Server) {
 			delete(t.byID, id)
+			n++
 		}
 	}
+	return n
 }
 
 // MediaURL returns the link of the collection with the given ID, which leads

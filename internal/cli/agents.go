@@ -139,8 +139,8 @@ type agents struct {
 	// grantsOff says why there are no grants when the file could not be
 	// read; empty otherwise.
 	grantsOff string
-	// docs serves the documents agents show; nil when there are no grants,
-	// so no documents.
+	// docs serves the documents and media agents show; nil when there are no
+	// grants, so neither.
 	docs *shower
 
 	// mu guards unsent: the events for the log from before the engine was
@@ -190,17 +190,17 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 	var note, grantsOff string
 	if as, ok := src.(*agentSource); ok && b.grants != nil {
 		if path, err := b.grants(); err != nil {
-			// Agents are served without passthroughs or documents, and the
-			// user is told why.
-			note = "Coding agents cannot ask for passthroughs or show documents: " + err.Error() + "."
+			// Agents are served without passthroughs, documents or media, and
+			// the user is told why.
+			note = "Coding agents cannot ask for passthroughs or show documents or media: " + err.Error() + "."
 		} else {
 			st := grants.Open(path)
 			if err := st.Validate(); err != nil {
 				// A file that cannot be read would fail every grant check, so
-				// agents are served without passthroughs or documents, and the
-				// user is told which file to look at.
-				grantsOff = fmt.Sprintf("%s cannot be read (%v), so passthrough and documents are off", path, err)
-				note = "Coding agents cannot ask for passthroughs or show documents: " + grantsOff + "."
+				// agents are served without passthroughs, documents or media,
+				// and the user is told which file to look at.
+				grantsOff = fmt.Sprintf("%s cannot be read (%v), so passthrough, documents and media are off", path, err)
+				note = "Coding agents cannot ask for passthroughs or show documents or media: " + grantsOff + "."
 			} else {
 				store = st
 				opts.ID = id
@@ -212,6 +212,8 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 				}
 				opts.Shower = docs
 				opts.DocGrants = docGrants{store}
+				opts.Media = docs
+				opts.MediaGrants = mediaGrants{store}
 			}
 		}
 	}
@@ -517,6 +519,20 @@ func (g docGrants) Check(server, requester, token, root string) (valid, covered 
 	return g.s.Covers(server, requester, grants.KindDocuments, token, root)
 }
 
+// mediaGrants keeps the agent API's media grants in the run's store, apart
+// from the others.
+type mediaGrants struct{ s *grants.Store }
+
+// Allow gives requester a media grant on server.
+func (g mediaGrants) Allow(server, requester string) (string, error) {
+	return g.s.Allow(server, requester, grants.KindMedia)
+}
+
+// Check reports whether token is requester's media token on server.
+func (g mediaGrants) Check(server, requester, token string) (bool, error) {
+	return g.s.Check(server, requester, grants.KindMedia, token)
+}
+
 // agentAnswer is the interface's answer as the agent API takes it.
 func agentAnswer(answer tui.Answer) agentapi.Answer {
 	switch answer {
@@ -547,6 +563,16 @@ func (a *agents) answerDocument(ctx context.Context, id string, answer tui.Answe
 	return answerError(a.api.AnswerDocument(ctx, id, agentAnswer(answer)))
 }
 
+// answerMedia tells the agent API the user's answer to the media request id,
+// and returns the ID of the collection served, "" for a No.
+func (a *agents) answerMedia(ctx context.Context, id string, answer tui.Answer) (string, error) {
+	if a == nil {
+		return "", errors.New("no coding agent can reach Nearhost")
+	}
+	collection, err := a.api.AnswerMedia(ctx, id, agentAnswer(answer))
+	return collection, answerError(err)
+}
+
 // answerError is the agent API's error for an answer, marked for the
 // interface: as the end of its request, and as an Always allow that was not
 // saved. Both marks apply when the request ended too.
@@ -560,17 +586,17 @@ func answerError(err error) error {
 	return err
 }
 
-// prune removes the grants and served trees of servers cfg no longer has,
-// and returns the message about the grants to show the user when it removed
-// some or could not. It is "" when there is nothing to say. It must only be
-// given a config that loaded or applied, because a config with no servers
-// removes every grant and tree.
+// prune removes the grants, served trees and media of servers cfg no longer
+// has, and returns the message about the grants to show the user when it
+// removed some or could not. It is "" when there is nothing to say. It must
+// only be given a config that loaded or applied, because a config with no
+// servers removes every grant, tree and collection.
 //
 // Only the default config, and only while its file exists, decides which
 // servers keep their grants: grants.json is one file for the machine, so a
 // run with another --config, or a config file missing for a moment, must not
-// remove grants of servers that are still configured elsewhere. Trees are
-// this run's own, so they follow cfg whichever file it came from.
+// remove grants of servers that are still configured elsewhere. Trees and media
+// are this run's own, so they follow cfg whichever file it came from.
 func (a *agents) prune(cfgPath string, cfg *config.Config) string {
 	if a == nil || cfg == nil {
 		return ""
@@ -579,7 +605,7 @@ func (a *agents) prune(cfgPath string, cfg *config.Config) string {
 	for _, s := range cfg.Servers {
 		keep = append(keep, s.Name)
 	}
-	a.pruneTrees(keep)
+	a.pruneServed(keep)
 	if a.grants == nil || cfgPath == "" {
 		return ""
 	}
@@ -601,21 +627,43 @@ func (a *agents) prune(cfgPath string, cfg *config.Config) string {
 	return ""
 }
 
-// pruneTrees stops serving the trees of servers not in keep, and drops their
-// documents clients.
-func (a *agents) pruneTrees(keep []string) {
+// pruneServed stops serving the trees and media of servers not in keep, and
+// drops the clients their files were read through. The clients of the core are
+// told when media went: the envelope for the config itself may have reached
+// them before.
+func (a *agents) pruneServed(keep []string) {
 	if a.docs == nil {
 		return
 	}
 	var gone []string
-	for _, tr := range a.docs.table.List("") {
-		if !slices.Contains(keep, tr.Server) && !slices.Contains(gone, tr.Server) {
-			gone = append(gone, tr.Server)
+	leaves := func(server string) {
+		if !slices.Contains(keep, server) && !slices.Contains(gone, server) {
+			gone = append(gone, server)
 		}
 	}
+	for _, tr := range a.docs.table.List("") {
+		leaves(tr.Server)
+	}
+	for _, c := range a.docs.media.List("") {
+		leaves(c.Server)
+	}
 	a.docs.table.Prune(keep)
+	if a.docs.media.Prune(keep) > 0 {
+		a.servedChanged()
+	}
 	for _, s := range gone {
 		a.docs.pool.Drop(s)
+	}
+}
+
+// servedChanged has the core's clients fetch the state again, as media is no
+// longer served.
+func (a *agents) servedChanged() {
+	if a.src == nil {
+		return
+	}
+	if h := a.src.hub.Load(); h != nil {
+		h.Publish(control.Envelope{Kind: control.KindConfig})
 	}
 }
 
@@ -676,8 +724,40 @@ func (a *agents) removeDocuments(id string) error {
 	return nil
 }
 
-// close stops serving agents and their documents, and removes the sockets
-// on this machine.
+// errNoMedia says media can't be opened or removed in this run.
+var errNoMedia = errors.New("Nearhost isn't serving media in this run")
+
+// media are the collections served on server, newest first, or on every
+// server when it is empty; none when this run serves no media.
+func (a *agents) media(server string) []documents.Collection {
+	if a == nil || a.docs == nil {
+		return nil
+	}
+	return a.docs.media.List(server)
+}
+
+// openMedia opens the page of the collection id in the browser.
+func (a *agents) openMedia(id string) error {
+	if a == nil || a.docs == nil {
+		return errNoMedia
+	}
+	return a.docs.openCollection(id)
+}
+
+// removeMedia stops serving the collection id, and tells the core's clients
+// when it was served.
+func (a *agents) removeMedia(id string) error {
+	if a == nil || a.docs == nil {
+		return errNoMedia
+	}
+	if a.docs.media.Remove(id) {
+		a.servedChanged()
+	}
+	return nil
+}
+
+// close stops serving agents, their documents and media, and removes the
+// sockets on this machine.
 func (a *agents) close() {
 	if a != nil {
 		a.api.Close()

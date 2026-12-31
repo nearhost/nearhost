@@ -24,9 +24,9 @@ import (
 // unused before it is closed.
 const documentsIdle = 2 * time.Minute
 
-// shower serves the documents agents ask to show: it keeps the table of
-// served trees, that of the served media and the pool of file systems they are
-// read through, and is the agent API's Shower.
+// shower serves the documents and media agents ask to show: it keeps the
+// table of served trees, that of the served media and the pool of file systems
+// they are read through, and is the agent API's Shower and MediaShower.
 type shower struct {
 	table *documents.Table
 	media *documents.Collections
@@ -170,27 +170,41 @@ func (s *shower) Served(origin, root string) (string, bool) {
 // fails to open fails nothing, as the agent still gives the user the URL; the
 // log says so.
 func (s *shower) Show(ctx context.Context, origin, root, doc, requester string) (string, bool, error) {
-	eng := s.eng.Load()
-	if eng == nil {
-		return "", false, noPage{errors.New("Nearhost is still starting; try again")}
-	}
-	base, err := eng.PageURL()
+	eng, base, err := s.page()
 	if err != nil {
 		return "", false, noPage{err}
 	}
 	tr := s.table.Add(origin, root, requester, doc)
 	url := documents.URLFor(base, tr, doc)
-	opens := eng.OpensLinks()
-	if opens {
-		if err := s.open(url); err != nil {
-			eng.Events().Publish(browserFailed(url, err))
-		}
-	}
-	return url, opens, nil
+	return url, s.openShown(eng, url), nil
 }
 
-// browserFailed is the documents.open-failed warning of a document at url
-// that the browser could not be made to open, with err.
+// page is the attached engine and the address of its page, or the error that
+// says why there is none.
+func (s *shower) page() (*engine.Engine, string, error) {
+	eng := s.eng.Load()
+	if eng == nil {
+		return nil, "", errors.New("Nearhost is still starting; try again")
+	}
+	base, err := eng.PageURL()
+	return eng, base, err
+}
+
+// openShown opens url, which an agent was just allowed to show, in the
+// laptop's browser when the core opens links, and reports whether it tried.
+// The log says when the browser fails.
+func (s *shower) openShown(eng *engine.Engine, url string) bool {
+	if !eng.OpensLinks() {
+		return false
+	}
+	if err := s.open(url); err != nil {
+		eng.Events().Publish(browserFailed(url, err))
+	}
+	return true
+}
+
+// browserFailed is the documents.open-failed warning of a document or media
+// at url that the browser could not be made to open, with err.
 func browserFailed(url string, err error) engine.Event {
 	return reportEvent(report.Warnf(report.DocumentsOpenFailed, "Could not open %s in the browser: %v", url, err).Wrap(err))
 }
@@ -203,14 +217,17 @@ func (s *shower) openNewest(id string) error {
 	if !ok || len(tr.Docs) == 0 {
 		return errors.New("that folder isn't served any more")
 	}
-	eng := s.eng.Load()
-	if eng == nil {
-		return errors.New("Nearhost is still starting; try again")
-	}
-	base, err := eng.PageURL()
+	eng, base, err := s.page()
 	if err != nil {
 		return err
 	}
+	return s.openAsked(eng, documents.URLFor(base, tr, tr.Docs[0].Path))
+}
+
+// openAsked opens url in the laptop's browser because the user asked to. On a
+// core that opens no links it opens nothing, and the error says to use the
+// app.
+func (s *shower) openAsked(eng *engine.Engine, url string) error {
 	if !eng.OpensLinks() {
 		machine := eng.MachineName()
 		if machine == "" {
@@ -223,7 +240,6 @@ func (s *shower) openNewest(id string) error {
 		}
 		return m
 	}
-	url := documents.URLFor(base, tr, tr.Docs[0].Path)
 	if err := s.open(url); err != nil {
 		return fmt.Errorf("could not open %s in the browser: %w", url, err)
 	}

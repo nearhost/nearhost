@@ -37,6 +37,8 @@ type fakeMediaShower struct {
 	// onResolve and onServing, when set, run as ResolveMedia and
 	// ServingMedia are called.
 	onResolve, onServing func()
+	// onServed, when set, runs once ServedMedia has its answer.
+	onServed func()
 	// served are the requesters ServedMedia was asked about.
 	served []string
 }
@@ -83,6 +85,9 @@ func (f *fakeMediaShower) ServedMedia(origin, requester string, paths []string) 
 	f.served = append(f.served, requester)
 	f.mu.Unlock()
 	c, ok := f.table.Find(origin, requester, paths)
+	if f.onServed != nil {
+		f.onServed()
+	}
 	return c.ID, ok
 }
 
@@ -599,6 +604,37 @@ func TestMediaOpenedTwiceOpensOnce(t *testing.T) {
 	e.c.add(reopenWindow)
 	if st, out := e.show(t, body); st != 201 || out["url"] != first["url"] || len(e.ms.showed()) != 3 {
 		t.Fatalf("after the window: %d %v", st, out)
+	}
+}
+
+// A repeat within reopenWindow isn't given the link of a collection the user
+// has removed since: a grant shows the files again, and without one the user
+// is asked.
+func TestMediaOpenedAgainAfterItsRemoval(t *testing.T) {
+	e := newMediaServer(t, true)
+	e.grant()
+	body := mediaBody("claude-code", goodToken, "/srv/a.png")
+	_, first := e.show(t, body)
+	remove := func() {
+		t.Helper()
+		all := e.ms.table.List("")
+		if len(all) != 1 {
+			t.Fatalf("%d collections, want 1", len(all))
+		}
+		e.ms.table.Remove(all[0].ID)
+	}
+	remove()
+	st, again := e.show(t, body)
+	if st != 201 || again["url"] == first["url"] || len(e.ms.showed()) != 2 {
+		t.Fatalf("with the grant: %d %v, first %v", st, again, first)
+	}
+
+	// Removed as the repeat, which has no token, is being answered.
+	var once sync.Once
+	e.ms.onServed = func() { once.Do(remove) }
+	st, out := e.show(t, mediaBody("claude-code", "", "/srv/a.png"))
+	if st != 202 || out["url"] != nil || len(e.ms.showed()) != 2 {
+		t.Fatalf("with no grant: %d %v", st, out)
 	}
 }
 

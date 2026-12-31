@@ -369,6 +369,10 @@ func TestStateRoundTrip(t *testing.T) {
 			Docs:   []documents.Doc{{Path: "plan.md", Opened: at}, {Path: "spec.md", Opened: at.Add(-time.Minute)}},
 			Opened: at, Hidden: true,
 		}},
+		Media: []documents.Collection{{
+			ID: "c1", Server: "leto", Requester: "claude-code", Title: "Heroes", Opened: at,
+			Files: []documents.MediaFile{{Name: "a.png", Caption: "Linen", Kind: documents.KindImage, Path: "/srv/shop/a.png"}},
+		}},
 		Grants:      []grants.Grant{{Server: "leto", Requester: "claude-code", Kind: grants.KindPassthrough, Created: at}},
 		GrantsError: "the grants file is unreadable",
 		Approvals: []Approval{

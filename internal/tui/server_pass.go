@@ -466,8 +466,11 @@ func (f *revokeForm) update(msg tea.Msg) tea.Cmd {
 // lines draws what the question adds to its title.
 func (f *revokeForm) lines(width int) []string {
 	note := "Open passthroughs stay open."
-	if f.kind == grants.KindDocuments {
+	switch f.kind {
+	case grants.KindDocuments:
 		note = "Documents being served stay served."
+	case grants.KindMedia:
+		note = "Files being served stay served."
 	}
 	lines := wrap(note, width)
 	if f.busy {
@@ -495,10 +498,14 @@ func (f *revokeForm) keys() []footerItem {
 
 // grantWhat is what a grant of kind lets its requester do, as words that
 // follow the requester's name: " to show documents" for a documents grant,
-// and nothing for a passthrough grant, the first kind there was.
+// " to show media" for a media grant, and nothing for a passthrough grant, the
+// first kind there was.
 func grantWhat(kind string) string {
-	if kind == grants.KindDocuments {
+	switch kind {
+	case grants.KindDocuments:
 		return " to show documents"
+	case grants.KindMedia:
+		return " to show media"
 	}
 	return ""
 }

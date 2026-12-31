@@ -103,6 +103,14 @@ type Actions interface {
 	AnswerDocument(ctx context.Context, id, answer string) error
 	OpenDocument(id string) error
 	RemoveDocuments(id string) error
+	// AnswerMedia answers a media request as AnswerPassthrough does, and
+	// returns the ID of the collection served, "" for a No. The ID comes with
+	// an error that wraps ErrAllowNotSaved too.
+	AnswerMedia(ctx context.Context, id, answer string) (collection string, err error)
+	// OpenMedia opens the page of the collection with the id.
+	OpenMedia(id string) error
+	// RemoveMedia stops serving the collection with the id.
+	RemoveMedia(id string) error
 	RevokeGrant(server, requester, kind string) error
 	// Captured returns the captured exchange with the given id, if it is
 	// still kept.
@@ -247,6 +255,11 @@ func (UnimplementedActions) ClosePassthrough(context.Context, string) error {
 func (UnimplementedActions) AnswerDocument(context.Context, string, string) error {
 	return ErrUnimplemented
 }
+func (UnimplementedActions) AnswerMedia(context.Context, string, string) (string, error) {
+	return "", ErrUnimplemented
+}
+func (UnimplementedActions) OpenMedia(string) error                   { return ErrUnimplemented }
+func (UnimplementedActions) RemoveMedia(string) error                 { return ErrUnimplemented }
 func (UnimplementedActions) OpenDocument(string) error                { return ErrUnimplemented }
 func (UnimplementedActions) RemoveDocuments(string) error             { return ErrUnimplemented }
 func (UnimplementedActions) RevokeGrant(string, string, string) error { return ErrUnimplemented }
@@ -352,7 +365,7 @@ type actionErrorBody struct {
 	AllowNotSaved bool   `json:"allowNotSaved,omitempty"`
 }
 
-// validAnswers are the answers a passthrough or document request takes.
+// validAnswers are the answers a passthrough, document or media request takes.
 var validAnswers = map[string]bool{"yes": true, "no": true, "always": true, "close": true}
 
 // registerActions adds the action routes to the server's mux.
@@ -442,19 +455,28 @@ func (s *Server) registerActions() {
 		b.DeclineProposal(r.PathValue("id"), in.Reason)
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// answerIn reads the answer in the request's body, and answers 400 and
+	// reports false when there is none it can take.
+	answerIn := func(w http.ResponseWriter, r *http.Request) (string, bool) {
+		var in struct {
+			Answer string `json:"answer"`
+		}
+		if !body(w, r, &in) {
+			return "", false
+		}
+		if !validAnswers[in.Answer] {
+			fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the answer must be yes, no, always or close, not %q", in.Answer))
+			return "", false
+		}
+		return in.Answer, true
+	}
 	answer := func(f func(ctx context.Context, id, answer string) error) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			var in struct {
-				Answer string `json:"answer"`
-			}
-			if !body(w, r, &in) {
+			said, ok := answerIn(w, r)
+			if !ok {
 				return
 			}
-			if !validAnswers[in.Answer] {
-				fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the answer must be yes, no, always or close, not %q", in.Answer))
-				return
-			}
-			if err := f(r.Context(), r.PathValue("id"), in.Answer); err != nil {
+			if err := f(r.Context(), r.PathValue("id"), said); err != nil {
 				failAction(w, err)
 				return
 			}
@@ -471,6 +493,32 @@ func (s *Server) registerActions() {
 	}))
 	post("/v1/documents/{id}/remove", noContent(func(r *http.Request) error {
 		return b.RemoveDocuments(r.PathValue("id"))
+	}))
+	post("/v1/media/requests/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+		said, ok := answerIn(w, r)
+		if !ok {
+			return
+		}
+		collection, err := b.AnswerMedia(r.Context(), r.PathValue("id"), said)
+		if err != nil {
+			// The files are served all the same when only the Always allow
+			// could not be saved.
+			ext := map[string]any{}
+			if collection != "" {
+				ext["collection"] = collection
+			}
+			failActionWith(w, err, ext)
+			return
+		}
+		reply(w, http.StatusOK, struct {
+			Collection string `json:"collection"`
+		}{collection})
+	})
+	post("/v1/media/{id}/open", noContent(func(r *http.Request) error {
+		return b.OpenMedia(r.PathValue("id"))
+	}))
+	post("/v1/media/{id}/remove", noContent(func(r *http.Request) error {
+		return b.RemoveMedia(r.PathValue("id"))
 	}))
 	post("/v1/grants/revoke", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -758,10 +806,12 @@ func readInstallKey(w http.ResponseWriter, r *http.Request) (InstallKeyBody, boo
 // ErrAllowNotSaved. Any other error answers with its code's status, 500
 // for one without. An error that is not a message is sent as one, its text
 // the title, with the code of its mark when it has one.
-func failAction(w http.ResponseWriter, err error) {
+func failAction(w http.ResponseWriter, err error) { failActionWith(w, err, map[string]any{}) }
+
+// failActionWith is failAction with the members of ext in the body too.
+func failActionWith(w http.ResponseWriter, err error, ext map[string]any) {
 	m := report.From(err)
 	plain := m.Code == report.Unexpected
-	ext := map[string]any{}
 	if errors.Is(err, ErrAllowNotSaved) {
 		ext["allowNotSaved"] = true
 		if plain {
@@ -810,6 +860,7 @@ func failAction(w http.ResponseWriter, err error) {
 type answerFailed struct {
 	msg             string
 	ended, notSaved bool
+	collection      string // served by the answer to a media request, or ""
 }
 
 func (e *answerFailed) Error() string { return e.msg }
@@ -876,13 +927,15 @@ func actionError(code int, body []byte) error {
 	var flags struct {
 		Ended         bool `json:"ended"`
 		AllowNotSaved bool `json:"allowNotSaved"`
+		// Collection is in the failure of a media answer that served one.
+		Collection string `json:"collection"`
 	}
 	json.Unmarshal(body, &flags)
 	// An older core sends no code, so a message of its is Unexpected.
 	plain := m.Code == report.Unexpected
 	switch {
 	case flags.Ended || flags.AllowNotSaved:
-		m.Cause = &answerFailed{msg: m.Title, ended: flags.Ended, notSaved: flags.AllowNotSaved}
+		m.Cause = &answerFailed{msg: m.Title, ended: flags.Ended, notSaved: flags.AllowNotSaved, collection: flags.Collection}
 	case code == http.StatusNotFound && (plain || m.Code == report.ControlNotFound || m.Code == report.ControlNoRoute):
 		m.Cause = &notFoundError{m.Title}
 	case code == http.StatusNotImplemented && (plain || m.Code == report.ControlUnimplemented):
@@ -1007,6 +1060,31 @@ func (c *Client) OpenDocument(ctx context.Context, id string) error {
 // RemoveDocuments stops serving the documents with the id.
 func (c *Client) RemoveDocuments(ctx context.Context, id string) error {
 	return c.act(ctx, "/v1/documents/"+esc(id)+"/remove", nil, nil, false)
+}
+
+// AnswerMedia answers a media request as AnswerPassthrough does, and returns
+// the ID of the collection served, "" for a No. The ID comes with an
+// ErrAllowNotSaved error too, as the collection is served then.
+func (c *Client) AnswerMedia(ctx context.Context, id, answer string) (string, error) {
+	var out struct {
+		Collection string `json:"collection"`
+	}
+	err := c.act(ctx, "/v1/media/requests/"+esc(id)+"/answer", map[string]string{"answer": answer}, &out, true)
+	var failed *answerFailed
+	if errors.As(err, &failed) {
+		return failed.collection, err
+	}
+	return out.Collection, err
+}
+
+// OpenMedia opens the page of a served collection in the browser.
+func (c *Client) OpenMedia(ctx context.Context, id string) error {
+	return c.act(ctx, "/v1/media/"+esc(id)+"/open", nil, nil, false)
+}
+
+// RemoveMedia stops serving the collection with the id.
+func (c *Client) RemoveMedia(ctx context.Context, id string) error {
+	return c.act(ctx, "/v1/media/"+esc(id)+"/remove", nil, nil, false)
 }
 
 // RevokeGrant takes back a grant that the requester has on the server.

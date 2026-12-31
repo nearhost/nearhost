@@ -334,19 +334,20 @@ func brokenClient(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	return !AboutFile(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, ErrNotConnected)
+}
+
+// AboutFile reports whether err, from an FS, is the server's answer about the
+// file it was asked for (it is missing, there is no permission to read it, or
+// any other SFTP status) and not a failure to ask.
+func AboutFile(err error) bool {
 	var status *sftp.StatusError
-	if errors.As(err, &status) && (status.Code == sshFxNoConnection || status.Code == sshFxConnectionLost) {
-		return true
+	if errors.As(err, &status) {
+		return status.Code != sshFxNoConnection && status.Code != sshFxConnectionLost
 	}
-	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
-		errors.Is(err, ErrNotConnected), errors.Is(err, fs.ErrNotExist),
-		errors.Is(err, ErrChanging),
-		errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.ENOTDIR),
-		errors.Is(err, syscall.ELOOP), errors.As(err, &status):
-		return false
-	}
-	return true
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrChanging) || errors.Is(err, fs.ErrPermission) ||
+		errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP)
 }
 
 // heldFile is a file open on a pooled client, which it keeps busy until it is

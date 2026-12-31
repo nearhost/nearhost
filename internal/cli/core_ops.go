@@ -445,6 +445,18 @@ func (o *coreOps) AnswerDocument(ctx context.Context, id, answer string) error {
 	return o.settle(id, o.agents.answerDocument(ctx, id, a))
 }
 
+// AnswerMedia gives the user's answer to a coding agent's request to show
+// media to the agent API, then settles it as AnswerPassthrough does. It
+// returns the ID of the collection served, "" for a No.
+func (o *coreOps) AnswerMedia(ctx context.Context, id, answer string) (string, error) {
+	a, err := answerOf(answer)
+	if err != nil {
+		return "", err
+	}
+	collection, err := o.agents.answerMedia(ctx, id, a)
+	return collection, o.settle(id, err)
+}
+
 // settle takes the request id off the queue once err, the agent API's
 // answer to it, says it waits no longer: it was answered, it had ended, or
 // it was answered and only its Always allow was not saved. Any other error
@@ -509,6 +521,12 @@ func (o *coreOps) OpenDocument(id string) error { return o.agents.openDocument(i
 // RemoveDocuments stops serving the tree id.
 func (o *coreOps) RemoveDocuments(id string) error { return o.agents.removeDocuments(id) }
 
+// OpenMedia opens the page of the collection id in the browser.
+func (o *coreOps) OpenMedia(id string) error { return o.agents.openMedia(id) }
+
+// RemoveMedia stops serving the collection id.
+func (o *coreOps) RemoveMedia(id string) error { return o.agents.removeMedia(id) }
+
 // Captured is the exchange the proxy kept under id, while it is kept.
 func (o *coreOps) Captured(id string) (proxy.Exchange, bool) { return o.eng.Captured(id) }
 
@@ -536,9 +554,9 @@ func (o *coreOps) Environment(ctx context.Context) ([]control.EnvCheck, error) {
 
 // State is what the core serves: the config the engine runs, and the state
 // of each of its projects and servers, the open passthroughs, the documents
-// served, the grants, this machine's included, and the requests that wait
-// for an answer. The caller adds what the core is and the ports it was asked
-// for.
+// and media served, the grants, this machine's included, and the requests that
+// wait for an answer. The caller adds what the core is and the ports it was
+// asked for.
 func (o *coreOps) State() control.State {
 	cfg := o.eng.Config()
 	st := control.State{
@@ -549,6 +567,7 @@ func (o *coreOps) State() control.State {
 		Sites:        map[string]control.Site{},
 		Passthroughs: o.eng.Passthroughs(""),
 		Documents:    o.agents.documents(""),
+		Media:        o.agents.media(""),
 		Grants:       []grants.Grant{},
 		Approvals:    o.approvals.Pending(),
 	}
@@ -577,6 +596,9 @@ func (o *coreOps) State() control.State {
 	}
 	if st.Documents == nil {
 		st.Documents = []documents.Tree{}
+	}
+	if st.Media == nil {
+		st.Media = []documents.Collection{}
 	}
 	if st.Approvals == nil {
 		st.Approvals = []control.Approval{}

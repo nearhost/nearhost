@@ -80,6 +80,14 @@ func (f *actionFake) AnswerDocument(_ context.Context, id, a string) error {
 }
 func (f *actionFake) OpenDocument(id string) error    { return f.record("OpenDocument %q", id) }
 func (f *actionFake) RemoveDocuments(id string) error { return f.record("RemoveDocuments %q", id) }
+func (f *actionFake) AnswerMedia(_ context.Context, id, a string) (string, error) {
+	if a == "no" {
+		return "", f.record("AnswerMedia %q %q", id, a)
+	}
+	return "c1", f.record("AnswerMedia %q %q", id, a)
+}
+func (f *actionFake) OpenMedia(id string) error   { return f.record("OpenMedia %q", id) }
+func (f *actionFake) RemoveMedia(id string) error { return f.record("RemoveMedia %q", id) }
 func (f *actionFake) RevokeGrant(s, r, k string) error {
 	return f.record("RevokeGrant %q %q %q", s, r, k)
 }
@@ -211,6 +219,22 @@ func TestActionsReachTheBackend(t *testing.T) {
 		{"AnswerDocument", `AnswerDocument "r2" "yes"`, true, func(c *Client) error { return c.AnswerDocument(ctx, "r2", "yes") }},
 		{"OpenDocument", `OpenDocument "d1"`, true, func(c *Client) error { return c.OpenDocument(ctx, "d1") }},
 		{"RemoveDocuments", `RemoveDocuments "d1"`, true, func(c *Client) error { return c.RemoveDocuments(ctx, "d1") }},
+		{"AnswerMedia", `AnswerMedia "r3" "yes"`, true, func(c *Client) error {
+			id, err := c.AnswerMedia(ctx, "r3", "yes")
+			if err == nil && id != "c1" {
+				return fmt.Errorf("AnswerMedia = %q, want c1", id)
+			}
+			return err
+		}},
+		{"AnswerMedia no", `AnswerMedia "r3" "no"`, true, func(c *Client) error {
+			id, err := c.AnswerMedia(ctx, "r3", "no")
+			if err == nil && id != "" {
+				return fmt.Errorf("AnswerMedia = %q, want none", id)
+			}
+			return err
+		}},
+		{"OpenMedia", `OpenMedia "c1"`, true, func(c *Client) error { return c.OpenMedia(ctx, "c1") }},
+		{"RemoveMedia", `RemoveMedia "c1"`, true, func(c *Client) error { return c.RemoveMedia(ctx, "c1") }},
 		{"RevokeGrant", `RevokeGrant "leto" "claude" "document"`, true, func(c *Client) error { return c.RevokeGrant(ctx, "leto", "claude", "document") }},
 		{"Replay", `Replay "x1"`, true, func(c *Client) error {
 			status, err := c.Replay(ctx, "x1")
@@ -381,6 +405,21 @@ func TestAnswerPassthroughEnded(t *testing.T) {
 	}
 }
 
+// An Always allow for media that was not saved still served the files, so its
+// error says which collection they are.
+func TestAnswerMediaAllowNotSaved(t *testing.T) {
+	b := newActionFake()
+	b.err = fmt.Errorf("open, but: %w", ErrAllowNotSaved)
+	c := dial(t, serve(t, b))
+	id, err := c.AnswerMedia(context.Background(), "r3", "always")
+	if id != "c1" || !errors.Is(err, ErrAllowNotSaved) {
+		t.Fatalf("AnswerMedia = %q, %v; want c1 and ErrAllowNotSaved", id, err)
+	}
+	if id, err = c.AnswerMedia(context.Background(), "r3", "no"); id != "" || err == nil {
+		t.Fatalf("with nothing served: %q, %v", id, err)
+	}
+}
+
 // An answer whose Always allow was not saved says so, with the core's words,
 // and with the end of its request when that came too.
 func TestAnswerAllowNotSaved(t *testing.T) {
@@ -484,7 +523,7 @@ func TestNamesAreEscaped(t *testing.T) {
 func TestUnknownAnswerRefused(t *testing.T) {
 	b := newActionFake()
 	c := dial(t, serve(t, b))
-	for _, path := range []string{"/v1/passthroughs/requests/r1/answer", "/v1/documents/requests/r1/answer"} {
+	for _, path := range []string{"/v1/passthroughs/requests/r1/answer", "/v1/documents/requests/r1/answer", "/v1/media/requests/r1/answer"} {
 		err := c.act(context.Background(), path, map[string]string{"answer": "maybe"}, nil, true)
 		if err == nil || !strings.Contains(err.Error(), "maybe") {
 			t.Fatalf("%s: error = %v, want one that names the answer", path, err)

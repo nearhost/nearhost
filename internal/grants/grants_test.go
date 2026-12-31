@@ -448,3 +448,36 @@ func TestPassthroughHasNoRoots(t *testing.T) {
 		t.Fatalf("a passthrough grant has roots:\n%s", data)
 	}
 }
+
+// A media grant and a documents grant of one agent are kept apart, and a file
+// written before there were media grants holds none.
+func TestMediaGrantsStandAlone(t *testing.T) {
+	s, path := tempStore(t)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := fmt.Sprintf(`{"grants": [{"server": "apollo", "requester": "claude-code", "kind": "documents", "sha256": %q, "created": "2026-10-28T12:00:00Z", "roots": [%q]}]}`,
+		hash("docs"), rootHash("apollo", "/srv/app"))
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Check("apollo", "claude-code", KindMedia, "docs"); err != nil || ok {
+		t.Fatalf("the documents token for media: %v, %v", ok, err)
+	}
+	media, err := s.Allow("apollo", "claude-code", KindMedia)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Check("apollo", "claude-code", KindMedia, media); err != nil || !ok {
+		t.Fatalf("the media token: %v, %v", ok, err)
+	}
+	if valid, _, err := s.Covers("apollo", "claude-code", KindDocuments, media, "/srv/app"); err != nil || valid {
+		t.Fatalf("the media token for documents: %v, %v", valid, err)
+	}
+	if err := s.Revoke("apollo", "claude-code", KindMedia); err != nil {
+		t.Fatal(err)
+	}
+	if valid, covered, err := s.Covers("apollo", "claude-code", KindDocuments, "docs", "/srv/app"); err != nil || !valid || !covered {
+		t.Fatalf("the documents grant after revoking media: %v, %v, %v", valid, covered, err)
+	}
+}

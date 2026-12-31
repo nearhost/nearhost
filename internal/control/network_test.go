@@ -201,6 +201,7 @@ func TestNetworkHandlerHidesDeniedRoutes(t *testing.T) {
 		{http.MethodGet, "/api/v1/pair/abc"},
 		{http.MethodGet, "/api/v1/environment"},
 		{http.MethodPost, "/api/v1/documents/d1/open"},
+		{http.MethodPost, "/api/v1/media/c1/open"},
 		{http.MethodGet, "/api/v1/captured/x1"},
 		{http.MethodGet, "/api/v1/session"},
 		{http.MethodGet, "/api/v1/notify/tokens"},
