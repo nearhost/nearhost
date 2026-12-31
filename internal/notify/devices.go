@@ -1,0 +1,430 @@
+package notify
+
+import (
+	"bytes"
+	"crypto/ecdh"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	webpush "github.com/SherClockHolmes/webpush-go"
+
+	"github.com/nearhost/nearhost/internal/report"
+)
+
+// Subscription is where a browser takes pushes, and the keys they are
+// encrypted with. The endpoint is a secret address: anyone holding it can try
+// to push to the device.
+type Subscription struct {
+	Endpoint string `json:"endpoint"`
+	Auth     string `json:"auth"`
+	P256dh   string `json:"p256dh"`
+}
+
+// Mute silences one app of a source, or all of the source.
+type Mute struct {
+	Source Source `json:"source"`
+	App    string `json:"app,omitempty"` // "" with All mutes the whole source
+	All    bool   `json:"all,omitempty"`
+}
+
+// Settings are one device's choices. Off lists the event rows turned off.
+type Settings struct {
+	Off   []string `json:"off"`
+	Muted []Mute   `json:"muted"`
+}
+
+// PushDevice is what is held for one paired device.
+type PushDevice struct {
+	DeviceID  string        `json:"-"`             // devices.Device.ID
+	Sub       *Subscription `json:"sub,omitempty"` // nil when it takes no pushes
+	Key       string        `json:"key,omitempty"` // the public key Sub was made for
+	Settings  Settings      `json:"settings"`
+	Confirmed time.Time     `json:"confirmed,omitzero"`   // when the app last confirmed Sub
+	LastPush  time.Time     `json:"last_push,omitzero"`   // when a push service last took one
+	LastError string        `json:"last_error,omitempty"` // why the last push failed, "" if it didn't
+}
+
+// pushData is push.json: the key pair pushes are signed with, and the devices
+// by ID.
+type pushData struct {
+	Public  string                `json:"public,omitempty"`
+	Private string                `json:"private,omitempty"`
+	Devices map[string]PushDevice `json:"devices,omitempty"`
+}
+
+// chmod is os.Chmod, replaced in tests to act as a file that can't be made
+// private.
+var chmod = os.Chmod
+
+// PushStore is the push file at one path. Only the running core writes it, so
+// once read it is not read again. A file that can't be read is never written
+// over: a new key would end every subscription. It is safe for concurrent use.
+type PushStore struct {
+	path string
+	now  func() time.Time
+
+	mu   sync.Mutex
+	data *pushData // nil until read
+}
+
+// OpenPushStore returns the store whose file is at path; now is the clock
+// confirmations and pushes are timed by. Nothing is read until it is needed.
+func OpenPushStore(path string, now func() time.Time) *PushStore {
+	return &PushStore{path: path, now: now}
+}
+
+// load reads the file, once it can be. The caller holds s.mu.
+func (s *PushStore) load() error {
+	if s.data != nil {
+		return nil
+	}
+	d := &pushData{}
+	data, err := os.ReadFile(s.path)
+	if err == nil {
+		if err := makePrivate(s.path); err != nil {
+			return s.fileError("Nearhost can't stop others reading %s, which holds the push key.", err)
+		}
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return s.fileError("Nearhost can't read %s.", err)
+	// Unmarshal takes null without an error, so the object is checked for.
+	// Its error is left out: it can quote the file, which holds the private
+	// key.
+	case !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")), json.Unmarshal(data, d) != nil, !d.keysUsable():
+		return s.fileError("Nearhost can't understand %s, so it is left as it is.", nil)
+	}
+	if d.Devices == nil {
+		d.Devices = map[string]PushDevice{}
+	}
+	s.data = d
+	return nil
+}
+
+// makePrivate takes away others' access to the file at path, which holds the
+// private key. On Windows modes mean nothing.
+func makePrivate(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm()&0o077 == 0 {
+		return err
+	}
+	return chmod(path, 0o600)
+}
+
+// keysUsable says whether the key pair in d can be kept: both keys are there
+// and belong together, or neither is and no subscription was made for one. A
+// new pair would end every subscription without anyone seeing.
+func (d *pushData) keysUsable() bool {
+	if d.Public == "" && d.Private == "" {
+		for _, device := range d.Devices {
+			if device.Sub != nil {
+				return false
+			}
+		}
+		return true
+	}
+	// Both as webpush.GenerateVAPIDKeys writes them, which webpush can sign
+	// with and browsers take.
+	private, err := base64.RawURLEncoding.DecodeString(d.Private)
+	if err != nil {
+		return false
+	}
+	key, err := ecdh.P256().NewPrivateKey(private)
+	if err != nil {
+		return false
+	}
+	public, err := base64.RawURLEncoding.DecodeString(d.Public)
+	return err == nil && bytes.Equal(public, key.PublicKey().Bytes())
+}
+
+// fileError says push.json can't be used; format takes its path. cause may be
+// nil.
+func (s *PushStore) fileError(format string, cause error) error {
+	return report.Errorf(report.NotifyPushFile, format, s.path).Wrap(cause).
+		Then("Repair the file, or delete it: every device then has to turn notifications on again.")
+}
+
+// save writes d and then holds it. A change that could not be saved is not
+// made: a key or a subscription that a restart would lose must not be used.
+// The caller holds s.mu.
+func (s *PushStore) save(d pushData) error {
+	data, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	if err := writePrivate(s.path, append(data, '\n')); err != nil {
+		return err
+	}
+	s.data = &d
+	return nil
+}
+
+// put saves device as the one with its ID. The caller holds s.mu and has
+// loaded the file.
+func (s *PushStore) put(device PushDevice) error {
+	d := *s.data
+	d.Devices = maps.Clone(d.Devices)
+	d.Devices[device.DeviceID] = device
+	return s.save(d)
+}
+
+// device is what is held for deviceID, sharing nothing with the store. The
+// caller holds s.mu and has loaded the file.
+func (s *PushStore) device(deviceID string) PushDevice {
+	d := s.data.Devices[deviceID]
+	d.DeviceID = deviceID
+	if d.Sub != nil {
+		sub := *d.Sub
+		d.Sub = &sub
+	}
+	d.Settings = d.Settings.clone()
+	return d
+}
+
+// clone copies v, with empty lists where it has none so that they are [] in
+// JSON.
+func (v Settings) clone() Settings {
+	return Settings{
+		Off:   append([]string{}, v.Off...),
+		Muted: append([]Mute{}, v.Muted...),
+	}
+}
+
+// keys returns the key pair, making and saving it the first time. The caller
+// holds s.mu.
+func (s *PushStore) keys() (public, private string, err error) {
+	if err := s.load(); err != nil {
+		return "", "", err
+	}
+	if s.data.Public != "" {
+		return s.data.Public, s.data.Private, nil
+	}
+	d := *s.data
+	if d.Private, d.Public, err = webpush.GenerateVAPIDKeys(); err != nil {
+		return "", "", fmt.Errorf("make the push keys: %w", err)
+	}
+	if err := s.save(d); err != nil {
+		return "", "", err
+	}
+	return d.Public, d.Private, nil
+}
+
+// Keys returns the pair pushes are signed with, making it on first use. The
+// private key is a secret: it must not reach an error or a log.
+func (s *PushStore) Keys() (public, private string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keys()
+}
+
+// PublicKey returns the key a browser subscribes with, making the pair on
+// first use.
+func (s *PushStore) PublicKey() (string, error) {
+	public, _, err := s.Keys()
+	return public, err
+}
+
+// Subscribe keeps sub as where deviceID takes pushes, made for the current
+// key, and counts as the app confirming it. A new endpoint starts without the
+// old one's error.
+func (s *PushStore) Subscribe(deviceID string, sub Subscription) error {
+	if err := checkSubscription(sub); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	public, _, err := s.keys()
+	if err != nil {
+		return err
+	}
+	d := s.device(deviceID)
+	if d.Sub == nil || d.Sub.Endpoint != sub.Endpoint {
+		d.LastError = ""
+	}
+	d.Sub, d.Key, d.Confirmed = &sub, public, s.now()
+	return s.put(d)
+}
+
+// change saves the device with deviceID after f has altered it. f returns
+// false to leave the file alone.
+func (s *PushStore) change(deviceID string, f func(*PushDevice) bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil {
+		return err
+	}
+	d := s.device(deviceID)
+	if !f(&d) {
+		return nil
+	}
+	return s.put(d)
+}
+
+// unsubscribe drops the subscription, keeping the device's settings.
+func (d *PushDevice) unsubscribe() {
+	d.Sub, d.Key, d.Confirmed = nil, "", time.Time{}
+}
+
+// Unsubscribe stops pushes to deviceID, keeping its settings.
+func (s *PushStore) Unsubscribe(deviceID string) error {
+	return s.change(deviceID, func(d *PushDevice) bool {
+		if d.Sub == nil {
+			return false
+		}
+		d.unsubscribe()
+		return true
+	})
+}
+
+// Gone drops deviceID's subscription after its push service said endpoint is
+// no more. A subscription made since, at another endpoint, is left.
+func (s *PushStore) Gone(deviceID, endpoint string) error {
+	return s.change(deviceID, func(d *PushDevice) bool {
+		if d.Sub == nil || d.Sub.Endpoint != endpoint {
+			return false
+		}
+		d.unsubscribe()
+		return true
+	})
+}
+
+// Result records how a push to endpoint went: err is "" when the push service
+// took it. A result for an endpoint the device has since left says nothing
+// about it, and is dropped.
+func (s *PushStore) Result(deviceID, endpoint string, err string) error {
+	return s.change(deviceID, func(d *PushDevice) bool {
+		if d.Sub == nil || d.Sub.Endpoint != endpoint {
+			return false
+		}
+		d.LastError = err
+		if err == "" {
+			d.LastPush = s.now()
+		}
+		return true
+	})
+}
+
+// SetSettings replaces deviceID's choices.
+func (s *PushStore) SetSettings(deviceID string, v Settings) error {
+	return s.change(deviceID, func(d *PushDevice) bool {
+		d.Settings = v.clone()
+		return true
+	})
+}
+
+// Device returns what is held for deviceID. A device that is not held has no
+// subscription and no choices. A file that can't be read is an error, so it
+// is not taken for a device with nothing muted.
+func (s *PushStore) Device(deviceID string) (PushDevice, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil {
+		return PushDevice{}, err
+	}
+	return s.device(deviceID), nil
+}
+
+// Subscribed returns the devices in paired that take pushes, in that order,
+// and forgets everything held for a device that is not in paired. A file that
+// can't be saved does not stop the pushes: the next call tries to forget them
+// again, and they are not returned meanwhile.
+func (s *PushStore) Subscribed(paired []string) ([]PushDevice, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	d := *s.data
+	d.Devices = maps.Clone(d.Devices)
+	maps.DeleteFunc(d.Devices, func(id string, _ PushDevice) bool { return !slices.Contains(paired, id) })
+	if len(d.Devices) != len(s.data.Devices) {
+		// A full disk must not stop every push. A failed save leaves s.data
+		// as it was, so the next call finds them still there and saves again.
+		_ = s.save(d)
+	}
+	var out []PushDevice
+	for _, id := range paired {
+		if d := s.device(id); d.Sub != nil {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// The push services of the browsers: Apple, Mozilla and Microsoft give each
+// user a host under their domain, Google has one host.
+const googlePush = "fcm.googleapis.com"
+
+var pushDomains = []string{".push.apple.com", ".push.services.mozilla.com", ".notify.windows.com"}
+
+// hostName is a DNS name in ASCII, which takes no port and no IPv6 address. It
+// is matched before the name is lower-cased: lower-casing turns İ into i, but
+// the HTTP client would dial the name as written, which is another domain.
+// (?i) is not used, as it also matches ſ and the Kelvin sign.
+var hostName = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+
+// CheckEndpoint refuses, with a notify.invalid error, an address that is not
+// https on a browser's push service, so that the core can't be made to call
+// anything else. The error doesn't repeat the address, which is a secret.
+func CheckEndpoint(raw string) error {
+	if len(raw) <= maxLink {
+		u, err := url.Parse(raw)
+		if err == nil && u.Scheme == "https" && u.User == nil && hostName.MatchString(u.Host) {
+			host := strings.ToLower(u.Host)
+			if host == googlePush || slices.ContainsFunc(pushDomains, func(d string) bool { return strings.HasSuffix(host, d) }) {
+				return nil
+			}
+		}
+	}
+	return report.Errorf(report.NotifyInvalid, "The push address must be an https address on Apple's, Google's, Mozilla's or Microsoft's push service.")
+}
+
+// checkSubscription refuses an endpoint CheckEndpoint does, and keys a push
+// could not be encrypted with: p256dh must be a point on P-256 and auth 16
+// bytes.
+func checkSubscription(sub Subscription) error {
+	if err := CheckEndpoint(sub.Endpoint); err != nil {
+		return err
+	}
+	point, err := decodeKey(sub.P256dh)
+	if err == nil {
+		// NewPublicKey takes only the 65-byte uncompressed form.
+		_, err = ecdh.P256().NewPublicKey(point)
+	}
+	if auth, authErr := decodeKey(sub.Auth); err != nil || authErr != nil || len(auth) != 16 {
+		return report.Errorf(report.NotifyInvalid, "The push subscription's keys are not valid.")
+	}
+	return nil
+}
+
+// decodeKey decodes a subscription key as webpush does when it sends: base64
+// in either alphabet, padded or not.
+func decodeKey(key string) ([]byte, error) {
+	if rem := len(key) % 4; rem != 0 {
+		key += strings.Repeat("=", 4-rem)
+	}
+	if b, err := base64.StdEncoding.DecodeString(key); err == nil {
+		return b, nil
+	}
+	return base64.URLEncoding.DecodeString(key)
+}

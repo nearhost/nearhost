@@ -1236,6 +1236,12 @@
       "summary": "A notification was refused because one of its fields is missing or not allowed."
     },
     {
+      "code": "notify.push-file",
+      "level": "error",
+      "status": 500,
+      "summary": "Nearhost could not read or understand push.json, which holds the push keys and subscriptions, so it left the file as it is."
+    },
+    {
       "code": "doctor.not-checked",
       "level": "info",
       "summary": "nearhost doctor could not run a check, and says what it did not check."
