@@ -48,7 +48,14 @@ func (f *fixture) writeAt(t *testing.T, rel, body string, at time.Time) {
 // pairs.
 func (f *fixture) ask(t *testing.T, method, rawPath string, header ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(method, "/d/"+f.tree.ID+"/"+rawPath, nil)
+	return f.askWith(t, context.Background(), method, rawPath, header...)
+}
+
+// askWith is ask with ctx as the request's context, such as one that carries
+// a theme.
+func (f *fixture) askWith(t *testing.T, ctx context.Context, method, rawPath string, header ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, "/d/"+f.tree.ID+"/"+rawPath, nil).WithContext(ctx)
 	for i := 0; i < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
 	}
@@ -135,20 +142,9 @@ func TestRenderedDocumentsIgnoreRanges(t *testing.T) {
 	overBoth(t, func(t *testing.T, f *fixture) {
 		f.write(t, "plan.md", "# Plan\n")
 		f.write(t, "page.html", "<!doctype html><title>x</title><p>hi</p>")
-		for _, p := range []string{"plan.md", "page.html?theme=paper"} {
-			get := func(header ...string) *httptest.ResponseRecorder {
-				req := httptest.NewRequest("GET", "/d/"+f.tree.ID+"/"+p, nil)
-				for i := 0; i < len(header); i += 2 {
-					req.Header.Set(header[i], header[i+1])
-				}
-				if strings.Contains(p, "theme=") {
-					req = req.WithContext(WithTheme(req.Context(), Theme{Name: "paper", CSS: []byte(themeCSS)}))
-				}
-				rec := httptest.NewRecorder()
-				f.h.ServeHTTP(rec, req)
-				return rec
-			}
-			whole, ranged := get(), get("Range", "bytes=0-1")
+		themed := WithTheme(context.Background(), Theme{Name: "paper", CSS: []byte(themeCSS)})
+		for p, ctx := range map[string]context.Context{"plan.md": context.Background(), "page.html?theme=paper": themed} {
+			whole, ranged := f.askWith(t, ctx, "GET", p), f.askWith(t, ctx, "GET", p, "Range", "bytes=0-1")
 			if ranged.Code != 200 || ranged.Body.String() != whole.Body.String() {
 				t.Errorf("%s with a Range: %d %q, want 200 %q", p, ranged.Code, ranged.Body.String(), whole.Body.String())
 			}

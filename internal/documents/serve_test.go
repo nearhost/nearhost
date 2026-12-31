@@ -327,12 +327,12 @@ func TestSymlinkedRoot(t *testing.T) {
 
 // swapRoot moves f's root aside and puts a symlink to target, absolute or
 // relative to the root's folder, in its place, as an agent that may write in
-// its project could.
+// its project could. Windows renames no folder with an open file below it, and
+// a file served over SFTP closes just after its response, so the move is
+// tried until it works.
 func swapRoot(t *testing.T, f *fixture, target string) {
 	t.Helper()
-	if err := os.Rename(f.root, f.root+"-old"); err != nil {
-		t.Fatal(err)
-	}
+	eventually(t, "the root moved aside", func() bool { return os.Rename(f.root, f.root+"-old") == nil })
 	testutil.Symlink(t, target, f.root)
 }
 
