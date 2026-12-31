@@ -44,11 +44,23 @@ type showing struct {
 	// held is set when a No to another of its origin's requests ended it.
 	held bool
 	seq  uint64 // creation order, for lists
-	// opened is the order the request opened in, among all requests of its
-	// kind, so the latest open one is the one shown last.
+	// opened is the order the request opened in, among document and media
+	// requests together, so of two that are open the higher was shown last.
 	opened uint64
 	ended  time.Time
 	done   chan struct{}
+}
+
+// access is whether a request can be shown without asking, by what the
+// grants and what is served say now.
+type access struct {
+	open bool
+	// revoked is set when the request came with a token the grants don't
+	// hold; open is not set then.
+	revoked bool
+	// newRoot is set for a document whose token is valid but whose grant
+	// doesn't cover its root.
+	newRoot bool
 }
 
 // newShowingLocked is a new pending request: one the reviewer is about to

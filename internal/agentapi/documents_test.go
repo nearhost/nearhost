@@ -768,6 +768,27 @@ func TestDocumentOpenWaitingOnAFailedShowShowsAgain(t *testing.T) {
 	}
 }
 
+// An open that waited for another is checked again before it shows the
+// document itself: a grant revoked meanwhile has it ask.
+func TestDocumentOpenWaitingAsksOnceItsGrantIsRevoked(t *testing.T) {
+	e := newDocServer(t, true)
+	first, second, gate := openingTwice(t, e)
+	e.sh.mu.Lock()
+	e.sh.showErr = errors.New("the tunnel dropped")
+	e.sh.mu.Unlock()
+	e.g.mu.Lock()
+	clear(e.g.tokens)
+	e.g.mu.Unlock()
+	close(gate)
+	a, b := <-first, <-second
+	if a.err != nil || b.err != nil || a.st != http.StatusBadGateway || b.st != http.StatusAccepted {
+		t.Fatalf("answers %+v and %+v", a, b)
+	}
+	if ps := e.r.docPrompts(); len(ps) != 1 || ps[0].NewRoot || len(e.sh.showed()) != 1 {
+		t.Fatalf("prompts %+v, %d shows", ps, len(e.sh.showed()))
+	}
+}
+
 // An open the user approved is never the answer to another request, as its
 // reply may hold the Always allow token.
 func TestDocumentPromptedOpenIsNotRepeated(t *testing.T) {

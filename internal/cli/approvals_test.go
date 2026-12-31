@@ -503,6 +503,7 @@ func TestApprovalLine(t *testing.T) {
 		{media("", "a.png", "b.png"), "", "Claude Code on mini asks to show 2 files. Open nearhost to answer."},
 		{media("", "a\x1b[2J\n.png"), "", "Claude Code on mini asks to show a[2J .png. Open nearhost to answer."},
 		{media("Hi\x1b[2J", "a.png"), "", "Claude Code on mini asks to show Hi[2J (1 file). Open nearhost to answer."},
+		{media("  ", "a.png"), "", "Claude Code on mini asks to show a.png. Open nearhost to answer."},
 		{local, "", "An agent on this machine asks to show plan.md. Open nearhost to answer."},
 	} {
 		if got := approvalLine(tc.a, tc.page); got != tc.want {

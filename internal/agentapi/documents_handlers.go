@@ -91,9 +91,32 @@ func (s *Server) notConnected(w http.ResponseWriter, origin string) {
 		"Nearhost isn't connected to %s. On %s, select %s in Nearhost and press c, then ask again", origin, s.laptop(), origin).With("server", origin))
 }
 
-// docRequest asks to show a document: at once with a valid token whose
-// grant covers the document's root or in a tree already served for its
-// requester, or prompted in the interface otherwise.
+// docAccess is whether req, for a document in the tree at root, is shown
+// without asking. A valid token has it so only in a root its grant covers;
+// in another the user is asked, and Always allow adds the root to that
+// grant. A tree already served has it so only for the requester it was
+// approved for, and never for RequesterUnknown, which any process on the
+// machine can claim to be.
+func (s *Server) docAccess(origin string, req docReqBody, root string) (access, error) {
+	var a access
+	if req.Token != "" {
+		ok, covered, err := s.opts.DocGrants.Check(origin, req.Requester, req.Token, root)
+		if err != nil {
+			return access{}, err
+		}
+		if !ok {
+			return access{revoked: true}, nil
+		}
+		a.open, a.newRoot = covered, !covered
+	}
+	if by, ok := s.opts.Shower.Served(origin, root); ok && by == req.Requester && req.Requester != RequesterUnknown {
+		a.open = true
+	}
+	return a, nil
+}
+
+// docRequest asks to show a document: at once when docAccess says so, or
+// prompted in the interface otherwise.
 func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 	if !s.docReady(w, r) {
 		return
@@ -140,36 +163,36 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A valid token opens a document without asking only in a root its
-	// grant covers. In another the user is asked, and Always allow adds the
-	// root to that grant.
-	allowed, granted, newRoot := false, "", false
-	if req.Token != "" {
-		ok, covered, err := s.opts.DocGrants.Check(o, req.Requester, req.Token, res.Root)
-		if err != nil {
-			fail(w, http.StatusInternalServerError, failed(report.AgentGrantsFailed, err))
-			return
-		}
-		if !ok {
-			fail(w, http.StatusUnauthorized, revokedToken(req.Requester, o))
-			return
-		}
-		allowed, granted, newRoot = covered, req.Token, !covered
-	}
-	// A tree already served opens without asking only for the requester it
-	// was approved for, and never for RequesterUnknown, which any process
-	// on the machine can claim to be.
-	if by, ok := s.opts.Shower.Served(o, res.Root); ok && by == req.Requester && req.Requester != RequesterUnknown {
-		allowed = true
+	may, err := s.docAccess(o, req, res.Root)
+	switch {
+	case err != nil:
+		fail(w, http.StatusInternalServerError, failed(report.AgentGrantsFailed, err))
+		return
+	case may.revoked:
+		fail(w, http.StatusUnauthorized, revokedToken(req.Requester, o))
+		return
 	}
 
 	page := s.pageURL()
 	s.mu.Lock()
 	s.sweepShowsLocked()
-	for allowed {
+	for waited := false; may.open; {
 		rec := s.reopenLocked(o, req.Requester, res)
-		if rec == nil {
+		if rec == nil && !waited {
 			break
+		}
+		if rec == nil {
+			// The one it waited for failed, so this one shows the document
+			// itself, if it still may.
+			s.mu.Unlock()
+			if may, err = s.docAccess(o, req, res.Root); err != nil {
+				fail(w, http.StatusInternalServerError, failed(report.AgentGrantsFailed, err))
+				return
+			}
+			s.mu.Lock()
+			s.sweepShowsLocked()
+			waited = false
+			continue
 		}
 		if !rec.opening {
 			out := s.viewDocLocked(rec, false)
@@ -178,11 +201,16 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// It is being shown: its answer is this one's too, unless Show
-		// fails, when this one shows it again.
+		// fails.
 		if !s.awaitShowLocked(r.Context(), &rec.showing) {
 			s.mu.Unlock()
 			return
 		}
+		waited = true
+	}
+	allowed, granted := may.open, req.Token
+	if may.revoked {
+		granted = ""
 	}
 	// Past maxFreeOpens the user is asked, as a loop with a token or in a
 	// served tree could otherwise open tab after tab.
@@ -222,7 +250,7 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		DocRequest: DocRequest{
 			ID: newID(), Origin: o, Requester: req.Requester, Session: req.Session, Label: req.Label,
 			Root: res.Root, Doc: res.Doc, CanAlways: req.Requester != RequesterUnknown,
-			NewRoot: newRoot && !allowed, Expires: s.opts.Now().Add(expiry),
+			NewRoot: may.newRoot && !allowed, Expires: s.opts.Now().Add(expiry),
 		},
 		showing: s.newShowingLocked(!allowed, granted),
 	}

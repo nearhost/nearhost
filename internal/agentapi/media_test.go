@@ -33,6 +33,10 @@ type fakeMediaShower struct {
 	missing    map[string]bool
 	links      map[string]string
 	shows      []documents.Collection
+	resolves   [][]string // the paths of each ResolveMedia
+	// onResolve and onServing, when set, run as ResolveMedia and
+	// ServingMedia are called.
+	onResolve, onServing func()
 	// served are the requesters ServedMedia was asked about.
 	served []string
 }
@@ -42,8 +46,12 @@ func newFakeMediaShower(c *clock) *fakeMediaShower {
 }
 
 func (f *fakeMediaShower) ResolveMedia(_ context.Context, _ string, paths []string) ([]documents.MediaFile, error) {
+	if f.onResolve != nil {
+		f.onResolve()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.resolves = append(f.resolves, paths)
 	if f.resolveErr != nil {
 		return nil, f.resolveErr
 	}
@@ -76,6 +84,14 @@ func (f *fakeMediaShower) ServedMedia(origin, requester string, paths []string) 
 	f.mu.Unlock()
 	c, ok := f.table.Find(origin, requester, paths)
 	return c.ID, ok
+}
+
+func (f *fakeMediaShower) ServingMedia(id string) bool {
+	if f.onServing != nil {
+		f.onServing()
+	}
+	_, ok := f.table.Get(id)
+	return ok
 }
 
 func (f *fakeMediaShower) ShowMedia(_ context.Context, c documents.Collection) (string, string, bool, error) {
@@ -586,23 +602,220 @@ func TestMediaOpenedTwiceOpensOnce(t *testing.T) {
 	}
 }
 
-// A second open of media still being shown waits for the first, and gets
-// its answer.
-func TestMediaOpenedTwiceAtOnceOpensOnce(t *testing.T) {
-	e := newMediaServer(t, true)
-	e.grant()
-	gate, waiting := make(chan struct{}), make(chan struct{}, 1)
+// openingMediaTwice starts two opens of a.png on e with a token, and holds
+// one in ShowMedia while the other waits for it. It returns their results
+// and the gate that releases ShowMedia.
+func openingMediaTwice(t *testing.T, e *mediaEnv) (one, two <-chan callResult, gate chan struct{}) {
+	t.Helper()
+	gate = make(chan struct{})
+	waiting := make(chan struct{}, 1)
 	e.ms.gate = gate
 	e.s.mu.Lock()
 	e.s.reopenWaiting = func() { waiting <- struct{}{} }
 	e.s.mu.Unlock()
 	body := mediaBody("claude-code", goodToken, "/srv/a.png")
-	one, two := callAsync(e.remote, "POST", "/v1/media", body), callAsync(e.remote, "POST", "/v1/media", body)
+	one, two = callAsync(e.remote, "POST", "/v1/media", body), callAsync(e.remote, "POST", "/v1/media", body)
 	select {
 	case <-waiting:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the second open never waited for the first")
 	}
+	return one, two, gate
+}
+
+// An open that waited for another is checked again before it shows the files
+// itself: with its grant it does, and once that is revoked it asks.
+func TestMediaOpenWaitingOnAFailedShow(t *testing.T) {
+	for _, revoked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revoked=%v", revoked), func(t *testing.T) {
+			e := newMediaServer(t, true)
+			e.grant()
+			one, two, gate := openingMediaTwice(t, e)
+			e.ms.mu.Lock()
+			e.ms.showErr = errors.New("the tunnel dropped")
+			e.ms.mu.Unlock()
+			want, prompts, shows := "502 502", 0, 2
+			if revoked {
+				e.mg.mu.Lock()
+				clear(e.mg.tokens)
+				e.mg.mu.Unlock()
+				want, prompts, shows = "202 502", 1, 1
+			}
+			close(gate)
+			a, b := <-one, <-two
+			if got := fmt.Sprint(min(a.st, b.st), max(a.st, b.st)); got != want {
+				t.Fatalf("answers %+v and %+v, want %s", a, b, want)
+			}
+			if p, n := len(e.r.mediaPrompts()), len(e.ms.showed()); p != prompts || n != shows {
+				t.Fatalf("%d prompts and %d shows, want %d and %d", p, n, prompts, shows)
+			}
+		})
+	}
+}
+
+// The grant is checked once the files are found, which can take a while.
+func TestMediaGrantRevokedWhileResolving(t *testing.T) {
+	e := newMediaServer(t, true)
+	e.grant()
+	e.ms.onResolve = func() {
+		e.mg.mu.Lock()
+		clear(e.mg.tokens)
+		e.mg.mu.Unlock()
+	}
+	if st, out := e.show(t, mediaBody("claude-code", goodToken, "/srv/a.png")); st != 401 || out["code"] != string(report.AgentTokenRevoked) {
+		t.Fatalf("%d %v", st, out)
+	}
+	if len(e.ms.showed()) != 0 || len(e.r.mediaPrompts()) != 0 {
+		t.Fatal("it was shown, or asked about")
+	}
+}
+
+// Each approval of a tool that didn't say which it is is a collection of its
+// own, as the next may be another tool.
+func TestMediaUnknownRequesterKeepsEachCollection(t *testing.T) {
+	e := newMediaServer(t, true)
+	want := map[string]string{} // title by address
+	for _, title := range []string{"One", "Two"} {
+		_, out := e.show(t, mediaBody(RequesterUnknown, `, "title": "`+title+`"`, "/srv/a.png"))
+		cid := e.answer(t, out["id"].(string), AnswerYes)
+		want[documents.MediaURL("https://localhost:6327", cid)] = title
+		if c, ok := e.ms.table.Get(cid); !ok || c.Title != title {
+			t.Fatalf("%s is served as %+v", title, c)
+		}
+	}
+	_, out := call(t, e.remote, "GET", "/v1/media", "")
+	got := map[string]string{}
+	for _, m := range out["media"].([]any) {
+		m := m.(map[string]any)
+		got[m["url"].(string)] = m["title"].(string)
+	}
+	if len(want) != 2 || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("listed %v, want %v", got, want)
+	}
+}
+
+// While one prompt waits, only the very same request from a tool that didn't
+// say which it is counts as a repeat: another title may be another tool's.
+func TestMediaUnknownRequesterWaitingRepeats(t *testing.T) {
+	e := newMediaServer(t, true)
+	ask := func(title string) string {
+		t.Helper()
+		st, out := e.show(t, mediaBody(RequesterUnknown, `, "title": "`+title+`"`, "/srv/a.png"))
+		if st != 202 {
+			t.Fatalf("%d %v", st, out)
+		}
+		return out["id"].(string)
+	}
+	one := ask("One")
+	if again := ask("One"); again != one {
+		t.Errorf("the same request again is %s, want %s", again, one)
+	}
+	if two := ask("Two"); two == one {
+		t.Error("another title joined the first prompt")
+	}
+	if ps := e.r.mediaPrompts(); len(ps) != 2 {
+		t.Errorf("%d prompts, want 2", len(ps))
+	}
+}
+
+// Records of collections no longer served are forgotten as an agent asks to
+// show more, not only as it lists them, and without the lock held while the
+// MediaShower is asked.
+func TestMediaForgetsRemovedCollections(t *testing.T) {
+	e := newMediaServer(t, true)
+	gone := e.askMedia(t, "/srv/a.png")
+	cid := e.answer(t, gone, AnswerYes)
+	kept := e.askMedia(t, "/srv/b.png")
+	e.answer(t, kept, AnswerYes)
+	e.ms.table.Remove(cid)
+	e.c.add(keep)
+	asked := 0
+	e.ms.onServing = func() {
+		asked++
+		if !e.s.mu.TryLock() {
+			t.Error("asked with the lock held")
+			return
+		}
+		e.s.mu.Unlock()
+	}
+	e.askMedia(t, "/srv/c.png")
+	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	if e.s.media[gone] != nil || e.s.media[kept] == nil || asked != 2 {
+		t.Fatalf("%d records, %d asked", len(e.s.media), asked)
+	}
+}
+
+// Spaces around the text go, and blank text is none.
+func TestMediaTextIsTrimmed(t *testing.T) {
+	e := newMediaServer(t, true)
+	ask := func(title, caption string) MediaRequest {
+		t.Helper()
+		body := fmt.Sprintf(`{"title": %q, "files": [{"path": "/srv/a.png", "caption": %q}], "requester": "claude-code", "session": %q}`, title, caption, title)
+		if st, out := e.show(t, body); st != 202 {
+			t.Fatalf("%d %v", st, out)
+		}
+		ps := e.r.mediaPrompts()
+		return ps[len(ps)-1]
+	}
+	if r := ask("  Heroes ", " Linen  "); r.Title != "Heroes" || r.Files[0].Caption != "Linen" {
+		t.Errorf("trimmed: %+v", r)
+	}
+	if r := ask("   ", "  "); r.Title != "" || r.Files[0].Caption != "" || r.name() != "a.png" {
+		t.Errorf("blank: %+v", r)
+	}
+	if st, _ := e.show(t, mediaBody("claude-code", `, "title": "Heroes\n"`, "/srv/a.png")); st != 400 {
+		t.Errorf("a line break at the end: %d", st)
+	}
+}
+
+// A file name can hold what a terminal acts on, and is named without it.
+func TestMediaNamesAreSafeInErrors(t *testing.T) {
+	const odd = "a\x1b[2J\nb"
+	if got := NotMedia("/srv/" + odd + ".txt").Why; !strings.HasPrefix(got, "a[2J b.txt isn't an image") {
+		t.Errorf("NotMedia: %q", got)
+	}
+	bad := &MediaProblems{Files: []MediaProblem{{Path: odd, Code: report.AgentMediaNotThere, Why: odd + " isn't there."}}}
+	if got := bad.Error(); got != "a[2J b isn't there." {
+		t.Errorf("MediaProblems: %q", got)
+	}
+	e := newMediaServer(t, true)
+	body, _ := json.Marshal(map[string]any{"files": []map[string]string{{"path": "/srv/" + odd + ".png"}}, "requester": "claude-code"})
+	_, out := e.show(t, string(body))
+	id := out["id"].(string)
+	e.answer(t, id, AnswerYes)
+	if _, err := e.s.AnswerMedia(context.Background(), id, AnswerYes); err == nil || err.Error() != "the request for a[2J b.png has ended: open" {
+		t.Errorf("AnswerMedia: %v", err)
+	}
+}
+
+// Finding files can take a round trip each, so a request that names far more
+// paths than it can show is refused before any is looked for.
+func TestMediaBoundsThePathsItResolves(t *testing.T) {
+	e := newMediaServer(t, true)
+	st, out := e.show(t, mediaBody("claude-code", "", manyPaths(maxMediaPaths+1)...))
+	if st != 400 || out["code"] != string(report.AgentMediaTooMany) || len(e.ms.resolves) != 0 {
+		t.Fatalf("over the bound: %d %v, resolved %d times", st, out, len(e.ms.resolves))
+	}
+	if st, _ := e.show(t, mediaBody("claude-code", "", manyPaths(maxMediaPaths)...)); st != 400 || len(e.ms.resolves) != 1 {
+		t.Fatalf("at the bound: %d, resolved %d times", st, len(e.ms.resolves))
+	}
+	// The same path again costs nothing.
+	same := make([]string, 1000)
+	for i := range same {
+		same[i] = "/srv/a.png"
+	}
+	if st, out := e.show(t, mediaBody("claude-code", "", same...)); st != 202 || out["count"] != 1.0 || len(e.ms.resolves[1]) != 1 {
+		t.Fatalf("one path many times: %d %v", st, out)
+	}
+}
+
+// A second open of media still being shown waits for the first, and gets
+// its answer.
+func TestMediaOpenedTwiceAtOnceOpensOnce(t *testing.T) {
+	e := newMediaServer(t, true)
+	e.grant()
+	one, two, gate := openingMediaTwice(t, e)
 	close(gate)
 	a, b := <-one, <-two
 	if a.st != 201 || b.st != 201 || a.out["id"] == nil || fmt.Sprint(a.out) != fmt.Sprint(b.out) || len(e.ms.showed()) != 1 {

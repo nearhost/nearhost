@@ -252,9 +252,10 @@ func mediaSummary(r *agentapi.MediaRequest) string {
 	if len(r.Files) == 1 {
 		files = "1 file"
 	}
+	title := printable(r.Title)
 	switch {
-	case r.Title != "":
-		return fmt.Sprintf("%s (%s)", printable(r.Title), files)
+	case title != "":
+		return fmt.Sprintf("%s (%s)", title, files)
 	case len(r.Files) == 1:
 		return printable(r.Files[0].Name)
 	}

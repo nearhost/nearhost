@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/nearhost/nearhost/internal/documents"
 )
 
 // Passthrough is one of a server's ports forwarded to the laptop for a
@@ -105,7 +107,7 @@ func heldReason(kind string) string {
 
 // RequesterUnknown is the requester a tool that can't tell what it is
 // sends. It is never offered Always allow.
-const RequesterUnknown = "agent"
+const RequesterUnknown = documents.RequesterUnknown
 
 const (
 	// StateOpen is a passthrough that is open.

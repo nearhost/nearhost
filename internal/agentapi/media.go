@@ -12,6 +12,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // MediaShower serves the media agents ask to show. The documents package
@@ -23,13 +24,17 @@ type MediaShower interface {
 	// ErrNotConnected when the server isn't connected.
 	ResolveMedia(ctx context.Context, origin string, paths []string) ([]documents.MediaFile, error)
 	// ServedMedia reports the collection of exactly the files at paths,
-	// resolved, that requester shows from origin, in any order. It must not
-	// block.
+	// resolved, that requester shows from origin, in any order; none for
+	// RequesterUnknown. It must not block.
 	ServedMedia(origin, requester string, paths []string) (id string, ok bool)
+	// ServingMedia reports whether the collection id is still served, for
+	// any requester. It must not block.
+	ServingMedia(id string) bool
 	// ShowMedia serves c, opens it when the core opens links, and returns
 	// its ID and address, and whether it tried to open it. A set of files
 	// served already for its requester keeps its ID and takes c's text and
-	// order. Its error wraps ErrNoPage as Shower.Show's does.
+	// order, except that each of RequesterUnknown's gets a new ID, as any
+	// tool can call itself that and would rewrite another's page. Its error wraps ErrNoPage as Shower.Show's does.
 	ShowMedia(ctx context.Context, c documents.Collection) (id, url string, opened bool, err error)
 }
 
@@ -54,7 +59,7 @@ type MediaProblem struct {
 // NotMedia is the problem of the file at p when it is none of the kinds
 // Nearhost shows.
 func NotMedia(p string) MediaProblem {
-	return MediaProblem{Path: p, Code: report.AgentNotMedia, Why: path.Base(filepath.ToSlash(p)) + " isn't an image, video or audio file Nearhost shows. " +
+	return MediaProblem{Path: p, Code: report.AgentNotMedia, Why: safetext.Line(path.Base(filepath.ToSlash(p))) + " isn't an image, video or audio file Nearhost shows. " +
 		"Images can be PNG, JPEG, GIF, WebP, AVIF or SVG; video MP4 or WebM; audio MP3, M4A or WAV."}
 }
 
@@ -62,13 +67,14 @@ func NotMedia(p string) MediaProblem {
 // which fails whole. It has every such file, in the request's order.
 type MediaProblems struct{ Files []MediaProblem }
 
-// Error is why each file can't be shown, on one line.
+// Error is why each file can't be shown, on one line and safe to print,
+// whatever the files are called.
 func (e *MediaProblems) Error() string {
 	whys := make([]string, len(e.Files))
 	for i, f := range e.Files {
 		whys[i] = f.Why
 	}
-	return strings.Join(whys, " ")
+	return safetext.Line(strings.Join(whys, " "))
 }
 
 // paths are the paths of the files, as the agent gave them.
@@ -105,8 +111,8 @@ type MediaRequest struct {
 	Expires time.Time
 }
 
-// name is what the files are called together.
-func (r MediaRequest) name() string { return r.collection().Name() }
+// name is what the files are called together, safe to print.
+func (r MediaRequest) name() string { return safetext.Line(r.collection().Name()) }
 
 // collection is the files as a collection to serve.
 func (r MediaRequest) collection() documents.Collection {
@@ -231,7 +237,8 @@ func (s *Server) openMediaLocked(r *mediaRecord, served, url, netURL, token stri
 
 // sweepMediaLocked expires requests and forgets those that ended long enough
 // ago, except the latest open one of each collection, which GET /v1/media
-// lists while it is served, as sweepDocsLocked does for trees.
+// lists while it is served, as sweepDocsLocked does for trees; currentMedia
+// forgets those of collections no longer served.
 func (s *Server) sweepMediaLocked() {
 	now := s.opts.Now()
 	latest := s.latestMediaLocked()
@@ -241,6 +248,46 @@ func (s *Server) sweepMediaLocked() {
 			delete(s.media, id)
 		}
 	}
+}
+
+// currentMedia is origin's pending media requests, and the latest request of
+// each collection still served. A collection the user removed is left out,
+// and its record forgotten once it would have been swept.
+func (s *Server) currentMedia(origin string) []*mediaRecord {
+	s.mu.Lock()
+	s.sweepMediaLocked()
+	var recs, open []*mediaRecord
+	for _, r := range s.media {
+		if r.Origin == origin && r.state == StatePending {
+			recs = append(recs, r)
+		}
+	}
+	for _, r := range s.latestMediaLocked() {
+		if r.Origin == origin {
+			open = append(open, r)
+		}
+	}
+	s.mu.Unlock()
+
+	// ServingMedia is asked without s.mu held.
+	var gone []*mediaRecord
+	for _, r := range open {
+		if s.opts.Media.ServingMedia(r.served) {
+			recs = append(recs, r)
+		} else {
+			gone = append(gone, r)
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.opts.Now()
+	for _, r := range gone {
+		if now.Sub(r.ended) >= keep {
+			delete(s.media, r.ID)
+		}
+	}
+	return recs
 }
 
 // latestMediaLocked is the record of each collection that opened last, by

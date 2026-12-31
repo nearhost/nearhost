@@ -92,6 +92,11 @@ func (c Collection) clone() Collection {
 	return c
 }
 
+// RequesterUnknown is the requester a tool that can't tell what it is
+// sends. Any tool can be the one behind it, so what is allowed for it once
+// isn't used again.
+const RequesterUnknown = "agent"
+
 // Collections holds the collections being served. It is safe for concurrent
 // use, and the zero value is not usable: make one with NewCollections.
 type Collections struct {
@@ -107,8 +112,8 @@ func NewCollections(now func() time.Time) *Collections {
 
 // Add serves c's files and returns the collection as served. The same server,
 // requester and set of paths as one served already updates that one, in c's
-// order, and keeps its ID; any other gets a fresh one. c's own ID and Opened
-// aren't used.
+// order, and keeps its ID; any other gets a fresh one, and so does each of
+// RequesterUnknown's. c's own ID and Opened aren't used.
 func (t *Collections) Add(c Collection) Collection {
 	c = c.clone()
 	t.mu.Lock()
@@ -124,8 +129,12 @@ func (t *Collections) Add(c Collection) Collection {
 }
 
 // find returns the collection of exactly the files at paths, in any order,
-// that requester shows from server. The caller holds mu.
+// that requester shows from server; none for RequesterUnknown. The caller
+// holds mu.
 func (t *Collections) find(server, requester string, paths []string) (Collection, bool) {
+	if requester == RequesterUnknown {
+		return Collection{}, false
+	}
 	want := pathSet(paths)
 	for _, c := range t.byID {
 		if c.Server == server && c.Requester == requester && slices.Equal(pathSet(c.paths()), want) {
@@ -143,7 +152,8 @@ func pathSet(paths []string) []string {
 }
 
 // Find returns a copy of the collection that requester shows from server of
-// exactly the files at paths, in any order.
+// exactly the files at paths, in any order. It finds none of
+// RequesterUnknown's, which are looked up by ID alone.
 func (t *Collections) Find(server, requester string, paths []string) (Collection, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
