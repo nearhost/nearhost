@@ -8,6 +8,8 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -17,20 +19,31 @@ import (
 )
 
 // sftpFS is the file system of a server, reached through an SFTP client.
-type sftpFS struct{ c *sftp.Client }
+type sftpFS struct {
+	c *sftp.Client
+	// lstat is c's Lstat with mapError's errors. Tests replace it to answer
+	// in an order of their own.
+	lstat func(name string) (fs.FileInfo, error)
+}
 
 // SFTPFS returns the FS that c reaches. Its errors match LocalFS's: a
 // missing file is fs.ErrNotExist and a path through a file is ENOTDIR, so
 // the handler answers alike for trees on servers and on the laptop. pkg/sftp
 // takes no context, so a call whose ctx ends returns ctx's error at once and
 // its reply, when it comes, is dropped.
-func SFTPFS(c *sftp.Client) FS { return sftpFS{c: c} }
+func SFTPFS(c *sftp.Client) FS {
+	return sftpFS{c: c, lstat: func(name string) (fs.FileInfo, error) {
+		info, err := c.Lstat(name)
+		return info, mapError("lstat", name, err)
+	}}
+}
 
 // RealPath resolves every symlink in p. Servers differ in what their
 // realpath does with links (pkg/sftp's server leaves them, and OpenSSH's
 // accepts a missing last element), so c.RealPath only makes p absolute, and
 // the links are followed here with lstat and readlink, as
-// filepath.EvalSymlinks does.
+// filepath.EvalSymlinks does. The elements of p are looked up at once, so a
+// path with no links takes one round trip, not one for each.
 func (f sftpFS) RealPath(ctx context.Context, p string) (string, error) {
 	return withContext(ctx, func() (string, error) {
 		if !path.IsAbs(p) {
@@ -40,11 +53,7 @@ func (f sftpFS) RealPath(ctx context.Context, p string) (string, error) {
 			}
 			p = abs
 		}
-		return evalLinks(p,
-			func(name string) (fs.FileInfo, error) {
-				info, err := f.c.Lstat(name)
-				return info, mapError("lstat", name, err)
-			},
+		return resolveLinks(p, f.lstat,
 			func(name string) (string, error) {
 				dest, err := f.c.ReadLink(name)
 				return dest, mapError("readlink", name, err)
@@ -135,6 +144,8 @@ func (f sftpFile) Stat() (fs.FileInfo, error) { return f.info, nil }
 // changing: on every try the file, or a folder on the way to it, changed in
 // size or modification time while it was checked. Nothing was read. It is
 // not fs.ErrNotExist, because the file is there.
+//
+// Reading a file whole gives it too, for one that became shorter once open.
 var ErrChanging = errors.New("the file or a folder above it keeps changing")
 
 // openTries is how many times Open opens and checks a file that changes
@@ -155,82 +166,158 @@ var (
 )
 
 // sftpCheckHook, when set, runs in compareOpened at stage "walk", before the
-// path is walked, and "fstat", between the walk's last lstat and the open
-// file's stat; and at stage "end" when Open's work has ended, which may be
-// after Open returned for a request that ended. Tests set it to change the
-// tree in those windows.
+// path's first look, and "fstat", between the last answer about the file by
+// its path and the open file's stat; and at stage "end" when Open's work has
+// ended, which may be after Open returned for a request that ended. Tests set
+// it to change the tree in those windows.
 var sftpCheckHook func(stage string)
 
-// compareOpened walks p with lstat, requiring each element to be what it
-// names, a folder up to the last and no symlink; then stats the open file at
-// once and compares it with the last element; then lstats each folder again
-// and compares it with what the walk saw. It returns the open file's
-// information, or errMoved, errChanged, or the server's error.
+// checkPhase is one step of compareOpened. What it looks up is asked for at
+// once, and answered in any order.
+type checkPhase int
+
+const (
+	lookFolders checkPhase = iota // lstat every folder on the path
+	lookAll                       // lstat every folder and the file
+	statOpened                    // stat the open file
+)
+
+// checkPhases are compareOpened's steps. Each starts once the one before has
+// all its answers, and that order is what makes the answers within a step
+// safe to take in any order. To have the file outside looked up in place of
+// the one in the tree, a folder must be a link while the file is looked up,
+// and a folder in the looks before and after. So it is swapped after the
+// whole first look, and swapped back before the last look of it: the folder
+// above it changes between its own first and last looks.
+//
+// With fewer steps that fails. If the file were in the first look, it could
+// be answered through a link swapped back before the folders are. If the
+// folders were looked at only once before the last look, a folder could be
+// answered before the one above it, with the swap in between, and swapped
+// back after the last look at the one above: that one looks the same twice.
+// TestNoFewerSwapsBeatTheChecks compares these steps with a walk from the
+// root down that asks for one element at a time.
+var checkPhases = []checkPhase{lookFolders, lookAll, statOpened, lookFolders}
+
+// compareOpened checks that file, just opened, is the one at p. It goes
+// through checkPhases: in every look each element must be what it names, a
+// folder up to the last and no symlink, and each folder must have the
+// attributes the first look gave; and the open file must have those of the
+// last element. It returns the open file's information, or errMoved,
+// errChanged, or the server's error: when several elements fail in one look,
+// what the first from the root down gives.
 func (f sftpFS) compareOpened(file *sftp.File, p string) (fs.FileInfo, error) {
 	if sftpCheckHook != nil {
 		sftpCheckHook("walk")
 	}
-	type seen struct {
-		name string
-		info fs.FileInfo
-	}
-	var folders []seen
-	var last fs.FileInfo
-	name := "/"
-	elems := strings.Split(strings.Trim(path.Clean(p), "/"), "/")
-	for i, elem := range elems {
-		name = path.Join(name, elem)
-		info, err := f.c.Lstat(name)
-		if err = mapError("lstat", name, err); errors.Is(err, fs.ErrNotExist) {
-			return nil, errMoved
-		} else if err != nil {
-			return nil, err
+	names := prefixes("/", strings.Split(strings.Trim(path.Clean(p), "/"), "/"))
+	last := len(names) - 1
+	first := make([]fs.FileInfo, last) // the folders, as first seen
+	var byPath, opened fs.FileInfo     // the file
+	var changed error                  // errChanged once something has
+	for _, phase := range checkPhases {
+		if phase == statOpened {
+			if sftpCheckHook != nil {
+				sftpCheckHook("fstat")
+			}
+			var err error
+			if opened, err = file.Stat(); err != nil {
+				return nil, mapError("fstat", p, err)
+			}
+			// Windows' SFTP server gives an open file's permissions
+			// otherwise than the same file's by path, so on a drive only
+			// the type is compared. On a drive a file replaced by another
+			// of the same type, size and modification time therefore goes
+			// unseen: SFTP gives no file identity to compare.
+			switch err := compareAttributes(opened, byPath, remotepath.Drive(p) != ""); err {
+			case errMoved:
+				return nil, err
+			case errChanged:
+				changed = err
+			}
+			continue
 		}
-		if info.Mode()&fs.ModeSymlink != 0 || (i < len(elems)-1 && !info.IsDir()) {
-			return nil, errMoved
+		asked := names
+		if phase == lookFolders {
+			asked = names[:last]
 		}
-		if i < len(elems)-1 {
-			folders = append(folders, seen{name, info})
-		}
-		last = info
-	}
-	if sftpCheckHook != nil {
-		sftpCheckHook("fstat")
-	}
-	opened, err := file.Stat()
-	if err != nil {
-		return nil, mapError("fstat", p, err)
-	}
-	// Windows' SFTP server gives an open file's permissions otherwise than
-	// the same file's by path, so on a drive only the type is compared. On a
-	// drive a file replaced by another of the same type, size and
-	// modification time therefore goes unseen: SFTP gives no file identity
-	// to compare.
-	drive := remotepath.Drive(p) != ""
-	result := compareAttributes(opened, last, drive)
-	if result == errMoved {
-		return nil, result
-	}
-	for _, d := range folders {
-		info, err := f.c.Lstat(d.name)
-		if err = mapError("lstat", d.name, err); errors.Is(err, fs.ErrNotExist) {
-			return nil, errMoved
-		} else if err != nil {
-			return nil, err
-		}
-		// Both of a folder's attributes are read by path, which Windows'
-		// SFTP server gives alike: they are compared in full.
-		switch m := compareAttributes(d.info, info, false); m {
-		case errMoved:
-			return nil, m
-		case errChanged:
-			result = m
+		for i, l := range lookUp(asked, f.lstat) {
+			if errors.Is(l.err, fs.ErrNotExist) {
+				return nil, errMoved
+			} else if l.err != nil {
+				return nil, l.err
+			}
+			if l.info.Mode()&fs.ModeSymlink != 0 || (i < last && !l.info.IsDir()) {
+				return nil, errMoved
+			}
+			switch {
+			case i == last:
+				byPath = l.info
+				continue
+			case first[i] == nil:
+				first[i] = l.info
+				continue
+			}
+			// All of a folder's attributes are read by path, which
+			// Windows' SFTP server gives alike: they are compared in full.
+			switch err := compareAttributes(first[i], l.info, false); err {
+			case errMoved:
+				return nil, err
+			case errChanged:
+				changed = err
+			}
 		}
 	}
-	if result != nil {
-		return nil, result
+	if changed != nil {
+		return nil, changed
 	}
 	return opened, nil
+}
+
+// maxLookups is how many of one path's elements are asked for at once. A path
+// may have hundreds.
+const maxLookups = 32
+
+// looked is lstat's answer for one path.
+type looked struct {
+	info fs.FileInfo
+	err  error
+}
+
+// lookUp calls lstat for each of names, up to maxLookups at once, and returns
+// the answers in names' order once it has them all.
+func lookUp(names []string, lstat func(string) (fs.FileInfo, error)) []looked {
+	answers := make([]looked, len(names))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(len(names), maxLookups) {
+		wg.Go(func() {
+			for i := next.Add(1) - 1; i < int64(len(names)); i = next.Add(1) - 1 {
+				answers[i].info, answers[i].err = lstat(names[i])
+			}
+		})
+	}
+	wg.Wait()
+	return answers
+}
+
+// prefixes returns the path of each of elems, from base down: /a, /a/b and
+// /a/b/c for a, b and c from /. It leaves out empty and "." elements, as a
+// walk does, and stops at a "..", which after a link leads elsewhere than the
+// path as written says.
+func prefixes(base string, elems []string) []string {
+	var names []string
+	for _, elem := range elems {
+		switch elem {
+		case "", ".":
+			continue
+		case "..":
+			return names
+		}
+		base = path.Join(base, elem)
+		names = append(names, base)
+	}
+	return names
 }
 
 // compareAttributes compares a and b, from SFTP, which gives no inode number
@@ -325,9 +412,46 @@ func driveLink(next, dest string) (string, error) {
 	return strings.ReplaceAll(dest, `\`, "/"), nil
 }
 
+// splitDrive splits the absolute path p into its drive, "/C:" on a Windows
+// server or "" elsewhere, and the rest.
+func splitDrive(p string) (vol, rest string) {
+	if d := remotepath.Drive(p); d != "" && strings.HasPrefix(p, "/") {
+		return "/" + d, p[len("/C:"):]
+	}
+	return "", p
+}
+
 // maxLinks is how many symlinks one path may pass through, as many as
 // filepath.EvalSymlinks follows for LocalFS.
 const maxLinks = 255
+
+// resolveLinks is evalLinks with every element of p, as written, looked up at
+// once beforehand. The walk is given one of those answers, an error too, only
+// while it asks for the same paths in the same order, so an error for an
+// element it never reaches counts for nothing. From the first link or ".." on,
+// where the path is no longer as written, it asks lstat itself.
+//
+// The answers may be from moments in any order, unlike a walk's. That is safe
+// because the result is only a path: Open checks every element of it again.
+func resolveLinks(p string, lstat func(string) (fs.FileInfo, error), readlink func(string) (string, error)) (string, error) {
+	vol, rest := splitDrive(p)
+	names := prefixes(cmp.Or(vol, "/"), strings.Split(rest, "/"))
+	answers := lookUp(names, lstat)
+	return evalLinks(p,
+		func(name string) (fs.FileInfo, error) {
+			if len(names) == 0 || names[0] != name {
+				names = nil
+				return lstat(name)
+			}
+			a := answers[0]
+			names, answers = names[1:], answers[1:]
+			return a.info, a.err
+		},
+		func(name string) (string, error) {
+			names = nil
+			return readlink(name)
+		})
+}
 
 // evalLinks resolves every symlink in the absolute slash-separated path p
 // with lstat and readlink, as filepath.EvalSymlinks does on disk. Every
@@ -343,11 +467,7 @@ const maxLinks = 255
 // drive's current folder) is an error, as where it leads depends on the
 // process.
 func evalLinks(p string, lstat func(string) (fs.FileInfo, error), readlink func(string) (string, error)) (string, error) {
-	// vol is "/C:" on a Windows server's drive, or "" for a walk from "/".
-	vol := ""
-	if d := remotepath.Drive(p); d != "" && strings.HasPrefix(p, "/") {
-		vol, p = "/"+d, p[len("/C:"):]
-	}
+	vol, p := splitDrive(p)
 	resolved := cmp.Or(vol, "/")
 	rest := strings.Split(p, "/")
 	for links := 0; len(rest) > 0; {

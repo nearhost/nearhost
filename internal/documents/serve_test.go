@@ -332,7 +332,15 @@ func TestSymlinkedRoot(t *testing.T) {
 // tried until it works.
 func swapRoot(t *testing.T, f *fixture, target string) {
 	t.Helper()
-	eventually(t, "the root moved aside", func() bool { return os.Rename(f.root, f.root+"-old") == nil })
+	var err error
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if err = os.Rename(f.root, f.root+"-old"); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("after 5 seconds, the root still can't be moved aside: %v", err)
+		}
+	}
 	testutil.Symlink(t, target, f.root)
 }
 

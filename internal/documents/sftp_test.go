@@ -468,3 +468,165 @@ func TestCompareAttributesOnADriveIgnoresPermissions(t *testing.T) {
 		t.Errorf("drive path, other size: %v, want errChanged", err)
 	}
 }
+
+// resolveLinks must give what evalLinks, which asks for one element at a
+// time, gives: the same path, or the same error for the same element.
+func TestResolveLinksGivesWhatTheWalkGives(t *testing.T) {
+	l := linkFS{
+		dirs: map[string]bool{
+			"/a": true, "/a/b": true, "/a/b/c": true, "/other": true, "/other/deep": true, "/a/deep": true,
+			"/a/shut": true, "/C:/Users": true, "/C:/x": true, "/D:/y": true,
+		},
+		files: map[string]bool{
+			"/a/b/c/f": true, "/a/f": true, "/other/f": true, "/other/deep/f": true, "/C:/x/p.md": true, "/D:/y/p.md": true,
+		},
+		links: map[string]string{
+			"/a/link": "b", "/a/up": "/other/deep", "/a/self": "/a/self", "/a/here": ".", "/a/loop1": "loop2", "/a/loop2": "loop1",
+			"/a/dangling": "nowhere", "/a/onward": "onward/c",
+			"/C:/Users/slash": "/x", "/C:/Users/other": `D:\y`, "/C:/Users/cwd": "D:y",
+		},
+	}
+	lstat := func(p string) (fs.FileInfo, error) {
+		if strings.HasPrefix(p, "/a/shut") {
+			return nil, &fs.PathError{Op: "lstat", Path: p, Err: fs.ErrPermission}
+		}
+		info, err := l.lstat(p)
+		if err != nil {
+			return nil, &fs.PathError{Op: "lstat", Path: p, Err: err}
+		}
+		return info, nil
+	}
+	for _, tc := range []struct {
+		p, want string
+		err     error
+		at      string // the element the error is for, when lstat gives it
+	}{
+		{p: "/", want: "/"},
+		{p: "/a/b/c/f", want: "/a/b/c/f"},
+		{p: "//a/./b//c/f", want: "/a/b/c/f"},
+		{p: "/a/b/c/", want: "/a/b/c"},
+		{p: "/a/gone/c/f", err: fs.ErrNotExist, at: "/a/gone"},
+		{p: "/a/f/c/x", err: syscall.ENOTDIR},
+		{p: "/a/f/", err: syscall.ENOTDIR},
+		{p: "/a/shut/c/f", err: fs.ErrPermission, at: "/a/shut"},
+		{p: "/a/link/c/f", want: "/a/b/c/f"},
+		{p: "/a/link/gone/f", err: fs.ErrNotExist, at: "/a/b/gone"},
+		{p: "/a/here/f", want: "/a/f"},
+		{p: "/a/dangling/f", err: fs.ErrNotExist, at: "/a/nowhere"},
+		{p: "/a/self/f", err: syscall.ELOOP},
+		{p: "/a/loop1/f", err: syscall.ELOOP},
+		{p: "/a/onward/f", err: syscall.ELOOP},
+		// ".." after a link steps back from where the link leads.
+		{p: "/a/up/../f", want: "/other/f"},
+		{p: "/a/up/../deep/f", want: "/other/deep/f"},
+		{p: "/a/b/../f", want: "/a/f"},
+		{p: "/a/gone/../f", err: fs.ErrNotExist, at: "/a/gone"},
+		{p: "/../a/f", want: "/a/f"},
+		{p: "/c:/x/p.md", want: "/C:/x/p.md"},
+		{p: "/C:/../x/p.md", want: "/C:/x/p.md"},
+		{p: "/C:/Users/slash/p.md", want: "/C:/x/p.md"},
+		{p: "/C:/Users/other/p.md", want: "/D:/y/p.md"},
+		{p: "/C:/gone/p.md", err: fs.ErrNotExist, at: "/C:/gone"},
+	} {
+		got, err := resolveLinks(tc.p, lstat, l.readlink)
+		if got != tc.want || !errors.Is(err, tc.err) {
+			t.Errorf("resolveLinks(%s) = %q, %v; want %q, %v", tc.p, got, err, tc.want, tc.err)
+		}
+		var pe *fs.PathError
+		if tc.at != "" && (!errors.As(err, &pe) || pe.Path != tc.at) {
+			t.Errorf("resolveLinks(%s) err = %v, want one for %s", tc.p, err, tc.at)
+		}
+		walked, walkErr := evalLinks(tc.p, lstat, l.readlink)
+		if got != walked || fmt.Sprint(err) != fmt.Sprint(walkErr) {
+			t.Errorf("resolveLinks(%s) = %q, %v; evalLinks gives %q, %v", tc.p, got, err, walked, walkErr)
+		}
+	}
+	if _, err := resolveLinks("/C:/Users/cwd/p.md", lstat, l.readlink); err == nil {
+		t.Error("followed a drive-relative link")
+	}
+}
+
+// An answer from before a link was followed is of a path looked up too early
+// to stand for a second visit: the walk asks again.
+func TestResolveLinksAsksAgainAfterALink(t *testing.T) {
+	l := linkFS{dirs: map[string]bool{"/a": true, "/a/b": true}, files: map[string]bool{"/a/b/f": true}, links: map[string]string{"/a/back": "/a/b"}}
+	var mu sync.Mutex
+	asked := map[string]int{}
+	lstat := func(p string) (fs.FileInfo, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked[p]++
+		return l.lstat(p)
+	}
+	if got, err := resolveLinks("/a/back/f", lstat, l.readlink); err != nil || got != "/a/b/f" {
+		t.Fatalf("resolveLinks = %q, %v", got, err)
+	}
+	if asked["/a"] != 2 || asked["/a/b"] != 1 || asked["/a/b/f"] != 1 {
+		t.Errorf("asked for %v, want /a twice and what the link leads to once", asked)
+	}
+}
+
+// The same results through a real client and server.
+func TestSFTPRealPathErrors(t *testing.T) {
+	dir, _ := openTree(t)
+	fsys := volumeFS{SFTPFS(inProcessSFTP(t, dir))}
+	testutil.Symlink(t, "notes", filepath.Join(dir, "link"))
+	testutil.Symlink(t, "round", filepath.Join(dir, "round"))
+	for _, tc := range []struct {
+		rel, want string
+		err       error
+	}{
+		{"link/a.md", "notes/a.md", nil},
+		{"link/../outside/a.md", "outside/a.md", nil},
+		{"gone/deeper/a.md", "", fs.ErrNotExist},
+		{"notes/a.md/deeper/a.md", "", syscall.ENOTDIR},
+		{"round/a.md", "", syscall.ELOOP},
+	} {
+		want := ""
+		if tc.want != "" {
+			want = dir + "/" + tc.want
+		}
+		if got, err := fsys.RealPath(context.Background(), dir+"/"+tc.rel); got != want || !errors.Is(err, tc.err) {
+			t.Errorf("RealPath(%s) = %q, %v; want %q, %v", tc.rel, got, err, want, tc.err)
+		}
+	}
+}
+
+func TestLookUpAsksForAFewAtOnce(t *testing.T) {
+	names := make([]string, 3*maxLookups+5)
+	for i := range names {
+		names[i] = fmt.Sprintf("/%d", i)
+	}
+	var mu sync.Mutex
+	now, most := 0, 0
+	full := make(chan struct{})
+	answers := lookUp(names, func(name string) (fs.FileInfo, error) {
+		mu.Lock()
+		now++
+		if most = max(most, now); now == maxLookups {
+			select {
+			case <-full:
+			default:
+				close(full)
+			}
+		}
+		mu.Unlock()
+		// The first ones wait until as many as may are asked for.
+		select {
+		case <-full:
+		case <-time.After(5 * time.Second):
+		}
+		mu.Lock()
+		now--
+		mu.Unlock()
+		return nil, errors.New(name)
+	})
+	if most != maxLookups {
+		t.Errorf("%d lookups at once, want %d", most, maxLookups)
+	}
+	for i, a := range answers {
+		if a.err == nil || a.err.Error() != names[i] {
+			t.Fatalf("answer %d is %v, want the one for %s", i, a.err, names[i])
+		}
+	}
+}

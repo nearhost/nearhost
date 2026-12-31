@@ -11,9 +11,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/pkg/sftp"
 
 	"github.com/nearhost/nearhost/internal/testutil"
 )
@@ -97,13 +100,28 @@ func swapNotes(t *testing.T, dir string) {
 // unswapNotes undoes swapNotes.
 func unswapNotes(t *testing.T, dir string) {
 	t.Helper()
+	if err := unlinkNotes(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// linkNotes is swapNotes for a goroutine that can't end the test. A test calls
+// swapNotes first, which skips it where symlinks can't be made.
+func linkNotes(dir string) error {
+	notes := filepath.Join(dir, "notes")
+	if err := os.Rename(notes, notes+"-old"); err != nil {
+		return err
+	}
+	return os.Symlink(filepath.Join(dir, "outside"), notes)
+}
+
+// unlinkNotes is unswapNotes for a goroutine that can't end the test.
+func unlinkNotes(dir string) error {
 	notes := filepath.Join(dir, "notes")
 	if err := os.Remove(notes); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	if err := os.Rename(notes+"-old", notes); err != nil {
-		t.Fatal(err)
-	}
+	return os.Rename(notes+"-old", notes)
 }
 
 func TestOpenedPathNamesTheFile(t *testing.T) {
@@ -636,4 +654,269 @@ func TestChangingPage(t *testing.T) {
 		}
 	}
 	checkHeaders(t, rec, mdCSP)
+}
+
+// checkOpened opens p over client and returns what compareOpened, with lstat
+// in place of the client's when it is set, gives for it.
+func checkOpened(t *testing.T, client *sftp.Client, p string, lstat func(string) (fs.FileInfo, error)) error {
+	t.Helper()
+	fsys := SFTPFS(client).(sftpFS)
+	if lstat != nil {
+		fsys.lstat = lstat
+	}
+	file, err := client.Open(serverPath(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	_, err = fsys.compareOpened(file, serverPath(p))
+	return err
+}
+
+// touch gives name the modification time n minutes after a time in the past.
+func touch(t *testing.T, name string, n int) {
+	t.Helper()
+	at := time.Unix(1796890000, 0).Add(time.Duration(n) * time.Minute)
+	if err := os.Chtimes(name, at, at); err != nil {
+		t.Error(err)
+	}
+}
+
+// The changes come just before a chosen look at a folder. A link in place of
+// notes is only in the answer: Windows refuses to rename a folder that holds
+// an open file, and the one being checked is in notes.
+func TestCompareOpenedSeesAFolderChange(t *testing.T) {
+	type look struct {
+		link       bool // notes is a symlink
+		time, over int  // the modification times of notes and the folder above it
+	}
+	for _, tc := range []struct {
+		name  string
+		looks [3]look
+		want  error
+	}{
+		{"no change", [3]look{}, nil},
+		{"a link from the first look", [3]look{{link: true}, {link: true}, {link: true}}, errMoved},
+		{"a link from the second look", [3]look{{}, {link: true}, {link: true}}, errMoved},
+		{"a link from the third look", [3]look{{}, {}, {link: true}}, errMoved},
+		{"a new time from the second look", [3]look{{}, {time: 1}, {time: 1}}, errChanged},
+		{"a new time from the third look", [3]look{{}, {}, {time: 1}}, errChanged},
+		{"a new time in the second look only", [3]look{{}, {time: 1}, {}}, errChanged},
+		{"a new time above, then a link", [3]look{{}, {over: 1}, {over: 1, link: true}}, errMoved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, p := openTree(t)
+			client := inProcessSFTP(t, dir)
+			real := SFTPFS(client).(sftpFS).lstat
+			// Each folder is asked for once a look, and a look ends before
+			// the next begins, so each has a count of its own.
+			var overLooks, notesLooks int
+			err := checkOpened(t, client, p, func(name string) (fs.FileInfo, error) {
+				switch name {
+				case serverPath(dir):
+					touch(t, dir, tc.looks[overLooks].over)
+					overLooks++
+				case serverPath(dir) + "/notes":
+					l := tc.looks[notesLooks]
+					notesLooks++
+					if l.link {
+						return fakeInfo{mode: fs.ModeSymlink}, nil
+					}
+					touch(t, filepath.Join(dir, "notes"), l.time)
+				}
+				return real(name)
+			})
+			// The folders above the test's own are on the path too, and
+			// other tests write there.
+			if tc.want == nil && err == errChanged {
+				t.Skip("another test wrote in a folder above during the check")
+			}
+			if err != tc.want {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// Of several elements that fail, the first from the root down decides.
+func TestCompareOpenedGivesTheFirstFailure(t *testing.T) {
+	dir, p := openTree(t)
+	client := inProcessSFTP(t, dir)
+	notes, file := serverPath(dir)+"/notes", serverPath(p)
+	link := fakeInfo{mode: fs.ModeSymlink}
+	regular := fakeInfo{}
+	for _, tc := range []struct {
+		name    string
+		info    fs.FileInfo // what notes is
+		err     error       // or its error
+		fileErr error
+		want    error
+	}{
+		{"denied, then missing", nil, fs.ErrPermission, fs.ErrNotExist, fs.ErrPermission},
+		{"missing, then denied", nil, fs.ErrNotExist, fs.ErrPermission, errMoved},
+		{"a link, then denied", link, nil, fs.ErrPermission, errMoved},
+		{"a file, then denied", regular, nil, fs.ErrPermission, errMoved},
+	} {
+		real := SFTPFS(client).(sftpFS).lstat
+		err := checkOpened(t, client, p, func(name string) (fs.FileInfo, error) {
+			switch name {
+			case notes:
+				return tc.info, tc.err
+			case file:
+				return nil, tc.fileErr
+			}
+			return real(name)
+		})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+// lookGate answers the lookups of notes, the folder above it and the file in
+// it in an order a test chooses: before runs ahead of the nth lookup of one of
+// them, and may wait for others to be answered.
+type lookGate struct {
+	mu       sync.Mutex
+	answered map[string]int
+	asked    map[string]int
+}
+
+// answeredBy waits until the nth lookup of name is answered. A check that
+// doesn't ask for it before the lookup that waits would wait for ever, so it
+// gives up soon. Giving up early only makes the replay a weaker one.
+func (g *lookGate) answeredBy(name string, n int) {
+	for end := time.Now().Add(100 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		g.mu.Lock()
+		done := g.answered[name] >= n
+		g.mu.Unlock()
+		if done {
+			return
+		}
+	}
+}
+
+// Swaps timed between the answers of one look: the file outside is opened
+// through a link, and looked up through it too, so that it matches itself.
+// Answers in these orders got it past a check whose steps were one look at the
+// folders and the file, or one at the folders and one at the file.
+func TestSwapBetweenAnswersIsRefused(t *testing.T) {
+	const above, notes, file = "above", "notes", "file"
+	for _, tc := range []struct {
+		name string
+		// before and after run around the nth lookup of an element, which
+		// gives their error.
+		before, after func(g *lookGate, swap func() error, what string, n int) error
+	}{
+		{
+			name: "the file is answered before the folders",
+			before: func(g *lookGate, swap func() error, what string, n int) error {
+				switch {
+				case what == above && n == 1:
+					g.answeredBy(file, 1)
+					return swap()
+				case what == notes && n == 1:
+					g.answeredBy(file, 1)
+					g.answeredBy(above, 1)
+				}
+				return nil
+			},
+		},
+		{
+			name: "a folder is answered before the one above it",
+			before: func(g *lookGate, swap func() error, what string, n int) error {
+				switch {
+				case what == notes && n == 1:
+					return swap()
+				case what == above && n == 1:
+					g.answeredBy(notes, 1)
+				case what == notes && n == 2:
+					g.answeredBy(file, 1)
+					g.answeredBy(above, 2)
+					return swap()
+				}
+				return nil
+			},
+			after: func(_ *lookGate, swap func() error, what string, n int) error {
+				if what == notes && n == 1 {
+					return swap()
+				}
+				return nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, p := openTree(t)
+			client := inProcessSFTP(t, dir)
+			real := SFTPFS(client).(sftpFS).lstat
+			// Each swap gives the folder above a time of its own, as swaps
+			// in different seconds do. No swap renames a folder that holds
+			// the open file, which Windows refuses: that is in outside.
+			swapNotes(t, dir)
+			touch(t, dir, 1)
+			swaps, linked := 1, true
+			swap := func() error {
+				change := linkNotes
+				if linked {
+					change = unlinkNotes
+				}
+				if err := change(dir); err != nil {
+					t.Errorf("swapping notes: %v", err)
+					return err
+				}
+				linked = !linked
+				swaps++
+				touch(t, dir, swaps)
+				return nil
+			}
+			whats := map[string]string{serverPath(dir): above, serverPath(dir) + "/notes": notes, serverPath(p): file}
+			g := &lookGate{answered: map[string]int{}, asked: map[string]int{}}
+			err := checkOpened(t, client, p, func(name string) (fs.FileInfo, error) {
+				what := whats[name]
+				if what == "" {
+					return real(name)
+				}
+				g.mu.Lock()
+				g.asked[what]++
+				n := g.asked[what]
+				g.mu.Unlock()
+				if err := tc.before(g, swap, what, n); err != nil {
+					return nil, err
+				}
+				info, err := real(name)
+				if tc.after != nil {
+					if err := tc.after(g, swap, what, n); err != nil {
+						return nil, err
+					}
+				}
+				g.mu.Lock()
+				g.answered[what] = n
+				g.mu.Unlock()
+				return info, err
+			})
+			if !errors.Is(err, errMoved) && !errors.Is(err, errChanged) {
+				t.Errorf("err = %v, want the file outside refused", err)
+			}
+		})
+	}
+}
+
+func TestDocumentThatShrinksOnceOpenIsChanging(t *testing.T) {
+	f := newFixture(t)
+	client := inProcessSFTP(t, f.dir)
+	f.h = NewHandler(f.table, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
+	for _, name := range []string{"plan.md", "page.html"} {
+		f.write(t, name, strings.Repeat("words ", 100))
+		setSFTPCheckHook(t, func(stage string) {
+			if stage == "end" {
+				if err := os.Truncate(filepath.Join(f.root, name), 100); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		rec := f.askWith(t, WithTheme(context.Background(), Theme{Name: "paper", CSS: []byte("x")}), "GET", name)
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "keeps changing") {
+			t.Errorf("%s cut short: %d %q, want the page that says it keeps changing", name, rec.Code, rec.Body.String())
+		}
+	}
 }
