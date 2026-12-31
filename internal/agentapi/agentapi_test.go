@@ -56,6 +56,8 @@ type fakeReviewer struct {
 	opened []Passthrough
 	docs   []DocRequest
 	shown  [][3]string // origin, requester, doc
+	// shownURLs are the addresses of shown.
+	shownURLs []string
 	// log is "review <id>" for each Review*, and "ended <id>" for each
 	// Ended, in the order they came.
 	log []string
@@ -107,8 +109,9 @@ func (f *fakeReviewer) ReviewDocument(r DocRequest) {
 	f.mu.Unlock()
 }
 
-func (f *fakeReviewer) Shown(origin, requester, doc string) {
+func (f *fakeReviewer) Shown(origin, requester, doc, url string) {
 	f.mu.Lock()
+	f.shownURLs = append(f.shownURLs, url)
 	f.shown = append(f.shown, [3]string{origin, requester, doc})
 	f.mu.Unlock()
 }

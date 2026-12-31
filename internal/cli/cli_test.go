@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/desktop"
 	"github.com/nearhost/nearhost/internal/hosts"
 	"github.com/nearhost/nearhost/internal/preset"
 	"github.com/nearhost/nearhost/internal/registry"
@@ -37,6 +39,9 @@ import (
 // sense on ControlMaster are in the _unix_test.go files.
 // The hosts commands see an unelevated process, as CI's Windows runner is
 // elevated and an elevated run refuses the tests' hosts files.
+// Nothing opens on the desktop of whoever runs the tests: every way this
+// package opens a URL ends in desktop.OpenURL, and a test that gets that far
+// fails the run.
 func TestMain(m *testing.M) {
 	isElevated = func() bool { return false }
 	dir, err := os.MkdirTemp("", "nh-cli-")
@@ -49,7 +54,19 @@ func TestMain(m *testing.M) {
 	os.Setenv("HOME", dir)
 	os.Setenv("USERPROFILE", dir) // os.UserHomeDir on Windows
 	os.Unsetenv("NEARHOST_TRANSPORT")
+	var opened atomic.Int32
+	desktop.StandIn(func(url string) error {
+		opened.Add(1)
+		err := fmt.Errorf("a test tried to open %s on the real desktop: replace the opener it uses "+
+			"(upBackend.agents.open, shower.open or uiBackend.open)", url)
+		fmt.Fprintln(os.Stderr, "GUARD:", err)
+		return err
+	})
 	code := m.Run()
+	if n := opened.Load(); n > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: tests tried to open the real desktop's browser %d times; see GUARD above\n", n)
+		code = max(code, 1)
+	}
 	os.RemoveAll(dir)
 	os.Exit(code)
 }

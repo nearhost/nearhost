@@ -367,3 +367,27 @@ func TestAFileWithoutExtraStillReads(t *testing.T) {
 		t.Fatal("file without extra did not read")
 	}
 }
+
+// OnPaired is told of the device as it was saved, once for each that pairs,
+// and may use the store.
+func TestOnPaired(t *testing.T) {
+	s, _ := newStore(t)
+	var told []Device
+	s.OnPaired = func(d Device) {
+		if list, err := s.List(); err != nil || len(list) != len(told)+1 {
+			t.Errorf("told before it was saved: %+v, %v", list, err)
+		}
+		told = append(told, d)
+	}
+	if _, err := s.Pair("WRONG", "iPad", "1.2.3.4"); err == nil {
+		t.Fatal("a wrong code paired")
+	}
+	for range 2 {
+		if _, err := s.Pair(s.NewPairCode().Code, "iPad", "1.2.3.4"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(told) != 2 || told[0].Name != "iPad" || told[1].Name != "iPad 2" || told[0].ID == "" {
+		t.Errorf("told of %+v", told)
+	}
+}

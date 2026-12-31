@@ -255,6 +255,13 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		}()
 	}
 
+	// Nearhost's own notifications. They end with ctx, and every return waits
+	// for them before the notification service closes and before the engine
+	// stops, so nothing is sent because the core itself is going.
+	own, stopOwn := startCoreEvents(ctx, eng, queue, notes)
+	defer stopOwn()
+	ops.onAdded = own.added
+
 	// Nearhost's page, the web app set above, uses the API the core serves
 	// from this process, never through the control socket. The API is
 	// cleared before the engine stops (it is set once the control server
@@ -267,6 +274,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		// later finds it; the page serves pairing only while networked.
 		store, err := openPageDevices(cfg.NetworkOn(), eng.Events().Publish)
 		if store != nil {
+			store.OnPaired = own.paired
 			proxy.SetDevices(store)
 			ops.devices = store
 			paired.Store(store)
@@ -292,7 +300,9 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 			line = time.Now().Format("15:04:05") + " " + line
 		}
 		lines.put(line)
+		own.asked()
 	}
+	queue.onOpened, queue.onShown = own.opened, own.shown
 	// The queue is the agents' reviewer whenever someone can answer: for
 	// the whole run when the page is served, as its web port is fixed once
 	// the engine has started; otherwise only while a client follows the
@@ -321,6 +331,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		} else {
 			err = fmt.Errorf("serve the control socket: %w", err)
 		}
+		stopOwn()
 		// The page and the agents' socket go first, as in the shutdown
 		// below, so the lock is never free while they still answer.
 		closePage()
@@ -390,6 +401,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	eventsPrinted = true
 	nothing := p.untilInterrupted(ctx, events, started, trustHint, names, startErrs)
 
+	stopOwn() // first, so that nothing below is told as a failure
 	// No client may talk to an engine that is stopping, nor a new config
 	// reach it: the socket goes first, so one that asks from here on finds
 	// no core. Agents go next, for the same reason, and so that their

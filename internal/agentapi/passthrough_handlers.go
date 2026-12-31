@@ -227,7 +227,7 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	s.openPassLocked(rec, local, netURL, "")
 	out := s.viewLocked(rec, false)
-	p.Local = local
+	p.Local, p.NetworkURL = local, netURL
 	if s.reviewer != nil {
 		s.reviewer.Opened(p)
 	}

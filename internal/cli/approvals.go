@@ -40,6 +40,10 @@ type approvals struct {
 	// anything. The agent API calls the queue with its own lock held, so
 	// onAdd must not block.
 	onAdd func(control.Approval)
+	// onOpened and onShown, when set, are told what Opened and Shown are, as
+	// onAdd is told of a request: they must not block either.
+	onOpened func(agentapi.Passthrough)
+	onShown  func(requester, doc, url string)
 
 	mu      sync.Mutex
 	pending []queued // in the order they came
@@ -76,11 +80,17 @@ func (q *approvals) ReviewDocument(r agentapi.DocRequest) {
 // Nothing waits on it, so nothing is queued.
 func (q *approvals) Opened(p agentapi.Passthrough) {
 	q.publish(control.Envelope{Kind: control.KindOpened, Opened: &p})
+	if q.onOpened != nil {
+		q.onOpened(p)
+	}
 }
 
 // Shown tells the clients of a document shown without asking.
-func (q *approvals) Shown(origin, requester, doc string) {
+func (q *approvals) Shown(origin, requester, doc, url string) {
 	q.publish(control.Envelope{Kind: control.KindShown, Shown: &control.Shown{Origin: origin, Requester: requester, Doc: doc}})
+	if q.onShown != nil {
+		q.onShown(requester, doc, url)
+	}
 }
 
 // Ended takes off the queue a request the agent API has stopped waiting

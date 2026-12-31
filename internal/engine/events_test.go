@@ -1,9 +1,14 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/discovery"
 )
 
 func TestBusDeliversToEverySubscriberAndStampsTime(t *testing.T) {
@@ -103,4 +108,39 @@ func TestBusSubscribeUnsubscribePublishConcurrently(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+}
+
+// A start that a stop cuts short ends in an error whose report says it was
+// cancelled, so that a subscriber can tell it from a failure.
+func TestEventOfAStartCutShort(t *testing.T) {
+	reading := make(chan struct{})
+	h := buildHarness(t, localConfig("web", config.Route{Port: 3000, Role: config.RoleWeb}), func(o *Options) {
+		o.Review = func(ctx context.Context, _ config.Project, _ discovery.FileReader) Review {
+			close(reading)
+			<-ctx.Done()
+			return Review{}
+		}
+	})
+	if err := h.eng.Start(bg); err != nil {
+		t.Fatal(err)
+	}
+	events, unsubscribe := h.eng.Events().Subscribe(64)
+	defer unsubscribe()
+	go h.eng.StartProject(bg, "web")
+	<-reading
+	if err := h.eng.StopProject(bg, "web"); err != nil {
+		t.Fatal(err)
+	}
+	unsubscribe() // all has been published, so the channel ends after it
+	for ev := range events {
+		switch {
+		case ev.State == StateError && (ev.Report == nil || !errors.Is(ev.Report, context.Canceled)):
+			t.Fatalf("the error is %+v, want one that wraps context.Canceled", ev.Report)
+		case ev.State == StateError:
+			return
+		case ev.State == StateStopped:
+			t.Fatal("the project stopped without an error first")
+		}
+	}
+	t.Fatal("no event of the start's end")
 }

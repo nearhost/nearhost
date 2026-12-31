@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -76,6 +77,15 @@ type coreOps struct {
 	now func() time.Time
 	// reload lets one Apply run at a time, the watcher's included.
 	reload sync.Mutex
+	// onAdded, when set, is told the names of the projects an Apply added that
+	// the user didn't save through the core; see addedProjects. It is called
+	// with reload held and must not block. It is set before anything applies.
+	onAdded func(names []string)
+	// saving are the projects the user saves through the core.
+	saving savedProjects
+	// before are the projects of the last config that was applied from a file
+	// that was there, under reload; nil until one was.
+	before []config.Project
 	// acceptSaving, when set, runs inside AcceptChange's save. Tests use it
 	// to re-read meanwhile; it is nil otherwise.
 	acceptSaving func()
@@ -107,8 +117,23 @@ func (o *coreOps) Apply(ctx context.Context, cfg *config.Config) error {
 // applyLocked is Apply, with o.reload held.
 func (o *coreOps) applyLocked(ctx context.Context, cfg *config.Config) error {
 	_, statErr := os.Stat(o.path)
+	if o.before == nil {
+		o.before = o.eng.Config().Projects
+	}
+	// Read before the apply: a proposal accepted for one of the projects is
+	// answered just after the project is saved.
+	waiting := o.approvals.Pending()
 	if err := o.eng.Apply(ctx, cfg); err != nil {
 		return err
+	}
+	// A missing file loads as no projects, and when it is back they are not
+	// new.
+	if statErr == nil {
+		added := o.addedProjects(cfg, waiting)
+		o.before = slices.Clone(cfg.Projects)
+		if len(added) > 0 && o.onAdded != nil {
+			o.onAdded(added)
+		}
 	}
 	if o.applied != nil {
 		o.applied()
@@ -120,6 +145,108 @@ func (o *coreOps) applyLocked(ctx context.Context, cfg *config.Config) error {
 		o.eng.Events().Publish(reportEvent(report.Notef(report.AgentsGrantsPruned, "%s", msg)))
 	}
 	return nil
+}
+
+// addedProjects is the names of the projects of cfg that the last config
+// lacked, without those the user knows of: saved through the core, accepted
+// from an agent's proposal, which waits in waiting if it isn't answered yet, or
+// only renamed, as the engine takes a new name at the server and path of a
+// project that has gone. Each one gone stands for one new name, first for one
+// the user saved.
+func (o *coreOps) addedProjects(cfg *config.Config, waiting []control.Approval) []string {
+	last := &config.Config{Projects: o.before}
+	gone := slices.DeleteFunc(slices.Clone(o.before), func(q config.Project) bool {
+		_, kept := cfg.Project(q.Name)
+		return kept
+	})
+	renames := func(p config.Project) bool {
+		i := slices.IndexFunc(gone, func(q config.Project) bool { return q.Server == p.Server && q.Path == p.Path })
+		if i < 0 {
+			return false
+		}
+		gone = slices.Delete(gone, i, i+1)
+		return true
+	}
+	saved := o.saving.apply(cfg.Projects)
+	var fresh []config.Project
+	for _, p := range cfg.Projects {
+		if _, known := last.Project(p.Name); known {
+			continue
+		}
+		if saved[p.Name] {
+			renames(p)
+			continue
+		}
+		fresh = append(fresh, p)
+	}
+	var added []string
+	for _, p := range fresh {
+		proposed := slices.ContainsFunc(waiting, func(a control.Approval) bool {
+			return a.Proposal != nil && a.Proposal.Origin == p.Server && a.Proposal.Path == p.Path
+		})
+		if !proposed && !renames(p) {
+			added = append(added, p.Name)
+		}
+	}
+	return added
+}
+
+// savedProjects holds the names of the projects that the user saved through the
+// core and that no Apply has had yet. It is safe for concurrent use, and its
+// zero value is empty.
+type savedProjects struct {
+	mu      sync.Mutex
+	names   map[string]bool
+	applied map[string]bool // the names of the last config applied
+}
+
+// add puts in name, before it is saved: the watcher may apply the file at once.
+func (s *savedProjects) add(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.put(name)
+}
+
+// accepted puts in name, which the interface saved before it accepted the
+// proposal for it, unless the watcher has applied the file already: name would
+// then stay, and hide a later project of that name.
+func (s *savedProjects) accepted(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.applied[name] {
+		s.put(name)
+	}
+}
+
+// put is add with s.mu held.
+func (s *savedProjects) put(name string) {
+	if s.names == nil {
+		s.names = map[string]bool{}
+	}
+	s.names[name] = true
+}
+
+// remove takes name out, as it wasn't saved.
+func (s *savedProjects) remove(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.names, name)
+}
+
+// apply takes out those of projects, which are applied now, and returns them.
+func (s *savedProjects) apply(projects []config.Project) map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	saved := map[string]bool{}
+	s.applied = make(map[string]bool, len(projects))
+	for _, p := range projects {
+		s.applied[p.Name] = true
+		if s.names[p.Name] {
+			saved[p.Name] = true
+			delete(s.names, p.Name)
+		}
+	}
+	return saved
 }
 
 // Reload loads the config file and applies it now. A file that does not
@@ -254,7 +381,10 @@ func (o *coreOps) ReconnectServer(_ context.Context, name string) error {
 
 // AcceptProposal accepts the proposal id and takes it off the queue. The
 // agent API refuses no answer to a proposal, so it always ends.
-func (o *coreOps) AcceptProposal(id, name string) { o.acceptProposal(id, name) }
+func (o *coreOps) AcceptProposal(id, name string) {
+	o.saving.accepted(name)
+	o.acceptProposal(id, name)
+}
 
 // acceptProposal is AcceptProposal, reporting whether the proposal was
 // still waiting to be answered.

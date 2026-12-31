@@ -81,6 +81,11 @@ type authState struct {
 // Store is the devices file at one path plus the in-memory codes, tokens and
 // failure counts. It is safe for concurrent use.
 type Store struct {
+	// OnPaired, when set, is told of each device Pair adds, once it is saved
+	// and with no lock of the store's held. It is set before the store is
+	// used, and must not block.
+	OnPaired func(Device)
+
 	path string
 	key  []byte
 	now  func() time.Time
@@ -212,16 +217,25 @@ func normalise(code string) string { return strings.ToUpper(strings.TrimSpace(co
 // "iPad 2". It returns the device token, which is shown once. A failure
 // counts against addr.
 func (s *Store) Pair(code, name, addr string) (string, error) {
+	d, token, err := s.pair(code, name, addr)
+	if err == nil && s.OnPaired != nil {
+		s.OnPaired(d)
+	}
+	return token, err
+}
+
+// pair is Pair, returning the device too and telling nobody.
+func (s *Store) pair(code, name, addr string) (Device, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	st, ok := s.codes[normalise(code)]
 	if !ok || st.paired || now.After(st.expires) {
 		s.failLocked(addr)
-		return "", ErrCodeInvalid
+		return Device{}, "", ErrCodeInvalid
 	}
 	if err := s.refresh(); err != nil {
-		return "", err
+		return Device{}, "", err
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -232,20 +246,21 @@ func (s *Store) Pair(code, name, addr string) (string, error) {
 		final = fmt.Sprintf("%s %d", name, n)
 	}
 	token := base64.RawURLEncoding.EncodeToString(randomBytes(32))
-	s.devices = append(s.devices, Device{
+	d := Device{
 		Name:     final,
 		ID:       hex.EncodeToString(randomBytes(16)),
 		Hash:     hash(token),
 		Paired:   now,
 		LastSeen: now,
 		LastAddr: addr,
-	})
+	}
+	s.devices = append(s.devices, d)
 	if err := s.save(); err != nil {
 		s.devices = s.devices[:len(s.devices)-1]
-		return "", err
+		return Device{}, "", err
 	}
 	st.paired, st.device = true, final
-	return token, nil
+	return d, token, nil
 }
 
 func (s *Store) hasName(name string) bool {
