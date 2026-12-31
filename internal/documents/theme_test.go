@@ -2,7 +2,9 @@ package documents
 
 import (
 	"context"
+	"io/fs"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -233,6 +235,15 @@ func TestThemeFromContext(t *testing.T) {
 // A themed HTML document too big to theme is sent as written, still with
 // scripts off: when it is measured too big, and when it grew past the
 // limit after it was measured.
+// memFile is a File held in memory.
+type memFile struct{ *strings.Reader }
+
+// Close does nothing.
+func (memFile) Close() error { return nil }
+
+// Stat describes a file of the reader's size.
+func (m memFile) Stat() (fs.FileInfo, error) { return statInfo{size: m.Size()}, nil }
+
 func TestThemedHTMLTooBigKeepsScriptsOff(t *testing.T) {
 	th := Theme{Name: "paper", CSS: []byte(themeCSS)}
 	big := "<!doctype html><script>alert(1)</script>" + strings.Repeat("x", markdownLimit)
@@ -246,12 +257,20 @@ func TestThemedHTMLTooBigKeepsScriptsOff(t *testing.T) {
 	checkHeaders(t, rec, themedHTMLCSP)
 	forbidsScripts(t, rec.Header().Get("Content-Security-Policy"))
 
+	// Sent as written, it is a file like any other, and HEAD says what GET
+	// would.
+	rec = f.doThemed(t, "HEAD", "big.html", th)
+	if got, want := rec.Header().Get("Content-Length"), strconv.Itoa(len(big)); got != want || rec.Body.Len() != 0 {
+		t.Errorf("HEAD: Content-Length %q, %d bytes; want %s and none", got, rec.Body.Len(), want)
+	}
+	checkHeaders(t, rec, themedHTMLCSP)
+
 	// Grown since it was measured: the size given is small, the file read
 	// is not.
 	req := httptest.NewRequest("GET", "/d/x/grown.html", nil)
 	req = req.WithContext(WithTheme(req.Context(), th))
 	rec = httptest.NewRecorder()
-	if err := sendFile(rec, req, strings.NewReader(big), "grown.html", 10); err != nil {
+	if err := sendFile(rec, req, memFile{strings.NewReader(big)}, "grown.html", 10); err != nil {
 		t.Fatal(err)
 	}
 	if rec.Code != 200 || rec.Body.String() != big {

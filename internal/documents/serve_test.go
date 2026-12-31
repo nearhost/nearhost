@@ -48,7 +48,7 @@ func (f fakeFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 }
 
 // Open fails with f.err when it is set.
-func (f fakeFS) Open(ctx context.Context, root, rootHandle, p string) (io.ReadCloser, string, error) {
+func (f fakeFS) Open(ctx context.Context, root, rootHandle, p string) (File, string, error) {
 	if f.err != nil {
 		return nil, "", f.err
 	}
@@ -679,7 +679,7 @@ type countingFS struct {
 }
 
 // Open opens p below root and counts what is read from it.
-func (f countingFS) Open(ctx context.Context, root, rootHandle, p string) (io.ReadCloser, string, error) {
+func (f countingFS) Open(ctx context.Context, root, rootHandle, p string) (File, string, error) {
 	r, rel, err := f.LocalFS.Open(ctx, root, rootHandle, p)
 	if err != nil {
 		return nil, "", err
@@ -689,13 +689,13 @@ func (f countingFS) Open(ctx context.Context, root, rootHandle, p string) (io.Re
 
 // countingReader adds the bytes read through it to n.
 type countingReader struct {
-	io.ReadCloser
+	File
 	n *int64
 }
 
 // Read reads into b and counts it.
 func (c countingReader) Read(b []byte) (int, error) {
-	k, err := c.ReadCloser.Read(b)
+	k, err := c.File.Read(b)
 	*c.n += int64(k)
 	return k, err
 }

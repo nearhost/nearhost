@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -76,12 +75,12 @@ func (f sftpFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 // change. Someone who writes in the tree can cause that change, so one
 // request gives them up to openTries opens to beat, where a reload gives
 // them as many as they like.
-func (f sftpFS) Open(ctx context.Context, root, _, p string) (io.ReadCloser, string, error) {
+func (f sftpFS) Open(ctx context.Context, root, _, p string) (File, string, error) {
 	rel, ok := Below(root, p)
 	if !ok {
 		return nil, "", &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
 	}
-	r, err := withContext(ctx, func() (io.ReadCloser, error) {
+	r, err := withContext(ctx, func() (File, error) {
 		if sftpCheckHook != nil {
 			defer sftpCheckHook("end")
 		}
@@ -95,9 +94,9 @@ func (f sftpFS) Open(ctx context.Context, root, _, p string) (io.ReadCloser, str
 			if err != nil {
 				return nil, mapError("open", p, err)
 			}
-			err = f.compareOpened(file, p)
+			info, err := f.compareOpened(file, p)
 			if err == nil {
-				return file, nil
+				return sftpFile{File: file, info: info}, nil
 			}
 			file.Close()
 			switch {
@@ -114,12 +113,23 @@ func (f sftpFS) Open(ctx context.Context, root, _, p string) (io.ReadCloser, str
 			case <-time.After(openPause << (try - 1)):
 			}
 		}
-	}, func(r io.ReadCloser) { r.Close() })
+	}, func(r File) { r.Close() })
 	if err != nil {
 		return nil, "", err
 	}
 	return r, rel, nil
 }
+
+// sftpFile is a file open over SFTP with the information compareOpened read
+// from its handle.
+type sftpFile struct {
+	*sftp.File
+	info fs.FileInfo
+}
+
+// Stat returns the information read when the file was opened, so it takes no
+// round trip.
+func (f sftpFile) Stat() (fs.FileInfo, error) { return f.info, nil }
 
 // ErrChanging is Open's error for a file on a server whose path kept
 // changing: on every try the file, or a folder on the way to it, changed in
@@ -154,9 +164,9 @@ var sftpCheckHook func(stage string)
 // compareOpened walks p with lstat, requiring each element to be what it
 // names, a folder up to the last and no symlink; then stats the open file at
 // once and compares it with the last element; then lstats each folder again
-// and compares it with what the walk saw. It returns errMoved, errChanged,
-// or the server's error.
-func (f sftpFS) compareOpened(file *sftp.File, p string) error {
+// and compares it with what the walk saw. It returns the open file's
+// information, or errMoved, errChanged, or the server's error.
+func (f sftpFS) compareOpened(file *sftp.File, p string) (fs.FileInfo, error) {
 	if sftpCheckHook != nil {
 		sftpCheckHook("walk")
 	}
@@ -172,12 +182,12 @@ func (f sftpFS) compareOpened(file *sftp.File, p string) error {
 		name = path.Join(name, elem)
 		info, err := f.c.Lstat(name)
 		if err = mapError("lstat", name, err); errors.Is(err, fs.ErrNotExist) {
-			return errMoved
+			return nil, errMoved
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 		if info.Mode()&fs.ModeSymlink != 0 || (i < len(elems)-1 && !info.IsDir()) {
-			return errMoved
+			return nil, errMoved
 		}
 		if i < len(elems)-1 {
 			folders = append(folders, seen{name, info})
@@ -189,7 +199,7 @@ func (f sftpFS) compareOpened(file *sftp.File, p string) error {
 	}
 	opened, err := file.Stat()
 	if err != nil {
-		return mapError("fstat", p, err)
+		return nil, mapError("fstat", p, err)
 	}
 	// Windows' SFTP server gives an open file's permissions otherwise than
 	// the same file's by path, so on a drive only the type is compared. On a
@@ -199,25 +209,28 @@ func (f sftpFS) compareOpened(file *sftp.File, p string) error {
 	drive := remotepath.Drive(p) != ""
 	result := compareAttributes(opened, last, drive)
 	if result == errMoved {
-		return result
+		return nil, result
 	}
 	for _, d := range folders {
 		info, err := f.c.Lstat(d.name)
 		if err = mapError("lstat", d.name, err); errors.Is(err, fs.ErrNotExist) {
-			return errMoved
+			return nil, errMoved
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 		// Both of a folder's attributes are read by path, which Windows'
 		// SFTP server gives alike: they are compared in full.
 		switch m := compareAttributes(d.info, info, false); m {
 		case errMoved:
-			return m
+			return nil, m
 		case errChanged:
 			result = m
 		}
 	}
-	return result
+	if result != nil {
+		return nil, result
+	}
+	return opened, nil
 }
 
 // compareAttributes compares a and b, from SFTP, which gives no inode number

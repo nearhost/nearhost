@@ -11,6 +11,12 @@ import (
 	"strings"
 )
 
+// File is an open file. Stat is of the open handle, not of its path.
+type File interface {
+	io.ReadSeekCloser
+	Stat() (fs.FileInfo, error)
+}
+
 // FS is the file system of the server a tree is on: the laptop's own, or a
 // server's reached over SFTP. A missing file's error satisfies
 // errors.Is(err, fs.ErrNotExist).
@@ -26,7 +32,7 @@ type FS interface {
 	// was resolved, so the caller can apply its rules to that. It gives an
 	// error wrapping fs.ErrNotExist when the opened file isn't below root,
 	// or the root folder isn't the one the tree was made with.
-	Open(ctx context.Context, root, rootHandle, p string) (io.ReadCloser, string, error)
+	Open(ctx context.Context, root, rootHandle, p string) (File, string, error)
 	// Home returns the user's home folder.
 	Home(ctx context.Context) (string, error)
 }
@@ -64,7 +70,7 @@ func (LocalFS) Stat(_ context.Context, p string) (fs.FileInfo, error) {
 // so both share one spelling of drives, links, case and Unicode form. With no
 // rootHandle, or where the system can't name the open file, the file at p,
 // which must still resolve to itself, must be the opened one.
-func (LocalFS) Open(_ context.Context, root, rootHandle, p string) (io.ReadCloser, string, error) {
+func (LocalFS) Open(_ context.Context, root, rootHandle, p string) (File, string, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, "", err
