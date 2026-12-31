@@ -1,0 +1,168 @@
+package documents
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMediaKindOf(t *testing.T) {
+	for kind, exts := range map[MediaKind]string{
+		KindImage: ".png .jpg .jpeg .gif .webp .avif .svg .ico .bmp",
+		KindVideo: ".mp4 .m4v .mov .webm .ogv",
+		KindAudio: ".mp3 .wav .ogg .oga .opus .m4a .aac .flac .weba",
+	} {
+		for _, ext := range strings.Fields(exts) {
+			for _, p := range []string{"/a/b" + ext, "/a.txt/b" + strings.ToUpper(ext)} {
+				if got, ok := MediaKindOf(p); !ok || got != kind {
+					t.Errorf("MediaKindOf(%q) = %q, %v; want %q", p, got, ok, kind)
+				}
+			}
+		}
+	}
+	for _, p := range []string{"/a/b.html", "/a/b.pdf", "/a/b.ts", "/a/b.js", "/a/b.css", "/a/b.woff2", "/a/b.png.exe", "/a/b", "/a.png/b", "/a/.png", ""} {
+		if got, ok := MediaKindOf(p); ok || got != "" {
+			t.Errorf("MediaKindOf(%q) = %q, %v; want none", p, got, ok)
+		}
+	}
+}
+
+// mediaFiles are image files at paths, named by their base names.
+func mediaFiles(paths ...string) []MediaFile {
+	var files []MediaFile
+	for _, p := range paths {
+		files = append(files, MediaFile{Name: p[strings.LastIndex(p, "/")+1:], Kind: KindImage, Path: p})
+	}
+	return files
+}
+
+func TestCollectionName(t *testing.T) {
+	six := mediaFiles("/a/hero-linen.jpg", "/a/2.jpg", "/a/3.jpg", "/a/4.jpg", "/a/5.jpg", "/a/6.jpg")
+	for _, tc := range []struct {
+		title string
+		files []MediaFile
+		want  string
+	}{
+		{"Homepage hero options", six, "Homepage hero options"},
+		{"", six[:1], "hero-linen.jpg"},
+		{"", six[:2], "hero-linen.jpg and 1 more"},
+		{"", six, "hero-linen.jpg and 5 more"},
+	} {
+		if got := (Collection{Title: tc.title, Files: tc.files}).Name(); got != tc.want {
+			t.Errorf("Name() with title %q and %d files = %q, want %q", tc.title, len(tc.files), got, tc.want)
+		}
+	}
+}
+
+// newTestCollections returns a table whose clock moves on a second each time
+// it is read.
+func newTestCollections() *Collections {
+	now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	return NewCollections(func() time.Time {
+		now = now.Add(time.Second)
+		return now
+	})
+}
+
+func TestCollectionsAddReusesTheSameSet(t *testing.T) {
+	tbl := newTestCollections()
+	first := tbl.Add(Collection{ID: "chosen", Server: "leto", Requester: "claude", Title: "One", Files: mediaFiles("/a/1.png", "/b/1.png")})
+	if len(first.ID) != len(newID()) || first.Opened.IsZero() {
+		t.Fatalf("Add gave ID %q, opened %v", first.ID, first.Opened)
+	}
+	other := tbl.Add(Collection{Server: "leto", Requester: "claude", Files: mediaFiles("/a/9.png")})
+
+	files := mediaFiles("/b/1.png", "/a/1.png")
+	files[0].Caption = "After"
+	again := tbl.Add(Collection{Server: "leto", Requester: "claude", Title: "Two", Files: files})
+	if again.ID != first.ID || !again.Opened.After(other.Opened) {
+		t.Errorf("the same set again: ID %q opened %v, want %q, after %v", again.ID, again.Opened, first.ID, other.Opened)
+	}
+	got, ok := tbl.Get(first.ID)
+	if !ok || got.Title != "Two" || !slices.Equal(got.Files, files) {
+		t.Errorf("the table has %+v, want the new title, captions and order", got)
+	}
+	if list := tbl.List(""); len(list) != 2 || list[0].ID != first.ID || list[1].ID != other.ID {
+		t.Errorf("List = %+v, want the one shown again first", list)
+	}
+
+	ids := map[string]bool{first.ID: true, other.ID: true}
+	for name, c := range map[string]Collection{
+		"a subset":          {Server: "leto", Requester: "claude", Files: files[:1]},
+		"one more":          {Server: "leto", Requester: "claude", Files: append(mediaFiles("/a/2.png"), files...)},
+		"another requester": {Server: "leto", Requester: "codex", Files: files},
+		"another server":    {Server: "hera", Requester: "claude", Files: files},
+	} {
+		if got := tbl.Add(c); ids[got.ID] {
+			t.Errorf("%s got the ID of another collection", name)
+		} else {
+			ids[got.ID] = true
+		}
+	}
+}
+
+func TestCollectionsFind(t *testing.T) {
+	tbl := newTestCollections()
+	c := tbl.Add(Collection{Server: "leto", Requester: "claude", Files: mediaFiles("/a/1.png", "/a/2.png")})
+	if got, ok := tbl.Find("leto", "claude", []string{"/a/2.png", "/a/1.png"}); !ok || got.ID != c.ID {
+		t.Errorf("Find in another order = %+v, %v", got, ok)
+	}
+	for _, tc := range []struct {
+		server, requester string
+		paths             []string
+	}{
+		{"hera", "claude", []string{"/a/1.png", "/a/2.png"}},
+		{"leto", "codex", []string{"/a/1.png", "/a/2.png"}},
+		{"leto", "claude", []string{"/a/1.png"}},
+		{"leto", "claude", []string{"/a/1.png", "/a/1.png"}},
+		{"leto", "claude", []string{"/a/1.png", "/a/2.png", "/a/3.png"}},
+		{"leto", "claude", nil},
+	} {
+		if got, ok := tbl.Find(tc.server, tc.requester, tc.paths); ok {
+			t.Errorf("Find(%q, %q, %q) = %+v, want none", tc.server, tc.requester, tc.paths, got)
+		}
+	}
+}
+
+// What goes into the table and what comes out share no memory with it, so a
+// caller can't change what is served.
+func TestCollectionsAreCopies(t *testing.T) {
+	tbl := newTestCollections()
+	files := mediaFiles("/a/1.png")
+	c := tbl.Add(Collection{Server: "leto", Requester: "claude", Files: files})
+	got, _ := tbl.Get(c.ID)
+	found, _ := tbl.Find("leto", "claude", []string{"/a/1.png"})
+	for _, fs := range [][]MediaFile{files, c.Files, got.Files, found.Files, tbl.List("")[0].Files} {
+		fs[0].Path = "/etc/passwd"
+	}
+	if got, _ := tbl.Get(c.ID); got.Files[0].Path != "/a/1.png" {
+		t.Errorf("the table's file is now %q", got.Files[0].Path)
+	}
+}
+
+func TestCollectionsRemoveAndPrune(t *testing.T) {
+	tbl := newTestCollections()
+	add := func(server string) string {
+		return tbl.Add(Collection{Server: server, Requester: "claude", Files: mediaFiles("/a/1.png")}).ID
+	}
+	leto, hera, apollo := add("leto"), add("hera"), add("apollo")
+	if list := tbl.List("hera"); len(list) != 1 || list[0].ID != hera {
+		t.Errorf(`List("hera") = %+v`, list)
+	}
+	tbl.Remove(leto)
+	tbl.Remove("unknown")
+	tbl.Prune([]string{"leto", "apollo"})
+	if list := tbl.List(""); len(list) != 1 || list[0].ID != apollo {
+		t.Errorf("after Remove and Prune: %+v, want only apollo's", list)
+	}
+	if _, ok := tbl.Get(leto); ok {
+		t.Error("a removed collection is still served")
+	}
+}
+
+func TestMediaURL(t *testing.T) {
+	if got := MediaURL("https://nearhost.localhost:6327", "abc"); got != "https://nearhost.localhost:6327/d/abc/" {
+		t.Errorf("MediaURL = %q", got)
+	}
+}

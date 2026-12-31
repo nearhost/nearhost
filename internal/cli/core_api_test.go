@@ -412,7 +412,7 @@ func TestCoreThemesDocumentsWithTheApp(t *testing.T) {
 	tr := tbl.Add(documents.LocalServer, dir, "claude-code", "plan.md")
 	open := func(context.Context, string) (documents.FS, error) { return documents.LocalFS{}, nil }
 	t.Cleanup(func() { proxy.SetDocuments(nil) })
-	proxy.SetDocuments(documents.NewHandler(tbl, open))
+	proxy.SetDocuments(documents.NewHandler(tbl, documents.NewCollections(time.Now), open))
 
 	resp, body := getPage(t, c, base+"/d/"+tr.ID+"/plan.md?theme=paper")
 	if resp.StatusCode != http.StatusOK {

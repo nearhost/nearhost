@@ -25,10 +25,11 @@ import (
 const documentsIdle = 2 * time.Minute
 
 // shower serves the documents agents ask to show: it keeps the table of
-// served trees and the pool of file systems they are read through, and is
-// the agent API's Shower.
+// served trees, that of the served media and the pool of file systems they are
+// read through, and is the agent API's Shower.
 type shower struct {
 	table *documents.Table
+	media *documents.Collections
 	pool  *documents.Pool
 	eng   *atomic.Pointer[engine.Engine]
 	// open opens a URL in the laptop's browser; tests replace it.
@@ -38,10 +39,10 @@ type shower struct {
 	stop atomic.Pointer[func()]
 }
 
-// newShower returns a shower with no trees, reading servers' files through
+// newShower returns a shower with no trees or media, reading servers' files through
 // eng once it is attached.
 func newShower(eng *atomic.Pointer[engine.Engine]) *shower {
-	s := &shower{table: documents.NewTable(time.Now), eng: eng, open: desktop.OpenURL}
+	s := &shower{table: documents.NewTable(time.Now), media: documents.NewCollections(time.Now), eng: eng, open: desktop.OpenURL}
 	s.pool = documents.NewPool(s.dial, documentsIdle)
 	return s
 }
@@ -229,9 +230,9 @@ func (s *shower) openNewest(id string) error {
 	return nil
 }
 
-// serve has Nearhost's page serve the trees.
+// serve has Nearhost's page serve the trees and the media.
 func (s *shower) serve() {
-	proxy.SetDocuments(documents.NewHandler(s.table, s.pool.Open))
+	proxy.SetDocuments(documents.NewHandler(s.table, s.media, s.pool.Open))
 }
 
 // watch drops a server's client from the pool whenever the engine says

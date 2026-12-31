@@ -107,7 +107,7 @@ func TestReadAheadKeepsUpWithWriteTo(t *testing.T) {
 	var delay atomic.Int64
 	client, _ := sftpOver(t, f.dir, func() (io.Reader, io.WriteCloser) { return newDelayPipe(&delay) })
 	fsys := volumeFS{SFTPFS(client)}
-	f.h = NewHandler(f.table, func(context.Context, string) (FS, error) { return fsys, nil })
+	f.h = NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return fsys, nil })
 	// timed returns how long read takes from its call to start, with the
 	// delay on from there.
 	timed := func(read func(start func()) int64) time.Duration {
@@ -167,7 +167,7 @@ func TestSeekingADeepFileIsPrompt(t *testing.T) {
 	real := slow.lstat
 	slow.lstat = pinAbove(f.dir, real)
 	fsys := volumeFS{slow}
-	f.h = NewHandler(f.table, func(context.Context, string) (FS, error) { return fsys, nil })
+	f.h = NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return fsys, nil })
 	delay.Store(int64(25 * time.Millisecond))
 	defer delay.Store(0)
 	seek := func() time.Duration {

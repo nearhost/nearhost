@@ -58,7 +58,7 @@ func TestSwapBetweenCheckAndOpenOverSFTPIsMissing(t *testing.T) {
 	f := newFixture(t)
 	f.write(t, "notes/a.md", "# A")
 	client := inProcessSFTP(t, f.dir)
-	remote := NewHandler(f.table, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
+	remote := NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
 	swapBeforeOpen(t, f)
 	rec := httptest.NewRecorder()
 	remote.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/d/"+f.tree.ID+"/notes/a.md?raw", nil))
@@ -480,7 +480,7 @@ func TestUnreadableRootStillServes(t *testing.T) {
 	if tr.RootHandle != "" {
 		t.Fatalf("RootHandle of an unreadable root = %q, want none", tr.RootHandle)
 	}
-	h := NewHandler(tbl, func(context.Context, string) (FS, error) { return LocalFS{}, nil })
+	h := NewHandler(tbl, NewCollections(time.Now), func(context.Context, string) (FS, error) { return LocalFS{}, nil })
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/d/"+tr.ID+"/notes/a.md?raw", nil))
 	if rec.Code != 200 || rec.Body.String() != "# A" {
@@ -640,7 +640,7 @@ func TestSFTPOpenStopsTryingWhenTheRequestEnds(t *testing.T) {
 func TestChangingPage(t *testing.T) {
 	tbl := NewTable(time.Now)
 	tr := tbl.Add("apollo", "/srv/app", "claude", "plan.md")
-	h := NewHandler(tbl, func(context.Context, string) (FS, error) {
+	h := NewHandler(tbl, NewCollections(time.Now), func(context.Context, string) (FS, error) {
 		return fakeFS{err: &fs.PathError{Op: "open", Path: "/srv/app/plan.md", Err: ErrChanging}}, nil
 	})
 	rec := httptest.NewRecorder()
@@ -914,7 +914,7 @@ func TestSwapBetweenAnswersIsRefused(t *testing.T) {
 func TestDocumentThatShrinksOnceOpenIsChanging(t *testing.T) {
 	f := newFixture(t)
 	client := inProcessSFTP(t, f.dir)
-	f.h = NewHandler(f.table, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
+	f.h = NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
 	for _, name := range []string{"plan.md", "page.html"} {
 		f.write(t, name, strings.Repeat("words ", 100))
 		setSFTPCheckHook(t, func(stage string) {

@@ -37,7 +37,7 @@ func serveTree(t *testing.T) string {
 	tr := tbl.Add(docs.LocalServer, dir, "claude", "plan.md")
 	open := func(context.Context, string) (docs.FS, error) { return docs.LocalFS{}, nil }
 	t.Cleanup(func() { SetDocuments(nil) })
-	SetDocuments(docs.NewHandler(tbl, open))
+	SetDocuments(docs.NewHandler(tbl, docs.NewCollections(time.Now), open))
 	return "/d/" + tr.ID + "/"
 }
 
