@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.23.0](https://github.com/nearhost/nearhost/compare/v0.22.0...v0.23.0) (2026-12-31)
+
+
+### Features
+
+* **agentapi:** agents and scripts can send notifications ([#841](https://github.com/nearhost/nearhost/issues/841)) ([dfbe507](https://github.com/nearhost/nearhost/commit/dfbe507d825d1e36b5816a6e68b755c75c933158))
+* **cli:** nearhost notify ([#844](https://github.com/nearhost/nearhost/issues/844)) ([c632515](https://github.com/nearhost/nearhost/commit/c632515eb3fa0f5f1fd8cb34ddc4747b3a9b07f3))
+* **control:** routes for the app's notifications and push ([#842](https://github.com/nearhost/nearhost/issues/842)) ([eb81548](https://github.com/nearhost/nearhost/commit/eb81548fcb7e8f91cb6baae21b642278a1097dde))
+* **doctor:** check push notifications ([#847](https://github.com/nearhost/nearhost/issues/847)) ([10249d4](https://github.com/nearhost/nearhost/commit/10249d4efe4498e2adc8491a3028cc0c629a0963))
+* Nearhost notifies you of requests, problems and new projects ([#845](https://github.com/nearhost/nearhost/issues/845)) ([1cfc9ed](https://github.com/nearhost/nearhost/commit/1cfc9eddc964e0a02e92ead4159b0b9f00f9f6a6))
+* **notify:** encrypt and send one web push ([#839](https://github.com/nearhost/nearhost/issues/839)) ([97be542](https://github.com/nearhost/nearhost/commit/97be542b8523869e41dee62a7aca228195a6edab))
+* **notify:** notification records and their history ([#836](https://github.com/nearhost/nearhost/issues/836)) ([3b95f5b](https://github.com/nearhost/nearhost/commit/3b95f5b111604ce9e03e99a5fd65e3293219de3d))
+* **notify:** one service for sending, limits, mutes and retries ([#840](https://github.com/nearhost/nearhost/issues/840)) ([bee39f7](https://github.com/nearhost/nearhost/commit/bee39f7a40a8b864e3838b9c0a65374c10ce7a43))
+* **notify:** push keys, subscriptions and per-device settings ([#837](https://github.com/nearhost/nearhost/issues/837)) ([15c290d](https://github.com/nearhost/nearhost/commit/15c290d6c127b51eb9c0c74432ea1d2660cffc6f))
+* send notifications over HTTPS, in ntfy's format too ([#843](https://github.com/nearhost/nearhost/issues/843)) ([9fa3ac4](https://github.com/nearhost/nearhost/commit/9fa3ac449d025f294923a11b4cec3fd0c977df5d))
+* serve the web app's 0.4.0 ([#854](https://github.com/nearhost/nearhost/issues/854)) ([8977230](https://github.com/nearhost/nearhost/commit/8977230bca10387a5893e1b810d5eb2b00e3180d))
+* serve the web app's 0.4.0 beta: notifications on your phone and tablet ([#853](https://github.com/nearhost/nearhost/issues/853)) ([2acea2b](https://github.com/nearhost/nearhost/commit/2acea2bf8730b4d7e925f38e212112e930fce7e7))
+* **skill:** agents can notify you ([#848](https://github.com/nearhost/nearhost/issues/848)) ([ba43f15](https://github.com/nearhost/nearhost/commit/ba43f15f0cdbae15e38c9849bcefcd913263296e))
+* **tui:** list notifications ([#846](https://github.com/nearhost/nearhost/issues/846)) ([e62bc57](https://github.com/nearhost/nearhost/commit/e62bc572d720a18f2d1dc81ec96514806c6939ec))
+
+
+### Bug Fixes
+
+* keep a key typed after skipping the welcome box, and tell clients how a push ends ([#852](https://github.com/nearhost/nearhost/issues/852)) ([7c7bd5e](https://github.com/nearhost/nearhost/commit/7c7bd5edd6522bfd38088754d26e35f108cfd64c))
+* **notify:** fixes from the review of the whole ([#849](https://github.com/nearhost/nearhost/issues/849)) ([b37af48](https://github.com/nearhost/nearhost/commit/b37af48d8cae09f49f868c29d079798fb165eb99))
+
 ## [0.22.0](https://github.com/nearhost/nearhost/compare/v0.21.1...v0.22.0) (2026-12-18)
 
 
