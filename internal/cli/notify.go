@@ -82,7 +82,7 @@ time, and for all it writes. In a loop that reads its own standard input, add
 
   nearhost notify "Build done"
   nearhost notify "Backup failed" "Exit status 1" --priority high --app backup
-  log=$(make 2>&1) || echo "$log" | tail -n 20 |
+  log=$(make 2>&1) || printf '%s\n' "$log" | tail -n 20 |
     nearhost notify "Build failed" - --link https://example.com/builds
 
 It sends to a Nearhost on this machine, its own or one connected to it over
