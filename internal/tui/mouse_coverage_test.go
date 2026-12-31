@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -60,7 +61,7 @@ func shownKeys(m *Model) []footerItem {
 	case m.logView != nil:
 		return m.logFooterShown()
 	case m.showHelp:
-		return helpItems(helpGroups)
+		return helpItems(m.mainHelp())
 	}
 	return m.shownFooterItems(m.footerRoom())
 }
@@ -198,6 +199,12 @@ func formControls(t *testing.T, c *controls, f form) {
 			// The last look has keys alone.
 		default:
 			t.Errorf("no controls are known for step %d of the project form", f.step)
+		}
+	case *notificationsForm:
+		if !f.reading {
+			for _, n := range f.m.b.Inbox().Notifications {
+				c.list(notificationList, n.ID)
+			}
 		}
 	case *connectForm:
 		c.indexes(connectList, len(f.names))
@@ -339,6 +346,7 @@ func TestEveryControlIsTagged(t *testing.T) {
 	clear(seen)
 	t.Run("main", func(t *testing.T) {
 		f := newFake(t, sampleConfig())
+		f.inbox = inboxOf(note("1", "One", time.Minute))
 		m := sized(f)
 		for _, sel := range []string{homeKey, rowKey(rowServer, "mini"), rowKey(rowProject, "myapp"), rowKey(rowProject, "website")} {
 			m.selectRow(sel)
@@ -367,6 +375,28 @@ func TestEveryControlIsTagged(t *testing.T) {
 		checkTagged(t, "log view", m)
 		press(m, "?")
 		checkTagged(t, "log view help", m)
+	})
+
+	t.Run("notifications", func(t *testing.T) {
+		long, linked := note("1", "Tests failed", time.Minute), note("2", "Deployed", time.Hour)
+		long.Body = strings.Repeat("a long line of the log ", 20)
+		linked.Link = "https://ci.example/"
+		m, f := notesModel(t, long, linked)
+		press(m, "N")
+		checkTagged(t, "notifications", m)
+		press(m, "down")
+		checkTagged(t, "a notification with a link", m)
+		press(m, "up")
+		press(m, "enter")
+		checkTagged(t, "a whole notification", m)
+		press(m, "esc")
+		press(m, "down")
+		press(m, "space")
+		checkTagged(t, "a whole notification with a link", m)
+		m.form = nil
+		f.inbox = inboxOf()
+		press(m, "N")
+		checkTagged(t, "no notifications", m)
 	})
 
 	t.Run("server with grants", func(t *testing.T) {
@@ -600,7 +630,7 @@ func TestEveryControlIsTagged(t *testing.T) {
 	for kind := rowHome; kind <= rowDocs; kind++ {
 		want = append(want, fmt.Sprintf("row kind %d", kind))
 	}
-	for _, f := range append(keysOnlyForms, &connectForm{}, &serverForm{}, &projectForm{}) {
+	for _, f := range append(keysOnlyForms, &connectForm{}, &serverForm{}, &projectForm{}, &notificationsForm{}) {
 		want = append(want, fmt.Sprintf("%T", f))
 	}
 	for _, w := range want {

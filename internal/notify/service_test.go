@@ -396,7 +396,7 @@ func TestSameIDFromTwoSources(t *testing.T) {
 			w.send(Input{ID: id})
 			time.Sleep(time.Hour)
 			r := w.sendFrom(mini, Input{ID: id})
-			time.Sleep(maxAge - time.Minute)
+			time.Sleep(MaxAge - time.Minute)
 			w.wantResult(w.sendFrom(mini, Input{ID: id}), Result{ID: r.ID, Duplicate: true, Delivered: 1})
 		})
 	})

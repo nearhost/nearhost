@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -107,15 +108,28 @@ type helpGroup struct {
 // columns hold the first two and the last two: the mouse's long group sits
 // over the short nearhost one, so the help still fits 20 rows.
 var helpGroups = []helpGroup{
-	{"move · mouse", bindings([]footerItem{{"j/k", "up and down"}, {"h", "home"}, {"tab", "routes, rows"}, {"/", "filter by name"}, {"esc", "clear filter"},
+	{"move · mouse", bindings([]footerItem{{"j/k", "up and down"}, {"h/esc", "home, clear filter"}, {"tab", "routes, rows"}, {"/", "filter by name"},
 		{"drag", "copy text"}, {"2click", "copy a word"}, {"2click", "open a row"}, {"click", "open an address"},
 		{"wheel", "scroll or move"}})},
-	{"nearhost", bindings([]footerItem{{"n", "add project"}, {"p", "review request"}, {"A", "always allow"}, {"l", "full-screen log"}, {"?", "close help"}, {"q", "quit"}})},
+	{"nearhost", bindings([]footerItem{{"n", "add project"}, {"p", "review request"}, {"N", "notifications"}, {"A", "always allow"}, {"l", "full-screen log"}, {"?", "close help"}, {"q", "quit"}})},
 	{"project", bindings([]footerItem{{"enter", "start or stop"}, {"o", "open in browser"}, {"e", "edit"}, {"d", "remove"}, {"y", "copy advice"},
 		{"i", "show or hide ignored ports"},
 		{"r", "re-read .nearhostrc"}, {"a", "review .nearhostrc"}})},
 	{"server", bindings([]footerItem{{"s", "add server"}, {"r", "reconnect"}, {"c", "connect or drop"}, {"e", "edit"}, {"d", "remove"},
 		{"tab", "always allowed"}, {"enter", "collapse"}, {"x", "revoke or remove"}})},
+}
+
+// mainHelp are the main screen's keys that work: helpGroups, without N on a
+// core that lists no notifications.
+func (m *Model) mainHelp() []helpGroup {
+	if m.b.Inbox().Listed {
+		return helpGroups
+	}
+	groups := slices.Clone(helpGroups)
+	for i := range groups {
+		groups[i].keys = slices.DeleteFunc(slices.Clone(groups[i].keys), func(b key.Binding) bool { return b.Keys()[0] == "N" })
+	}
+	return groups
 }
 
 // helpKeyWidth is the width of the keys' column in the full help.
@@ -185,7 +199,7 @@ func helpRowsOf(groups []helpGroup, width int) int {
 }
 
 // fullHelp draws every key in columns, each as wide as its longest line.
-func (m *Model) fullHelp() string { return m.helpOf(helpGroups) }
+func (m *Model) fullHelp() string { return m.helpOf(m.mainHelp()) }
 
 // helpOf draws the keys of groups in columns.
 func (m *Model) helpOf(groups []helpGroup) string {

@@ -91,6 +91,40 @@ type fakeBackend struct {
 	trees     []documents.Tree
 	treeCalls []string
 	treeErr   error
+
+	// inbox is what Inbox gives. marks counts the calls to mark it all read,
+	// and markErr is the core's refusal of them.
+	inbox   Inbox
+	marks   int
+	markErr error
+}
+
+func (f *fakeBackend) Inbox() Inbox {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.inbox
+}
+
+// MarkNotificationsRead marks the inbox read, and puts it back when the
+// core refuses.
+func (f *fakeBackend) MarkNotificationsRead() func(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.marks++
+	before := f.inbox
+	f.inbox.Notifications = slices.Clone(before.Notifications)
+	for i := range f.inbox.Notifications {
+		f.inbox.Notifications[i].Read = true
+	}
+	f.inbox.Unread = 0
+	return func(context.Context) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.markErr != nil {
+			f.inbox = before
+		}
+		return f.markErr
+	}
 }
 
 func newFake(t testing.TB, cfg *config.Config) *fakeBackend {

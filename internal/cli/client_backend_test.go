@@ -14,6 +14,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/tui"
@@ -31,6 +32,11 @@ type mirrorCore struct {
 	actions []string
 	// answerErr is what the answers return.
 	answerErr error
+	// notes is the history, holdNotes holds it back while set, and
+	// noteFetches counts the times it was asked for.
+	notes       []notify.Notification
+	holdNotes   chan struct{}
+	noteFetches int
 	// info, when set, is what Info says; otherwise a core of the API this
 	// client speaks, of the release "test".
 	info *control.Info

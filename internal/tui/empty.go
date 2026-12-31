@@ -58,6 +58,9 @@ func (m *Model) emptyKeys() []footerItem {
 	if len(m.cfg.Servers) > 0 {
 		keys = append(keys, footerItem{"c", "connect server"})
 	}
+	if m.b.Inbox().Listed {
+		keys = append(keys, footerItem{"N", "notifications"})
+	}
 	return append(keys, footerItem{"?", "help"}, footerItem{"q", "quit"})
 }
 

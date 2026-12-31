@@ -12,10 +12,11 @@ import (
 	"time"
 )
 
-// The history holds this many records, none older than maxAge.
+// The history holds MaxRecords records, none older than MaxAge. A client that
+// keeps the list trims it by the same.
 const (
-	maxRecords = 500
-	maxAge     = 30 * 24 * time.Hour
+	MaxRecords = 500
+	MaxAge     = 30 * 24 * time.Hour
 )
 
 type fileData struct {
@@ -135,9 +136,9 @@ func sortNewestFirst(list []Notification) {
 // kept is records, newest first, without those over the history's age or
 // number.
 func (s *Store) kept(records []Notification) []Notification {
-	oldest := s.now().Add(-maxAge)
+	oldest := s.now().Add(-MaxAge)
 	// Those to drop are at the end.
-	n := min(len(records), maxRecords)
+	n := min(len(records), MaxRecords)
 	for n > 0 && records[n-1].Created.Before(oldest) {
 		n--
 	}

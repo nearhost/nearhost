@@ -538,6 +538,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.treeOpened(msg)
 	case treeRemovedMsg:
 		m.treeRemoved(msg)
+	case notifiedMsg:
+		return m, m.gotNotification(msg.n)
+	case notificationsReadMsg:
+		return m, m.notificationsRead(msg)
 	case passAnsweredMsg:
 		return m, m.passAnswered(msg)
 	case projectAddedMsg:

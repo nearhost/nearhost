@@ -98,14 +98,18 @@ func (m *Model) footerItems() []footerItem {
 			items = append(items, footerItem{"e", "edit"}, footerItem{"d", "remove"})
 		}
 	}
-	return append(items, footerItem{"l", "log"}, footerItem{"/", "filter"}, footerItem{"s", "server"},
-		footerItem{"n", "add"}, footerItem{"?", "help"}, footerItem{"q", "quit"})
+	items = append(items, footerItem{"l", "log"}, footerItem{"/", "filter"}, footerItem{"s", "server"},
+		footerItem{"n", "add"})
+	if m.b.Inbox().Listed {
+		items = append(items, footerItem{"N", "notifications"})
+	}
+	return append(items, footerItem{"?", "help"}, footerItem{"q", "quit"})
 }
 
 // minorKeys are the main screen's actions a narrow footer leaves out, the
 // first first; ? lists them all.
 var minorKeys = []footerItem{
-	{"q", "quit"}, {"n", "add"}, {"s", "server"}, {"enter", "collapse"},
+	{"N", "notifications"}, {"q", "quit"}, {"n", "add"}, {"s", "server"}, {"enter", "collapse"},
 	{"tab", "routes"}, {"tab", "always allowed"}, {"tab", "select"}, {"d", "remove"}, {"e", "edit"},
 }
 
@@ -380,6 +384,8 @@ func (m *Model) action(s string) tea.Cmd {
 		return load
 	case "p":
 		return m.nextAsked()
+	case "N":
+		m.openNotifications()
 	case "i":
 		// The routes with the keys show every route, so i would change
 		// nothing to be seen until they gave the keys back.

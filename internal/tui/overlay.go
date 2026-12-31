@@ -30,16 +30,33 @@ type boxed interface {
 	heading() heading
 }
 
-// formBox draws f, the open form, quit box or password box, in a box over
-// base, the screen drawn faint behind it: a terminal has no transparency, so
-// dimming is redrawing.
-func (m *Model) formBox(base string, f boxed) string {
-	w := boxWidth
+// viewer is a box that says which part of a body taller than its room is
+// shown: total is the body's lines, and room the lines there are for them.
+type viewer interface {
+	viewFrom(total, room int) int
+}
+
+// boxInner is the cells across inside f's box: the width of its lines.
+func (m *Model) boxInner(f boxed) int {
+	_, inner := m.boxWidths(f)
+	return inner
+}
+
+// boxWidths are the width of f's box and of the lines inside it.
+func (m *Model) boxWidths(f boxed) (w, inner int) {
+	w = boxWidth
 	if wf, ok := f.(wideForm); ok && wf.wide() {
 		w = wideBoxWidth
 	}
 	w = min(w, m.width-4)
-	inner := w - 6 // the edges, and two cells of space inside each
+	return w, w - 6 // the edges, and two cells of space inside each
+}
+
+// formBox draws f, the open form, quit box or password box, in a box over
+// base, the screen drawn faint behind it: a terminal has no transparency, so
+// dimming is redrawing.
+func (m *Model) formBox(base string, f boxed) string {
+	w, inner := m.boxWidths(f)
 	body := f.lines(inner)
 	hd := f.heading()
 	title := styleTitle.Render(hd.title)
@@ -76,6 +93,9 @@ func (m *Model) formBox(base string, f boxed) string {
 	var bar []string
 	if len(body) > room && room > 0 {
 		from := min(max(selectedLine(body)+scrollMargin-room+1, 0), len(body)-room)
+		if v, ok := f.(viewer); ok {
+			from = v.viewFrom(len(body), room)
+		}
 		bar = scrollbarOf(from, room, len(body), room)
 		body = body[from : from+room]
 	}
