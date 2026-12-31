@@ -125,7 +125,7 @@ func openedAt(f *os.File, p string) bool {
 	if err != nil {
 		return false
 	}
-	if sameOpened(runtime.GOOS, opened, p) {
+	if sameOpened(runtime.GOOS, opened, p, caseSensitive(f)) {
 		return true
 	}
 	if runtime.GOOS != "windows" {
@@ -137,7 +137,7 @@ func openedAt(f *os.File, p string) bool {
 	// folder the drive leads to, by putting another in its place.
 	vol := filepath.VolumeName(p)
 	root := rootHandlePath(vol + `\`)
-	return vol != "" && root != "" && sameOpened("windows", opened, onDrive(root, p[len(vol):]))
+	return vol != "" && root != "" && sameOpened("windows", opened, onDrive(root, p[len(vol):]), true)
 }
 
 // onDrive returns the path rest, from a drive's root down, on the drive whose
@@ -154,28 +154,50 @@ const dataVolume = "/System/Volumes/Data"
 // p, a resolved path. On Linux it must be p exactly, so the " (deleted)" that
 // /proc adds for a file since deleted makes it another.
 //
-// macOS and Windows give the path as stored, which on most of their volumes
-// may differ from p in case, and on macOS in Unicode form, so there those
-// don't count. Where a volume or a folder does tell case apart, a
-// case-sensitive macOS volume or a Windows folder marked so, a file whose
-// path differs from p in no more than that passes for the one at p.
+// macOS gives the path as stored, where p may have another Unicode form, which
+// never counts, and another case, which counts when sensitive is set: the
+// file's volume tells case apart, so that is another file.
+//
+// Windows gives the path as stored too, and so does its RealPath, so there
+// only the drive or the share may differ in case. Were case let pass where it
+// tells folders apart, a file in "media" would pass for one in "Media" once
+// Media was swapped for a link to it.
 //
 // Windows gives a file opened through a junction or a volume mounted in a
 // folder by its resolved path, which isn't p. RealPath gives no such p: it
 // fails with ENOTDIR at the junction or the mounted folder.
-func sameOpened(goos, opened, p string) bool {
+func sameOpened(goos, opened, p string, sensitive bool) bool {
 	switch goos {
 	case "windows":
-		return strings.EqualFold(slashed(goos, opened), strings.ReplaceAll(p, `\`, "/"))
+		vol, rest := cutVolume(slashed(goos, opened))
+		pvol, prest := cutVolume(strings.ReplaceAll(p, `\`, "/"))
+		return strings.EqualFold(vol, pvol) && rest == prest
 	case "darwin":
 		opened, p = norm.NFC.String(opened), norm.NFC.String(p)
-		if strings.EqualFold(opened, p) {
+		same := strings.EqualFold
+		if sensitive {
+			same = func(a, b string) bool { return a == b }
+		}
+		if same(opened, p) {
 			return true
 		}
 		rest, ok := strings.CutPrefix(p, dataVolume+"/")
-		return ok && strings.EqualFold(opened, "/"+rest)
+		return ok && same(opened, "/"+rest)
 	}
 	return opened == p
+}
+
+// cutVolume splits p, a Windows path in slash form, after its drive, C:, or its
+// share, //server/share.
+func cutVolume(p string) (vol, rest string) {
+	n := min(len("C:"), len(p))
+	if share, ok := strings.CutPrefix(p, "//"); ok {
+		n = len(p)
+		if parts := strings.SplitN(share, "/", 3); len(parts) == 3 {
+			n -= len("/" + parts[2])
+		}
+	}
+	return p[:n], p[n:]
 }
 
 // openedBelowRoot returns the path below root of the open file f, which was

@@ -227,7 +227,8 @@ func (s *Server) mediaRequest(w http.ResponseWriter, r *http.Request) {
 			s.mu.Unlock()
 			serving := s.opts.Media.ReshowMedia(rec.served)
 			s.mu.Lock()
-			if !serving {
+			// Another repeat may have found it removed meanwhile.
+			if !serving || rec.removed {
 				rec.removed, again = true, true
 				continue
 			}

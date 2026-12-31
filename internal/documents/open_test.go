@@ -787,22 +787,37 @@ func TestCompareOpenedGivesTheFirstFailure(t *testing.T) {
 // it in an order a test chooses: before runs ahead of the nth lookup of one of
 // them, and may wait for others to be answered.
 type lookGate struct {
+	// held is a lookup the check doesn't make until those that wait for it
+	// are answered, which is how it keeps the order from happening.
+	held string
+
 	mu       sync.Mutex
 	answered map[string]int
 	asked    map[string]int
+	// missed is set when a lookup went ahead of one it was to follow, so the
+	// order was not replayed.
+	missed bool
 }
 
-// answeredBy waits until the nth lookup of name is answered. A check that
-// doesn't ask for it before the lookup that waits would wait for ever, so it
-// gives up soon. Giving up early only makes the replay a weaker one.
+// answeredBy waits until the nth lookup of name is answered. It gives up in
+// the end, as another check may never ask for it before the lookup that waits.
 func (g *lookGate) answeredBy(name string, n int) {
-	for end := time.Now().Add(100 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
+	limit := time.Second
+	if name == g.held {
+		limit = 100 * time.Millisecond // it is always waited out
+	}
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		g.mu.Lock()
 		done := g.answered[name] >= n
 		g.mu.Unlock()
 		if done {
 			return
 		}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if name != g.held || g.asked[name] > 0 {
+		g.missed = true
 	}
 }
 
@@ -814,12 +829,14 @@ func TestSwapBetweenAnswersIsRefused(t *testing.T) {
 	const above, notes, file = "above", "notes", "file"
 	for _, tc := range []struct {
 		name string
+		held string // see lookGate
 		// before and after run around the nth lookup of an element, which
 		// gives their error.
 		before, after func(g *lookGate, swap func() error, what string, n int) error
 	}{
 		{
 			name: "the file is answered before the folders",
+			held: file,
 			before: func(g *lookGate, swap func() error, what string, n int) error {
 				switch {
 				case what == above && n == 1:
@@ -855,7 +872,8 @@ func TestSwapBetweenAnswersIsRefused(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		// replay reports whether the answers came in the order.
+		replay := func(t *testing.T) bool {
 			dir, p := openTree(t)
 			client := inProcessSFTP(t, dir)
 			real := SFTPFS(client).(sftpFS).lstat
@@ -880,7 +898,7 @@ func TestSwapBetweenAnswersIsRefused(t *testing.T) {
 				return nil
 			}
 			whats := map[string]string{serverPath(dir): above, serverPath(dir) + "/notes": notes, serverPath(p): file}
-			g := &lookGate{answered: map[string]int{}, asked: map[string]int{}}
+			g := &lookGate{held: tc.held, answered: map[string]int{}, asked: map[string]int{}}
 			err := checkOpened(t, client, p, func(name string) (fs.FileInfo, error) {
 				what := whats[name]
 				if what == "" {
@@ -907,6 +925,19 @@ func TestSwapBetweenAnswersIsRefused(t *testing.T) {
 			if !errors.Is(err, errMoved) && !errors.Is(err, errChanged) {
 				t.Errorf("err = %v, want the file outside refused", err)
 			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			return !g.missed
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			// A slow machine can miss the order, and then the check was put
+			// to a weaker test.
+			for range 5 {
+				if replay(t) {
+					return
+				}
+			}
+			t.Error("the answers never came in the order")
 		})
 	}
 }
@@ -943,20 +974,31 @@ func TestSameOpened(t *testing.T) {
 		{"linux", "/outside/hero.png", "/a/hero.png", false},
 		{"linux", decomposed, composed, false},
 		{"darwin", "/A/hero.png", "/a/Hero.png", true},
+		{"darwin, case-sensitive", "/a/hero.png", "/a/hero.png", true},
+		{"darwin, case-sensitive", "/A/hero.png", "/a/hero.png", false},
+		{"darwin, case-sensitive", decomposed, composed, true},
+		{"darwin, case-sensitive", "/Users/x/hero.png", "/System/Volumes/Data/Users/x/hero.png", true},
+		{"darwin, case-sensitive", "/Users/X/hero.png", "/System/Volumes/Data/Users/x/hero.png", false},
 		{"darwin", decomposed, composed, true},
 		{"darwin", "/a/other.png", "/a/hero.png", false},
 		{"darwin", "/Users/x/hero.png", "/System/Volumes/Data/Users/x/hero.png", true},
 		{"darwin", "/Users/y/hero.png", "/System/Volumes/Data/Users/x/hero.png", false},
 		{"darwin", "/System/Volumes/Data/Users/x/hero.png", "/Users/x/hero.png", false},
-		{"windows", `\\?\C:\a\hero.png`, "C:/a/Hero.PNG", true},
+		{"windows", `\\?\C:\a\hero.png`, "c:/a/hero.png", true},
+		{"windows", `\\?\C:\a\hero.png`, "C:/a/Hero.PNG", false},
+		{"windows", `\\?\C:\media\hero.png`, "C:/Media/hero.png", false},
 		{"windows", `\\?\C:\outside\hero.png`, "C:/a/hero.png", false},
 		{"windows", `\\?\UNC\srv\share\hero.png`, "//srv/share/hero.png", true},
+		{"windows", `\\?\UNC\SRV\Share\hero.png`, "//srv/share/hero.png", true},
+		{"windows", `\\?\UNC\srv\share\Hero.png`, "//srv/share/hero.png", false},
+		{"windows", `\\?\UNC\srv\other\hero.png`, "//srv/share/hero.png", false},
 		{"windows", `\\?\D:\work\a\hero.png`, "Z:/a/hero.png", false},
 		{"windows", `\\?\D:\work\a\hero.png`, onDrive(`\\?\D:\work`, "/a/hero.png"), true},
 		{"windows", `\\?\D:\work\outside\hero.png`, onDrive(`\\?\D:\work`, "/a/hero.png"), false},
 		{"windows", `\\?\D:\a\hero.png`, onDrive(`\\?\D:\`, "/a/hero.png"), true},
 	} {
-		if got := sameOpened(tc.goos, tc.opened, tc.p); got != tc.want {
+		goos, _, sensitive := strings.Cut(tc.goos, ", ")
+		if got := sameOpened(goos, tc.opened, tc.p, sensitive); got != tc.want {
 			t.Errorf("sameOpened(%s, %q, %q) = %v", tc.goos, tc.opened, tc.p, got)
 		}
 	}

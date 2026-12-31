@@ -79,18 +79,15 @@ func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request, server stri
 		return err
 	}
 	real, err := fsys.RealPath(ctx, f.Path)
-	if errors.Is(err, syscall.ENOTDIR) {
-		return fs.ErrNotExist
-	}
 	if err != nil {
-		return err
+		return throughFile(err)
 	}
 	if path.Clean(real) != path.Clean(f.Path) {
 		return fs.ErrNotExist
 	}
 	info, err := fsys.Stat(ctx, real)
 	if err != nil {
-		return err
+		return throughFile(err)
 	}
 	name := path.Base(real)
 	if _, ok := MediaKindOf(name); !ok || strings.HasPrefix(name, ".") || !info.Mode().IsRegular() {
@@ -103,7 +100,7 @@ func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request, server stri
 	// above. OpenAt answers for the file it opened: the one at real, or none.
 	file, err := fsys.OpenAt(ctx, real)
 	if err != nil {
-		return err
+		return throughFile(err)
 	}
 	defer file.Close()
 	if info, err = file.Stat(); err != nil {
@@ -117,4 +114,13 @@ func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request, server stri
 		csp = svgCSP
 	}
 	return streamCSP(w, r, file, assetTypes[ext], csp)
+}
+
+// throughFile gives fs.ErrNotExist for err when a folder of the path is a file
+// now (ENOTDIR), so what was below it is missing, and any other err as it is.
+func throughFile(err error) error {
+	if errors.Is(err, syscall.ENOTDIR) {
+		return fs.ErrNotExist
+	}
+	return err
 }

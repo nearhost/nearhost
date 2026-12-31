@@ -41,6 +41,8 @@ type fakeMediaShower struct {
 	onResolve, onServing func()
 	// onServed, when set, runs once ServedMedia has its answer.
 	onServed func()
+	// onReshown, when set, runs once ReshowMedia has its answer.
+	onReshown func()
 	// served are the requesters ServedMedia was asked about.
 	served []string
 }
@@ -113,6 +115,9 @@ func (f *fakeMediaShower) ReshowMedia(id string) bool {
 	f.reshown = append(f.reshown, id)
 	f.mu.Unlock()
 	served, _ := f.table.Touch(id)
+	if f.onReshown != nil {
+		f.onReshown()
+	}
 	return served
 }
 
@@ -723,6 +728,25 @@ func TestMediaOpenedAgainAfterItsRemoval(t *testing.T) {
 	st, out := e.show(t, mediaBody("claude-code", "", "/srv/a.png"))
 	if st != 202 || out["url"] != nil || len(e.ms.showed()) != 2 {
 		t.Fatalf("with no grant: %d %v", st, out)
+	}
+}
+
+// A repeat whose collection goes just after it was found served, which another
+// repeat then notices, isn't given the dead link either.
+func TestMediaRemovedAsARepeatIsAnswered(t *testing.T) {
+	e := newMediaServer(t, true)
+	e.grant()
+	body := mediaBody("claude-code", goodToken, "/srv/a.png")
+	_, first := e.show(t, body)
+	var other map[string]any
+	e.ms.onReshown = func() {
+		e.ms.onReshown = nil
+		e.ms.table.Remove(e.ms.table.List("")[0].ID)
+		_, other = e.show(t, body)
+	}
+	st, out := e.show(t, body)
+	if st != 201 || out["url"] == first["url"] || out["url"] != other["url"] || len(e.ms.table.List("")) != 1 {
+		t.Fatalf("%d %v, the other %v, first %v", st, out, other, first)
 	}
 }
 

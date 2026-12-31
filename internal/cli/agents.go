@@ -660,7 +660,8 @@ func (a *agents) pruneServed(keep []string) {
 }
 
 // servedChanged has the core's clients fetch the state again, as media is no
-// longer served, or was shown again.
+// longer served, or was shown again. The terminal's client fetches it every
+// second anyway (refreshEvery), and takes no notice of this.
 func (a *agents) servedChanged() {
 	if a.src == nil {
 		return
