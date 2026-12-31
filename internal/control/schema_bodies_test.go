@@ -149,7 +149,7 @@ func TestProblemComponentMatchesItsJSON(t *testing.T) {
 	m.Level = report.Error
 	m.Code = report.Unexpected
 	rec := httptest.NewRecorder()
-	report.WriteProblemExt(rec, m, 409, map[string]any{"ended": true, "allowNotSaved": true}, []*report.Message{fullMessage(t)})
+	report.WriteProblemExt(rec, m, 409, map[string]any{"ended": true, "allowNotSaved": true, "collection": "c1"}, []*report.Message{fullMessage(t)})
 	got := keysOf(t, rec.Body.Bytes())
 	if want := propertyNames(schema); !slices.Equal(got, want) {
 		t.Errorf("a problem body has %v, the schema has %v", got, want)

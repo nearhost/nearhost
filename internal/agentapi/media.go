@@ -34,7 +34,8 @@ type MediaShower interface {
 	// its ID and address, and whether it tried to open it. A set of files
 	// served already for its requester keeps its ID and takes c's text and
 	// order, except that each of RequesterUnknown's gets a new ID, as any
-	// tool can call itself that and would rewrite another's page. Its error wraps ErrNoPage as Shower.Show's does.
+	// tool can call itself that and would rewrite another's page. Its error
+	// wraps ErrNoPage as Shower.Show's does.
 	ShowMedia(ctx context.Context, c documents.Collection) (id, url string, opened bool, err error)
 }
 
@@ -136,6 +137,9 @@ type mediaRecord struct {
 	showing
 	// served is the ID of the collection it opened as.
 	served string
+	// removed is set once the collection was found to be no longer served by
+	// a repeat, which this record doesn't answer then.
+	removed bool
 }
 
 // showingMedia reports whether this server shows media.

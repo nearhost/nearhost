@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path"
 	"path/filepath"
@@ -18,7 +19,8 @@ import (
 )
 
 // mediaLookups is how many of a request's files are looked for at once. Each
-// takes two round trips to a server, so 50 files take eight.
+// takes several round trips to a server, most of them to open the file, and 50
+// files take four times those of one.
 const mediaLookups = 16
 
 // ResolveMedia finds the media files at paths on origin's machine, with their
@@ -84,6 +86,13 @@ func findMediaFile(ctx context.Context, fsys documents.FS, local bool, p string)
 	}
 	real, err := fsys.RealPath(ctx, p)
 	if err != nil {
+		// On Windows, RealPath stops at a junction or a volume mounted in a
+		// folder with ENOTDIR, as if it were a file, and Stat goes through it.
+		if local && errors.Is(err, syscall.ENOTDIR) {
+			if _, err := fsys.Stat(ctx, p); err == nil {
+				return f, badMedia(p, linkedFolder), nil
+			}
+		}
 		problem, err = unreadMedia(ctx, local, p, err)
 		return f, problem, err
 	}
@@ -107,21 +116,35 @@ func findMediaFile(ctx context.Context, fsys documents.FS, local bool, p string)
 		not := agentapi.NotMedia(p)
 		return f, &not, nil
 	}
-	if local {
-		// The served address opens the file this way too, and answers that it
-		// is missing when the system gives the opened file another path.
-		opened, err := fsys.OpenAt(ctx, real)
-		if errors.Is(err, fs.ErrNotExist) {
-			return f, badMedia(p, "is reached through a junction or a mounted folder, which Nearhost can't serve from. Give the path it leads to."), nil
-		}
-		if err != nil {
+	// Opened as the served address opens it, so a file that can't be read, or
+	// that the address would answer is missing, is refused before the user is
+	// asked.
+	opened, err := fsys.OpenAt(ctx, real)
+	switch {
+	case err == nil:
+		opened.Close()
+	case errors.Is(err, documents.ErrChanging):
+		// It was opened, and is still being written.
+	case errors.Is(err, fs.ErrNotExist):
+		// Gone since, or the system gives the opened file another path.
+		if _, err := fsys.Stat(ctx, real); err != nil {
 			problem, err = unreadMedia(ctx, local, p, err)
 			return f, problem, err
 		}
-		opened.Close()
+		if local {
+			return f, badMedia(p, linkedFolder), nil
+		}
+		return f, unreadable(p, "Nearhost couldn't read "), nil
+	default:
+		problem, err = unreadMedia(ctx, local, p, err)
+		return f, problem, err
 	}
 	return documents.MediaFile{Name: name, Kind: kind, Path: real}, nil, nil
 }
+
+// linkedFolder is why a file on this machine that is there isn't served, as
+// the end of a sentence.
+const linkedFolder = "is reached through a junction or a mounted folder, which Nearhost can't serve from. Give the path it leads to."
 
 // badMediaName is why no file called name is served, as the end of a sentence,
 // or "" when one can be: its address would only answer 404.
@@ -178,13 +201,20 @@ func (s *shower) ServingMedia(id string) bool {
 
 // ShowMedia serves c, opens its page in the laptop's browser when the core
 // opens links, and returns its ID and address, and whether it tried to open
-// it. As for Show, a browser that fails to open fails nothing.
+// it. As for Show, a browser that fails to open fails nothing. A server may
+// have been removed since the agent asked, and then nothing is served.
 func (s *shower) ShowMedia(_ context.Context, c documents.Collection) (id, url string, opened bool, err error) {
 	eng, base, err := s.page()
 	if err != nil {
 		return "", "", false, noPage{err}
 	}
 	id = s.media.Add(c).ID
+	// Looked up after the Add: the prune that follows a removal ends what was
+	// added before it, and a removal before the Add is seen here.
+	if _, ok := eng.Config().Server(c.Server); !ok {
+		s.media.Remove(id)
+		return "", "", false, fmt.Errorf("%s was removed from Nearhost", c.Server)
+	}
 	url = documents.MediaURL(base, id)
 	return id, url, s.openShown(eng, url), nil
 }

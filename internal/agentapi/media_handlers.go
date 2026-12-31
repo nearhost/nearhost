@@ -200,14 +200,15 @@ func (s *Server) mediaRequest(w http.ResponseWriter, r *http.Request) {
 	s.currentMedia(o) // forgets what is no longer served
 	s.mu.Lock()
 	s.sweepShowsLocked()
-	for waited := false; may.open; {
+	for again := false; may.open; {
 		rec := s.reopenMediaLocked(ask)
-		if rec == nil && !waited {
+		if rec == nil && !again {
 			break
 		}
 		if rec == nil {
-			// The one it waited for failed, so this one shows the files
-			// itself, if it still may.
+			// The one it waited for failed, or what it was to reopen is no
+			// longer served, so this one shows the files itself, if it
+			// still may.
 			s.mu.Unlock()
 			if may, err = s.mediaAccess(o, req, files); err != nil {
 				fail(w, http.StatusInternalServerError, failed(report.AgentGrantsFailed, err))
@@ -215,10 +216,18 @@ func (s *Server) mediaRequest(w http.ResponseWriter, r *http.Request) {
 			}
 			s.mu.Lock()
 			s.sweepShowsLocked()
-			waited = false
+			again = false
 			continue
 		}
 		if !rec.opening {
+			// ServingMedia is asked without s.mu held.
+			s.mu.Unlock()
+			serving := s.opts.Media.ServingMedia(rec.served)
+			s.mu.Lock()
+			if !serving {
+				rec.removed, again = true, true
+				continue
+			}
 			out := s.viewMediaLocked(rec, false)
 			s.mu.Unlock()
 			reply(w, http.StatusCreated, out)
@@ -230,7 +239,7 @@ func (s *Server) mediaRequest(w http.ResponseWriter, r *http.Request) {
 			s.mu.Unlock()
 			return
 		}
-		waited = true
+		again = true
 	}
 	// Past maxFreeOpens the user is asked, as for documents.
 	if !may.open || s.freeOpensLocked(o) >= maxFreeOpens {
@@ -304,10 +313,11 @@ func (s *Server) addMediaLocked(ask MediaRequest, prompted bool, granted string)
 
 // reopenMediaLocked is the request like ask, with the same text and order,
 // that reopenableLocked says answers it, or nil. One with other text or
-// another order is shown again, as that changes the collection's page.
+// another order is shown again, as that changes the collection's page, and so
+// is one whose collection was removed.
 func (s *Server) reopenMediaLocked(ask MediaRequest) *mediaRecord {
 	for _, r := range s.media {
-		if r.Origin == ask.Origin && r.Requester == ask.Requester && r.Title == ask.Title && slices.Equal(r.Files, ask.Files) && s.reopenableLocked(&r.showing) {
+		if r.Origin == ask.Origin && r.Requester == ask.Requester && r.Title == ask.Title && slices.Equal(r.Files, ask.Files) && !r.removed && s.reopenableLocked(&r.showing) {
 			return r
 		}
 	}

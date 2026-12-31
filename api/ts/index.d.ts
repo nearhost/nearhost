@@ -1512,6 +1512,8 @@ export interface components {
             ended?: boolean;
             /** @description Set on a failed answer of `always` when the grant could not be saved. */
             allowNotSaved?: boolean;
+            /** @description Set on a failed answer to a media request that served the files all the same, with `allowNotSaved`. The id of their collection. */
+            collection?: string;
             warnings?: components["schemas"]["Message"][];
         };
         /** @description An error, a warning or a notice, with its code and how to fix it. */
@@ -1942,11 +1944,11 @@ export interface components {
         /**
          * @description What an envelope carries: an engine event; a request that waits for
          *     the user's answer; that an approval waits no longer; a passthrough
-         *     opened without asking; a document or media shown without asking; a reset,
-         *     after which the client fetches again what `GET /v1/events` says; a
-         *     config, sent after a new config was applied or a collection of media
-         *     is no longer served, after which it fetches the state again; a notification, new or updated; or that
-         *     notifications were read.
+         *     opened without asking; a document or media shown without asking; a
+         *     reset, after which the client fetches again what `GET /v1/events`
+         *     says; a config, sent after a new config was applied or a collection
+         *     of media is no longer served, after which it fetches the state again;
+         *     a notification, new or updated; or that notifications were read.
          * @enum {string}
          */
         EnvelopeKind: "event" | "approval" | "ended" | "opened" | "shown" | "reset" | "config" | "notification" | "read";

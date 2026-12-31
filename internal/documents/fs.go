@@ -154,8 +154,9 @@ const dataVolume = "/System/Volumes/Data"
 // case-sensitive macOS volume or a Windows folder marked so, a file whose
 // path differs from p in no more than that passes for the one at p.
 //
-// A Windows path through a junction or a volume mounted in a folder, which
-// RealPath leaves as it is, is given resolved and so isn't p.
+// Windows gives a file opened through a junction or a volume mounted in a
+// folder by its resolved path, which isn't p. RealPath gives no such p: it
+// fails with ENOTDIR at the junction or the mounted folder.
 func sameOpened(goos, opened, p string) bool {
 	switch goos {
 	case "windows":

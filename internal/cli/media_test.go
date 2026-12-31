@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -180,7 +181,9 @@ type answerFS struct {
 	files  fstest.MapFS // by path without the leading slash
 	links  map[string]string
 	err    error // what every call gives, when set
-	openAt error
+	realAt error // what RealPath gives, when set
+	openAt error // what OpenAt gives, when set
+	onOpen func()
 	delay  time.Duration
 
 	mu            sync.Mutex
@@ -209,6 +212,9 @@ func (f *answerFS) RealPath(ctx context.Context, p string) (string, error) {
 	if err := f.call(ctx); err != nil {
 		return "", err
 	}
+	if f.realAt != nil {
+		return "", f.realAt
+	}
 	if to, ok := f.links[p]; ok {
 		p = to
 	}
@@ -225,7 +231,20 @@ func (f *answerFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 	return f.files.Stat(strings.TrimPrefix(p, "/"))
 }
 
-func (f *answerFS) OpenAt(context.Context, string) (documents.File, error) { return nil, f.openAt }
+func (f *answerFS) OpenAt(ctx context.Context, _ string) (documents.File, error) {
+	if err := f.call(ctx); err != nil {
+		return nil, err
+	}
+	if f.onOpen != nil {
+		f.onOpen()
+	}
+	return closedFile{}, f.openAt
+}
+
+// closedFile is an open file that is only ever closed.
+type closedFile struct{ documents.File }
+
+func (closedFile) Close() error { return nil }
 
 // onServer has every server of s read through fsys.
 func onServer(t *testing.T, s *shower, fsys documents.FS) {
@@ -278,6 +297,8 @@ func TestResolveMediaAtOnce(t *testing.T) {
 	}
 	if took := time.Since(started); took > 2*time.Second {
 		t.Errorf("took %v, want 2s at most", took)
+	} else {
+		t.Logf("took %v", took)
 	}
 	if slow.most > mediaLookups {
 		t.Errorf("%d calls at once, want %d at most", slow.most, mediaLookups)
@@ -316,11 +337,41 @@ func TestResolveMediaFailsWhole(t *testing.T) {
 // A file on this machine that the served address would answer as missing, by
 // the handler's own check, is refused when it is asked for.
 func TestResolveMediaRefusesWhatTheHandlerWould(t *testing.T) {
-	fsys := &answerFS{files: fstest.MapFS{"C:/j/a.png": {}}, openAt: &fs.PathError{Op: "open", Path: "/C:/j/a.png", Err: fs.ErrNotExist}}
-	_, err := findMedia(context.Background(), fsys, true, []string{"/C:/j/a.png"})
-	bad := mediaProblems(t, err)
-	if len(bad) != 1 || bad[0].Code != report.AgentNotMedia || !strings.Contains(bad[0].Why, "junction") {
-		t.Fatalf("problems %+v", bad)
+	const p = "/C:/j/a.png"
+	gone := &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
+	const junction, isntThere = "a.png is reached through a junction or a mounted folder, which Nearhost can't serve from. Give the path it leads to.", "a.png isn't there."
+	there, none := fstest.MapFS{"C:/j/a.png": {}}, fstest.MapFS{}
+	deleted := &answerFS{files: fstest.MapFS{"C:/j/a.png": {}}, openAt: gone}
+	deleted.onOpen = func() { delete(deleted.files, "C:/j/a.png") }
+	for _, tc := range []struct {
+		name  string
+		fsys  *answerFS
+		local bool
+		want  agentapi.MediaProblem
+	}{
+		// filepath.EvalSymlinks stops with a bare ENOTDIR at a junction or a
+		// volume mounted in a folder, which os.Stat follows.
+		{"a junction", &answerFS{files: there, realAt: syscall.ENOTDIR}, true, agentapi.MediaProblem{Path: p, Code: report.AgentNotMedia, Why: junction}},
+		{"a path through a file", &answerFS{files: none, realAt: syscall.ENOTDIR}, true, agentapi.MediaProblem{Path: p, Code: report.AgentMediaNotThere, Why: isntThere}},
+		{"opened as another path", &answerFS{files: there, openAt: gone}, true, agentapi.MediaProblem{Path: p, Code: report.AgentNotMedia, Why: junction}},
+		{"deleted before it is opened", deleted, true, agentapi.MediaProblem{Path: p, Code: report.AgentMediaNotThere, Why: isntThere}},
+		{"on a server, not the file at its path", &answerFS{files: there, openAt: gone}, false, agentapi.MediaProblem{Path: p, Code: report.AgentNotMedia, Why: "Nearhost couldn't read a.png."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := findMedia(context.Background(), tc.fsys, tc.local, []string{p})
+			if bad := mediaProblems(t, err); len(bad) != 1 || bad[0] != tc.want {
+				t.Fatalf("problems %+v, want %+v", bad, tc.want)
+			}
+		})
+	}
+}
+
+// A file on a server that is still being written can be read, so it is no
+// problem of the request.
+func TestResolveMediaStillBeingWritten(t *testing.T) {
+	fsys := &answerFS{files: fstest.MapFS{"a.mp4": {}}, openAt: &fs.PathError{Op: "open", Path: "/a.mp4", Err: documents.ErrChanging}}
+	if files, err := findMedia(context.Background(), fsys, false, []string{"/a.mp4"}); err != nil || len(files) != 1 {
+		t.Fatalf("%v, %v", files, err)
 	}
 }
 
@@ -355,7 +406,7 @@ func TestShowMediaOpensThePageOnce(t *testing.T) {
 			if _, _, _, err := s.ShowMedia(context.Background(), c); !errors.Is(err, agentapi.ErrNoPage) || len(s.media.List("")) != 0 {
 				t.Fatalf("with no engine: %v", err)
 			}
-			e := engine.New(&config.Config{Network: tc.network}, engine.Options{HTTPSPort: 8443, WebPort: 6327})
+			e := engine.New(&config.Config{Servers: mini, Network: tc.network}, engine.Options{HTTPSPort: 8443, WebPort: 6327})
 			s.eng.Store(e)
 			base, err := e.PageURL()
 			if err != nil {
@@ -682,6 +733,52 @@ func TestPruneRemovesMedia(t *testing.T) {
 	}
 	if dropped.n.Load() != 1 || published() != 1 {
 		t.Errorf("%d clients dropped, %d published, want 1 of each", dropped.n.Load(), published())
+	}
+}
+
+// A server removed while its request waits shows nothing when the user then
+// allows it, and Always allow saves no grant for it.
+func TestMediaOfARemovedServerIsntShown(t *testing.T) {
+	for _, answer := range []string{"yes", "always"} {
+		t.Run(answer, func(t *testing.T) {
+			a, o, _ := mediaAgents(t, &config.Config{Servers: mini})
+			var opened []string
+			a.docs.open = func(url string) error {
+				opened = append(opened, url)
+				return nil
+			}
+			c := mediaCollection("mini", "claude-code", "Heroes", "/a.png")
+			if _, _, _, err := a.docs.ShowMedia(context.Background(), c); err != nil {
+				t.Fatalf("while it is there: %v", err)
+			}
+			opened = nil
+
+			onServer(t, a.docs, &answerFS{files: fstest.MapFS{"b.png": {}}})
+			mini, ok := a.forward("mini")
+			if !ok {
+				t.Fatal("no forward for mini")
+			}
+			status, out := postAgentJSON(t, mini, "/v1/media", `{"files": [{"path": "/b.png"}], "requester": "claude-code", "session": "s1"}`)
+			id, _ := out["id"].(string)
+			if status != 202 || id == "" {
+				t.Fatalf("ask: %d %v", status, out)
+			}
+			gone := &config.Config{}
+			if err := o.eng.Apply(context.Background(), gone); err != nil {
+				t.Fatal(err)
+			}
+			a.prune("", gone)
+			collection, err := o.AnswerMedia(context.Background(), id, answer)
+			if err == nil || collection != "" || !strings.Contains(err.Error(), "mini was removed from Nearhost") {
+				t.Fatalf("answered %q, %v", collection, err)
+			}
+			if len(a.media("")) != 0 || len(opened) != 0 {
+				t.Errorf("serving %+v, opened %v", a.media(""), opened)
+			}
+			if st := o.State(); len(st.Grants) != 0 || len(st.Approvals) != 0 {
+				t.Errorf("grants %+v, approvals %+v", st.Grants, st.Approvals)
+			}
+		})
 	}
 }
 

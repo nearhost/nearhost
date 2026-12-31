@@ -554,9 +554,9 @@ func (o *coreOps) Environment(ctx context.Context) ([]control.EnvCheck, error) {
 
 // State is what the core serves: the config the engine runs, and the state
 // of each of its projects and servers, the open passthroughs, the documents
-// and media served, the grants, this machine's included, and the requests that wait
-// for an answer. The caller adds what the core is and the ports it was asked
-// for.
+// and media served, the grants, this machine's included, and the requests that
+// wait for an answer. The caller adds what the core is and the ports it was
+// asked for.
 func (o *coreOps) State() control.State {
 	cfg := o.eng.Config()
 	st := control.State{

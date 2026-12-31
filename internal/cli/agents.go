@@ -588,9 +588,9 @@ func answerError(err error) error {
 
 // prune removes the grants, served trees and media of servers cfg no longer
 // has, and returns the message about the grants to show the user when it
-// removed some or could not. It is "" when there is nothing to say. It must only be
-// given a config that loaded or applied, because a config with no servers
-// removes every grant, tree and collection.
+// removed some or could not. It is "" when there is nothing to say. It must
+// only be given a config that loaded or applied, because a config with no
+// servers removes every grant, tree and collection.
 //
 // Only the default config, and only while its file exists, decides which
 // servers keep their grants: grants.json is one file for the machine, so a

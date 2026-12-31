@@ -104,7 +104,8 @@ type Actions interface {
 	OpenDocument(id string) error
 	RemoveDocuments(id string) error
 	// AnswerMedia answers a media request as AnswerPassthrough does, and
-	// returns the ID of the collection served, "" for a No.
+	// returns the ID of the collection served, "" for a No. The ID comes with
+	// an error that wraps ErrAllowNotSaved too.
 	AnswerMedia(ctx context.Context, id, answer string) (collection string, err error)
 	// OpenMedia opens the page of the collection with the id.
 	OpenMedia(id string) error
@@ -500,7 +501,13 @@ func (s *Server) registerActions() {
 		}
 		collection, err := b.AnswerMedia(r.Context(), r.PathValue("id"), said)
 		if err != nil {
-			failAction(w, err)
+			// The files are served all the same when only the Always allow
+			// could not be saved.
+			ext := map[string]any{}
+			if collection != "" {
+				ext["collection"] = collection
+			}
+			failActionWith(w, err, ext)
 			return
 		}
 		reply(w, http.StatusOK, struct {
@@ -799,10 +806,12 @@ func readInstallKey(w http.ResponseWriter, r *http.Request) (InstallKeyBody, boo
 // ErrAllowNotSaved. Any other error answers with its code's status, 500
 // for one without. An error that is not a message is sent as one, its text
 // the title, with the code of its mark when it has one.
-func failAction(w http.ResponseWriter, err error) {
+func failAction(w http.ResponseWriter, err error) { failActionWith(w, err, map[string]any{}) }
+
+// failActionWith is failAction with the members of ext in the body too.
+func failActionWith(w http.ResponseWriter, err error, ext map[string]any) {
 	m := report.From(err)
 	plain := m.Code == report.Unexpected
-	ext := map[string]any{}
 	if errors.Is(err, ErrAllowNotSaved) {
 		ext["allowNotSaved"] = true
 		if plain {
@@ -851,6 +860,7 @@ func failAction(w http.ResponseWriter, err error) {
 type answerFailed struct {
 	msg             string
 	ended, notSaved bool
+	collection      string // served by the answer to a media request, or ""
 }
 
 func (e *answerFailed) Error() string { return e.msg }
@@ -917,13 +927,15 @@ func actionError(code int, body []byte) error {
 	var flags struct {
 		Ended         bool `json:"ended"`
 		AllowNotSaved bool `json:"allowNotSaved"`
+		// Collection is in the failure of a media answer that served one.
+		Collection string `json:"collection"`
 	}
 	json.Unmarshal(body, &flags)
 	// An older core sends no code, so a message of its is Unexpected.
 	plain := m.Code == report.Unexpected
 	switch {
 	case flags.Ended || flags.AllowNotSaved:
-		m.Cause = &answerFailed{msg: m.Title, ended: flags.Ended, notSaved: flags.AllowNotSaved}
+		m.Cause = &answerFailed{msg: m.Title, ended: flags.Ended, notSaved: flags.AllowNotSaved, collection: flags.Collection}
 	case code == http.StatusNotFound && (plain || m.Code == report.ControlNotFound || m.Code == report.ControlNoRoute):
 		m.Cause = &notFoundError{m.Title}
 	case code == http.StatusNotImplemented && (plain || m.Code == report.ControlUnimplemented):
@@ -1051,12 +1063,17 @@ func (c *Client) RemoveDocuments(ctx context.Context, id string) error {
 }
 
 // AnswerMedia answers a media request as AnswerPassthrough does, and returns
-// the ID of the collection served, "" for a No.
+// the ID of the collection served, "" for a No. The ID comes with an
+// ErrAllowNotSaved error too, as the collection is served then.
 func (c *Client) AnswerMedia(ctx context.Context, id, answer string) (string, error) {
 	var out struct {
 		Collection string `json:"collection"`
 	}
 	err := c.act(ctx, "/v1/media/requests/"+esc(id)+"/answer", map[string]string{"answer": answer}, &out, true)
+	var failed *answerFailed
+	if errors.As(err, &failed) {
+		return failed.collection, err
+	}
 	return out.Collection, err
 }
 

@@ -405,6 +405,21 @@ func TestAnswerPassthroughEnded(t *testing.T) {
 	}
 }
 
+// An Always allow for media that was not saved still served the files, so its
+// error says which collection they are.
+func TestAnswerMediaAllowNotSaved(t *testing.T) {
+	b := newActionFake()
+	b.err = fmt.Errorf("open, but: %w", ErrAllowNotSaved)
+	c := dial(t, serve(t, b))
+	id, err := c.AnswerMedia(context.Background(), "r3", "always")
+	if id != "c1" || !errors.Is(err, ErrAllowNotSaved) {
+		t.Fatalf("AnswerMedia = %q, %v; want c1 and ErrAllowNotSaved", id, err)
+	}
+	if id, err = c.AnswerMedia(context.Background(), "r3", "no"); id != "" || err == nil {
+		t.Fatalf("with nothing served: %q, %v", id, err)
+	}
+}
+
 // An answer whose Always allow was not saved says so, with the core's words,
 // and with the end of its request when that came too.
 func TestAnswerAllowNotSaved(t *testing.T) {

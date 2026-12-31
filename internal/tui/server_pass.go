@@ -498,7 +498,8 @@ func (f *revokeForm) keys() []footerItem {
 
 // grantWhat is what a grant of kind lets its requester do, as words that
 // follow the requester's name: " to show documents" for a documents grant,
-// " to show media" for a media grant, and nothing for a passthrough grant, the first kind there was.
+// " to show media" for a media grant, and nothing for a passthrough grant, the
+// first kind there was.
 func grantWhat(kind string) string {
 	switch kind {
 	case grants.KindDocuments:
