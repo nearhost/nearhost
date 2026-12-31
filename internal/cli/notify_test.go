@@ -903,7 +903,7 @@ func TestNotifyHelpSaysHowStandardInputIsRead(t *testing.T) {
 		"hasn't started at once is left out",
 		"read for up to 5 seconds",
 		"- as the body it waits for a command that takes time",
-		`make 2>&1 | tail -n 20 | nearhost notify "Build failed" -`)
+		`make >build.log 2>&1 || tail -n 20 build.log | nearhost notify "Build failed" -`)
 }
 
 // Input that is there when the wait for it ends is read, however late the

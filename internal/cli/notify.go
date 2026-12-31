@@ -82,7 +82,8 @@ time, and for all it writes. In a loop that reads its own standard input, add
 
   nearhost notify "Build done"
   nearhost notify "Backup failed" "Exit status 1" --priority high --app backup
-  make 2>&1 | tail -n 20 | nearhost notify "Build failed" - --link https://example.com/builds
+  make >build.log 2>&1 ||
+    tail -n 20 build.log | nearhost notify "Build failed" - --link https://example.com/builds
 
 It sends to a Nearhost on this machine, its own or one connected to it over
 SSH, taking one that can push first, its own among those, and tries the next
