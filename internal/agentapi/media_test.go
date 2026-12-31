@@ -112,7 +112,8 @@ func (f *fakeMediaShower) ReshowMedia(id string) bool {
 	f.mu.Lock()
 	f.reshown = append(f.reshown, id)
 	f.mu.Unlock()
-	return f.table.Touch(id)
+	served, _ := f.table.Touch(id)
+	return served
 }
 
 func (f *fakeMediaShower) ShowMedia(_ context.Context, c documents.Collection) (string, string, bool, error) {
@@ -651,6 +652,46 @@ func TestMediaRepeatsAreShownAnew(t *testing.T) {
 	e.s.mu.Unlock()
 	if len(e.ms.reshown) != repeats || len(e.ms.showed()) != 1 || opens != 1 {
 		t.Fatalf("%d reshown, %d shown, %d free opens used, want %d, 1 and 1", len(e.ms.reshown), len(e.ms.showed()), opens, repeats)
+	}
+}
+
+// A request like an earlier one is no repeat of it once the page has changed:
+// the files are shown again as it asks, and that counts as an open.
+func TestMediaPageEndsAsLastAsked(t *testing.T) {
+	const ab = `[{"path": "/srv/a.png"}, {"path": "/srv/b.png"}]`
+	for _, tc := range []struct{ name, first, second string }{
+		{"order", `"files": ` + ab, `"files": [{"path": "/srv/b.png"}, {"path": "/srv/a.png"}]`},
+		{"title", `"title": "One", "files": ` + ab, `"title": "Two", "files": ` + ab},
+		{"captions", `"files": ` + ab, `"files": [{"path": "/srv/a.png", "caption": "Linen"}, {"path": "/srv/b.png"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newMediaServer(t, true)
+			e.grant()
+			show := func(what string) documents.Collection {
+				t.Helper()
+				if st, out := e.show(t, `{`+what+`, "requester": "claude-code"`+goodToken+`}`); st != 201 {
+					t.Fatalf("%d %v", st, out)
+				}
+				all := e.ms.table.List("")
+				if len(all) != 1 {
+					t.Fatalf("%d collections, want 1", len(all))
+				}
+				return all[0]
+			}
+			want := show(tc.first)
+			show(tc.second)
+			for range 2 { // the second is a repeat of the latest
+				if got := show(tc.first); got.Title != want.Title || !slices.Equal(got.Files, want.Files) {
+					t.Errorf("the page is %+v, want %+v", got, want)
+				}
+			}
+			e.s.mu.Lock()
+			opens := len(e.s.freeOpens["apollo"])
+			e.s.mu.Unlock()
+			if n := len(e.ms.showed()); n != 3 || opens != 3 {
+				t.Errorf("%d shown and %d free opens used, want 3 of each", n, opens)
+			}
+		})
 	}
 }
 

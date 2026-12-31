@@ -222,15 +222,14 @@ func (s *shower) ServingMedia(id string) bool {
 }
 
 // ReshowMedia marks the collection id as opened now and has the core's clients
-// fetch the state again, unless it is no longer served.
+// fetch the state again, once a second at most, and reports whether it is still
+// served.
 func (s *shower) ReshowMedia(id string) bool {
-	if !s.media.Touch(id) {
-		return false
-	}
-	if s.changed != nil {
+	served, moved := s.media.Touch(id)
+	if moved && s.changed != nil {
 		s.changed()
 	}
-	return true
+	return served
 }
 
 // ShowMedia serves c, opens its page in the laptop's browser when the core

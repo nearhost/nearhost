@@ -764,9 +764,12 @@ func TestRemoveMedia(t *testing.T) {
 
 // An agent that writes its files again and shows them within the reopen
 // window has the clients fetch a collection that says it was opened anew, with
-// no second tab.
+// no second tab. However often it does, they are told once a second at most.
 func TestMediaShownAgainTellsTheClients(t *testing.T) {
 	a, o, hub := mediaAgents(t, &config.Config{})
+	var passed atomic.Int64 // on the table's clock
+	start := time.Now()
+	a.docs.media = documents.NewCollections(func() time.Time { return start.Add(time.Duration(passed.Load())) })
 	opened := 0
 	a.docs.open = func(string) error { opened++; return nil }
 	p := filepath.Join(realDir(t, t.TempDir()), "a.png")
@@ -783,13 +786,17 @@ func TestMediaShownAgainTellsTheClients(t *testing.T) {
 	first := show() // one opened by a Yes answers no repeat
 	before, _ := a.docs.media.Get(id)
 	tabs, published := opened, publishedTo(t, hub)
-	time.Sleep(20 * time.Millisecond) // more than a step of Windows' clock
-	if again := show(); again["url"] != first["url"] {
-		t.Fatalf("again: %v, first %v", again, first)
-	}
-	after, ok := a.docs.media.Get(id)
-	if !ok || !after.Opened.After(before.Opened) || published() != 1 || opened != tabs {
-		t.Fatalf("opened %v, then %v; %d published, want 1; %d tabs, want %d", before.Opened, after.Opened, published(), opened, tabs)
+	for i, want := range []int{0, 1, 2} {
+		for range 5 {
+			if again := show(); again["url"] != first["url"] {
+				t.Fatalf("again: %v, first %v", again, first)
+			}
+		}
+		after, ok := a.docs.media.Get(id)
+		if !ok || !after.Opened.Equal(before.Opened.Add(time.Duration(want)*time.Second)) || published() != want || opened != tabs {
+			t.Fatalf("second %d: opened %v, first %v; %d published, want %d; %d tabs, want %d", i, after.Opened, before.Opened, published(), want, opened, tabs)
+		}
+		passed.Add(int64(time.Second))
 	}
 
 	if err := o.RemoveMedia(id); err != nil {

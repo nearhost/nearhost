@@ -316,11 +316,13 @@ func (s *Server) addMediaLocked(ask MediaRequest, prompted bool, granted string)
 
 // reopenMediaLocked is the request like ask, with the same text and order,
 // that reopenableLocked says answers it, or nil. One with other text or
-// another order is shown again, as that changes the collection's page, and so
-// is one whose collection was removed.
+// another order is shown again, as that changes the collection's page. So is
+// one whose collection was removed, or was shown since by another request,
+// which may have changed its page.
 func (s *Server) reopenMediaLocked(ask MediaRequest) *mediaRecord {
+	latest := s.latestMediaLocked()
 	for _, r := range s.media {
-		if r.Origin == ask.Origin && r.Requester == ask.Requester && r.Title == ask.Title && slices.Equal(r.Files, ask.Files) && !r.removed && s.reopenableLocked(&r.showing) {
+		if r.Origin == ask.Origin && r.Requester == ask.Requester && r.Title == ask.Title && slices.Equal(r.Files, ask.Files) && !r.removed && s.reopenableLocked(&r.showing) && (r.opening || latest[r.served] == r) {
 			return r
 		}
 	}

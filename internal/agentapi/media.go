@@ -30,7 +30,8 @@ type MediaShower interface {
 	ServingMedia(id string) bool
 	// ReshowMedia marks the collection id as opened now and tells the core's
 	// clients, as its files may have been written again, and reports whether
-	// it is still served. It opens nothing, and must not block.
+	// it is still served. Soon after the last time it only reports. It opens
+	// nothing, and must not block.
 	ReshowMedia(id string) bool
 	// ShowMedia serves c, opens it when the core opens links, and returns
 	// its ID and address, and whether it tried to open it. A set of files

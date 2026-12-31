@@ -169,17 +169,25 @@ func (t *Collections) Get(id string) (Collection, bool) {
 	return c.clone(), ok
 }
 
+// touchGap is the least time between two moves of a collection's Opened by
+// Touch. Each has the web app load the pictures again, on phones too, and an
+// agent may show the same files over and over.
+const touchGap = time.Second
+
 // Touch marks the collection with the given ID as opened now, as Add does for
-// one shown again, and reports whether it is served.
-func (t *Collections) Touch(id string) bool {
+// one shown again, unless it was opened less than touchGap ago. It reports
+// whether the collection is served, and whether its Opened moved.
+func (t *Collections) Touch(id string) (served, moved bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	c, ok := t.byID[id]
-	if ok {
-		c.Opened = t.now()
-		t.byID[id] = c
+	now := t.now()
+	if !ok || now.Sub(c.Opened) < touchGap {
+		return ok, false
 	}
-	return ok
+	c.Opened = now
+	t.byID[id] = c
+	return true, true
 }
 
 // List returns copies of the collections on server, newest Opened first. An
