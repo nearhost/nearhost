@@ -60,6 +60,7 @@ var guardAllowed = map[string]string{
 	allowKey("internal/cli/update.go", ruleStderr, "runAside"):                    "the Windows installer's own output passes through as it is",
 	allowKey("internal/cli/supervise_windows.go", ruleStderr, "superviseService"): "the supervised core inherits the service process's standard handles, as a console child does; the core points its own standard error handle at the log for panics",
 	allowKey("internal/proxy/plainlog.go", ruleErrorBody, "proxyLine"):            "reads Caddy's JSON log lines, whose error key is Caddy's",
+	allowKey("internal/proxy/notify.go", ruleErrorBody, "ntfyError"):              "ntfy's error format, for the tools that send to ntfy",
 	// The one path's outlets, and progress that is not a message.
 	allowKey("internal/cli/root.go", ruleStderr, "Main"):                     "writes the command's final error and the update notice through the command's messageOut: the term renderer, or JSON lines with --json",
 	allowKey("internal/cli/root.go", ruleStderr, "commandSink"):              "the sink every command reports to: a messageOut on cmd's standard error",

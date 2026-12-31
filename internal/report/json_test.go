@@ -118,6 +118,20 @@ func TestWarningsComeLast(t *testing.T) {
 	}
 }
 
+func TestHTTPStatus(t *testing.T) {
+	for want, m := range map[int]*Message{
+		429: Errorf(NotifyLimited, "x"),
+		500: Warnf(AdviceCode("x"), "no status"),
+	} {
+		if got := HTTPStatus(m); got != want {
+			t.Errorf("HTTPStatus(%s) = %d, want %d", m.Code, got, want)
+		}
+	}
+	if got := HTTPStatus(nil); got != 500 {
+		t.Errorf("HTTPStatus(nil) = %d, want 500", got)
+	}
+}
+
 func TestWriteProblemUnknownStatusIs500(t *testing.T) {
 	w := httptest.NewRecorder()
 	WriteProblem(w, Warnf(AdviceCode("x"), "Advice."), nil)

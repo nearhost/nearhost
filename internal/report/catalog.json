@@ -810,7 +810,7 @@
       "code": "proxy.api-sign-in",
       "level": "error",
       "status": 401,
-      "summary": "A browser asked for Nearhost's API without the page's cookie or a paired device's."
+      "summary": "A request to Nearhost's API had neither the page's cookie nor a paired device's, or one that sends a notification had no valid sender's token."
     },
     {
       "code": "proxy.api-write-refused",
@@ -1257,6 +1257,24 @@
       "level": "error",
       "status": 409,
       "summary": "The request is about one device's notifications, so only a paired device can make it, for itself."
+    },
+    {
+      "code": "notify.token-exists",
+      "level": "error",
+      "status": 409,
+      "summary": "A token that sends notifications already has the name asked for."
+    },
+    {
+      "code": "notify.token-unknown",
+      "level": "error",
+      "status": 404,
+      "summary": "No token that sends notifications has the name asked for."
+    },
+    {
+      "code": "notify.token-file",
+      "level": "error",
+      "status": 500,
+      "summary": "Nearhost could not read or understand notify-tokens.json, which holds the hashes of the tokens that send notifications, so no token works and it left the file as it is."
     },
     {
       "code": "doctor.not-checked",

@@ -151,13 +151,13 @@ func inlineScripts(doc []byte) [][]byte {
 }
 
 // appServerPath reports whether p, a request's escaped path, is the
-// server's own and never the app's: the API, pairing, the device check,
-// documents and the well-known and Nearhost paths. Whatever answers there,
-// it is never the app's index.html. The app's service worker keeps the same
-// list, to leave these paths to the network: serverPath in the pwa repo's
-// src/lib/offline/requests.ts. Change both together.
+// server's own and never the app's: the API, sends in ntfy's format, pairing,
+// the device check, documents and the well-known and Nearhost paths. Whatever
+// answers there, it is never the app's index.html. The app's service worker
+// keeps the same list, to leave these paths to the network: serverPath in the
+// pwa repo's src/lib/offline/requests.ts. Change both together.
 func appServerPath(p string) bool {
-	for _, prefix := range []string{"/api", "/pair"} {
+	for _, prefix := range []string{"/api", ntfyPath, "/pair"} {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return true
 		}

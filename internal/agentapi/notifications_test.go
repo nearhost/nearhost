@@ -84,21 +84,26 @@ func TestNotificationsSourceIsTheSocket(t *testing.T) {
 	}
 }
 
-// A body at the limit is far over maxBody when written as \u escapes, as
-// some senders write anything outside ASCII.
-func TestNotificationsTakeALongEscapedBody(t *testing.T) {
+// Every field at its longest is taken, all emoji and written as \u escapes, as
+// Python's json.dumps writes anything outside ASCII.
+func TestNotificationsTakeTheLongestInput(t *testing.T) {
 	history, local, _ := notifyServer(t)
-	body := `{"id": "long", "title": "t", "body": "` + strings.Repeat(`\ud83d\ude00`, 4000) + `"}`
+	emoji := func(n int) string { return strings.Repeat(`\ud83d\ude00`, n) }
+	id := strings.Repeat("i", 64)
+	body := `{"id": "` + id + `", "title": "` + emoji(200) + `", "body": "` + emoji(4000) + `", "link": "/` + emoji(2047) +
+		`", "priority": "normal", "app": "` + emoji(64) + `", "key": "` + emoji(64) + `"}`
 	if status, out := call(t, local, "POST", "/v1/notifications", body); status != 200 {
 		t.Fatalf("%d %v", status, out)
 	}
-	if got, _ := history.Get("long"); got.Body != strings.Repeat("\U0001F600", 4000) {
-		t.Errorf("kept %d bytes of body, want 4,000 emoji", len(got.Body))
+	n, _ := history.Get(id)
+	kept := func(n int) string { return strings.Repeat("\U0001F600", n) }
+	if n.ID != id || n.Title != kept(200) || n.Body != kept(4000) || n.Link != "/"+kept(2047) || n.App != kept(64) || n.Key != kept(64) {
+		t.Errorf("kept %d, %d, %d, %d and %d bytes of the title, body, link, app and key", len(n.Title), len(n.Body), len(n.Link), len(n.App), len(n.Key))
 	}
 
-	status, out := call(t, local, "POST", "/v1/notifications", `{"title": "t", "body": "`+strings.Repeat("x", 65<<10)+`"}`)
-	if status != 400 || out["code"] != "agent.bad-request" || out["error"] != "the request is over 64 KiB" {
-		t.Errorf("over 64 KiB: %d %v", status, out)
+	status, out := call(t, local, "POST", "/v1/notifications", `{"title": "t", "body": "`+strings.Repeat("x", 128<<10)+`"}`)
+	if status != 400 || out["code"] != "agent.bad-request" || out["error"] != "the request is over 128 KiB" {
+		t.Errorf("over 128 KiB: %d %v", status, out)
 	}
 	// The other routes keep their own limit.
 	status, out = call(t, local, "POST", "/v1/proposals", `{"path": "/srv/app", "name": "`+strings.Repeat("x", 5000)+`"}`)

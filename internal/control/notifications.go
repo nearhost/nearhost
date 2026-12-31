@@ -136,11 +136,18 @@ func (s *Server) registerNotifications(body func(http.ResponseWriter, *http.Requ
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	s.handle("POST /v1/notifications/presence", ofDevice(func(w http.ResponseWriter, r *http.Request, device string) {
-		var in PresenceBody
+		// PresenceBody, but one that leaves visible out is told apart.
+		var in struct {
+			Visible *bool `json:"visible"`
+		}
 		if !body(w, r, &in) {
 			return
 		}
-		b.SetVisible(device, in.Visible)
+		if in.Visible == nil {
+			fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, `the body must have "visible": true or false`))
+			return
+		}
+		b.SetVisible(device, *in.Visible)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 

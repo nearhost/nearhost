@@ -336,6 +336,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// The API is cleared before the control server closes, so no /api
 	// request reaches a closed server.
 	closeControl := sync.OnceFunc(func() {
+		proxy.SetSender(nil)
 		proxy.SetAPI(nil)
 		ctl.Close()
 	})
@@ -347,6 +348,8 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// rather than the socket's.
 	if eng.WebPort() != 0 {
 		proxy.SetAPI(ctl.NetworkHandler())
+		// Scripts and apps on the network send there too, with a token.
+		proxy.SetSender(notes)
 	}
 
 	// The watcher has a context of its own: a core that stops because it

@@ -30,6 +30,13 @@ info:
     is served on the control socket alone. `x-nearhost-page: true` marks an
     operation the page host answers itself at `/api`, not the control socket.
 
+    Senders. A script or an app on the network sends notifications to
+    `POST /api/v1/notifications` (`sendNotification`) with a sender's token
+    (`senderAuth`), which opens nothing else. A tool that can send to ntfy can
+    use `/ntfy` on the network host instead, which is not part of this API: it
+    takes ntfy's JSON, or text at `/ntfy/<topic>`, by `POST` or `PUT`, with the
+    same token as a bearer token or as the password of basic auth.
+
     The page host's gate. At `/api`, any path may be answered `401` with the
     code `proxy.api-sign-in` when the request carries neither the page's
     cookie nor a paired device's, nor a paired device's token as
@@ -1397,6 +1404,72 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "501": {$ref: "#/components/responses/Unimplemented"}
         default: {$ref: "#/components/responses/ActionFailed"}
+    post:
+      operationId: sendNotification
+      x-nearhost-page: true
+      x-nearhost-network: true
+      tags: [notifications]
+      summary: Send a notification with a sender's token.
+      description: |
+        Answered by the network host at `/api/v1/notifications`, not by the
+        control socket. It takes a sender's token as `Authorization: Bearer`
+        and no other credential: a paired device's token or cookie is refused
+        too. The notification's source is the token's name, whatever the body
+        says, and a member the core doesn't know is ignored.
+
+        The answer comes once each device's first push has been tried, within
+        about 10 seconds. The delivery goes on when the sender hangs up. A
+        sender that repeats an `id` sends nothing new, so one that got no
+        answer can safely try again with the same one.
+
+        A token may send 30 notifications in 5 minutes for each `app`, and 100
+        in all.
+      security:
+        - senderAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NotificationInput"}
+      responses:
+        "200":
+          description: It is listed. What became of its pushes is in the answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PushResult"}
+        "400":
+          description: |
+            A member is missing or not allowed (`notify.invalid`), or the body
+            is not JSON or is over 128 KiB (`control.bad-request`).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "401":
+          description: |
+            The request has no valid sender's token, or is not at the network
+            host (`proxy.api-sign-in`).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "403":
+          description: The body's content type is not JSON (`proxy.api-write-refused`).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "429":
+          description: The token has sent too many (`notify.rate-limited`).
+          headers:
+            Retry-After:
+              description: When to try again, in seconds.
+              schema: {type: integer, minimum: 1}
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "503":
+          description: The core is starting or stopping (`core.not-running`).
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
 
   /v1/notifications/read:
     post:
@@ -1597,7 +1670,10 @@ paths:
       tags: [notifications]
       summary: Make a token that sends notifications.
       description: |
-        The answer is the only time the token is told.
+        The answer is the only time the token is told: the core keeps its
+        hash. The name must be 1 to 32 letters, digits, dots, underscores or
+        hyphens, and not `.` or `..`. One that a token has already is refused with 409 and the code
+        `notify.token-exists`.
       requestBody:
         required: true
         content:
@@ -1628,6 +1704,7 @@ paths:
           schema: {type: string}
       responses:
         "204": {$ref: "#/components/responses/Done"}
+        "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "500": {$ref: "#/components/responses/InternalError"}
         "501": {$ref: "#/components/responses/Unimplemented"}
@@ -1645,6 +1722,13 @@ components:
         JSON body but no `Origin` or `X-Nearhost-CSRF`. Browsers use the
         page's or a paired device's cookie instead, as the API's description
         says under the page host's gate.
+
+    senderAuth:
+      type: http
+      scheme: bearer
+      description: |
+        A sender's token, which `POST /v1/notify/tokens` makes. It counts only
+        at the network host, and only to send notifications.
 
   # ========================================================== parameters
   parameters:
@@ -2788,6 +2872,22 @@ components:
         read: {type: boolean}
         delivered: {type: integer, minimum: 0, description: "The devices a push service took it for, or whose app showed it."}
         reason: {$ref: "#/components/schemas/NotificationReason"}
+
+    NotificationInput:
+      description: A notification to send.
+      type: object
+      required: [title]
+      properties:
+        id:
+          type: string
+          pattern: "^[A-Za-z0-9._:-]{1,64}$"
+          description: The sender's own ID for it, so that a repeat is known. The core makes one up when there is none.
+        title: {type: string, description: "Cut to 200 characters."}
+        body: {type: string, description: "Cut to 4,000 characters."}
+        link: {type: string, description: "What to open: an http or https address without a user name, or a path in the app starting with one /."}
+        priority: {$ref: "#/components/schemas/NotificationPriority", description: "`normal` when absent."}
+        app: {type: string, description: "What sends it, cut to 64 characters. Not Nearhost, in any case."}
+        key: {type: string, description: "What it is about, cut to 64 characters: a newer one with the same app and key replaces it."}
 
     NotificationSource:
       description: Who sent a notification. The core sets it, never the sender.

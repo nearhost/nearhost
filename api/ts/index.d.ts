@@ -1180,7 +1180,23 @@ export interface paths {
          */
         get: operations["listNotifications"];
         put?: never;
-        post?: never;
+        /**
+         * Send a notification with a sender's token.
+         * @description Answered by the network host at `/api/v1/notifications`, not by the
+         *     control socket. It takes a sender's token as `Authorization: Bearer`
+         *     and no other credential: a paired device's token or cookie is refused
+         *     too. The notification's source is the token's name, whatever the body
+         *     says, and a member the core doesn't know is ignored.
+         *
+         *     The answer comes once each device's first push has been tried, within
+         *     about 10 seconds. The delivery goes on when the sender hangs up. A
+         *     sender that repeats an `id` sends nothing new, so one that got no
+         *     answer can safely try again with the same one.
+         *
+         *     A token may send 30 notifications in 5 minutes for each `app`, and 100
+         *     in all.
+         */
+        post: operations["sendNotification"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1365,7 +1381,10 @@ export interface paths {
         put?: never;
         /**
          * Make a token that sends notifications.
-         * @description The answer is the only time the token is told.
+         * @description The answer is the only time the token is told: the core keeps its
+         *     hash. The name must be 1 to 32 letters, digits, dots, underscores or
+         *     hyphens, and not `.` or `..`. One that a token has already is refused with 409 and the code
+         *     `notify.token-exists`.
          */
         post: operations["addNotifyToken"];
         delete?: never;
@@ -2061,6 +2080,23 @@ export interface components {
             /** @description The devices a push service took it for, or whose app showed it. */
             delivered: number;
             reason?: components["schemas"]["NotificationReason"];
+        };
+        /** @description A notification to send. */
+        NotificationInput: {
+            /** @description The sender's own ID for it, so that a repeat is known. The core makes one up when there is none. */
+            id?: string;
+            /** @description Cut to 200 characters. */
+            title: string;
+            /** @description Cut to 4,000 characters. */
+            body?: string;
+            /** @description What to open: an http or https address without a user name, or a path in the app starting with one /. */
+            link?: string;
+            /** @description `normal` when absent. */
+            priority?: components["schemas"]["NotificationPriority"];
+            /** @description What sends it, cut to 64 characters. Not Nearhost, in any case. */
+            app?: string;
+            /** @description What it is about, cut to 64 characters: a newer one with the same app and key replaces it. */
+            key?: string;
         };
         /** @description Who sent a notification. The core sets it, never the sender. */
         NotificationSource: {
@@ -4169,6 +4205,83 @@ export interface operations {
             default: components["responses"]["ActionFailed"];
         };
     };
+    sendNotification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationInput"];
+            };
+        };
+        responses: {
+            /** @description It is listed. What became of its pushes is in the answer. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushResult"];
+                };
+            };
+            /**
+             * @description A member is missing or not allowed (`notify.invalid`), or the body
+             *     is not JSON or is over 128 KiB (`control.bad-request`).
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /**
+             * @description The request has no valid sender's token, or is not at the network
+             *     host (`proxy.api-sign-in`).
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body's content type is not JSON (`proxy.api-write-refused`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token has sent too many (`notify.rate-limited`). */
+            429: {
+                headers: {
+                    /** @description When to try again, in seconds. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The core is starting or stopping (`core.not-running`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     markNotificationsRead: {
         parameters: {
             query?: never;
@@ -4401,6 +4514,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: components["responses"]["Done"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["Unimplemented"];

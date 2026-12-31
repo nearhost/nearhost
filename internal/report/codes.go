@@ -256,6 +256,9 @@ const (
 	NotifyLimited              Code = "notify.rate-limited"
 	NotifyHistory              Code = "notify.history"
 	NotifyDeviceNeeded         Code = "notify.device-needed"
+	NotifyTokenExists          Code = "notify.token-exists"
+	NotifyTokenUnknown         Code = "notify.token-unknown"
+	NotifyTokenFile            Code = "notify.token-file"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -467,7 +470,7 @@ var catalogRows = []catalogRow{
 	{ProxyNotFound, Error, 404, "Nearhost's page at a project's domain has nothing at the path asked for."},
 	{ProxyMethodNotAllowed, Error, 405, "A request used a method that path of Nearhost's page does not take."},
 	{ProxyForbidden, Error, 403, "Nearhost's page refused a request."},
-	{ProxyAPISignIn, Error, 401, "A browser asked for Nearhost's API without the page's cookie or a paired device's."},
+	{ProxyAPISignIn, Error, 401, "A request to Nearhost's API had neither the page's cookie nor a paired device's, or one that sends a notification had no valid sender's token."},
 	{ProxyAPIWriteRefused, Error, 403, "Nearhost's API refused a change that lacked the page's origin, its token or a JSON body."},
 	{PairCodeInvalid, Error, 400, "The pairing code typed on a device is wrong, has been used or has expired."},
 	{PairLinkUsed, Error, 403, "The link that signs a paired device in to a site has been used or has expired."},
@@ -542,6 +545,9 @@ var catalogRows = []catalogRow{
 	{NotifyLimited, Error, 429, "An app, a machine or a token sent too many notifications in a short time, so it must wait."},
 	{NotifyHistory, Warning, 0, "Nearhost could not use the history of notifications on disk; notifications go on."},
 	{NotifyDeviceNeeded, Error, 409, "The request is about one device's notifications, so only a paired device can make it, for itself."},
+	{NotifyTokenExists, Error, 409, "A token that sends notifications already has the name asked for."},
+	{NotifyTokenUnknown, Error, 404, "No token that sends notifications has the name asked for."},
+	{NotifyTokenFile, Error, 500, "Nearhost could not read or understand notify-tokens.json, which holds the hashes of the tokens that send notifications, so no token works and it left the file as it is."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is a different release from this copy."},

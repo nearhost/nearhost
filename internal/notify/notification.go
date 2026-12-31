@@ -56,11 +56,23 @@ const (
 	ReasonPending      Reason = "pending"
 )
 
-// Input is what a sender gives.
+// MaxRequest bounds the body of a request to send a notification. Some senders
+// write each character outside ASCII as \u escapes, 12 bytes for an emoji, so
+// the longest fields come to 77 KB: 4,000 characters of body, 2,048 of link,
+// 200 of title and 64 each of app and key, and the ID and the JSON round them.
+const MaxRequest = 128 << 10
+
+// Input is what a sender gives, and the JSON it is sent as. A field this core
+// doesn't know is ignored, so that an older core accepts a newer sender, and so
+// is a source: how a notification arrived says who sent it.
 type Input struct {
-	ID, Title, Body, Link string
-	Priority              Priority // "" is Normal
-	App, Key              string
+	ID       string   `json:"id,omitempty"`
+	Title    string   `json:"title"`
+	Body     string   `json:"body,omitempty"`
+	Link     string   `json:"link,omitempty"`
+	Priority Priority `json:"priority,omitempty"` // "" is Normal
+	App      string   `json:"app,omitempty"`
+	Key      string   `json:"key,omitempty"`
 }
 
 // Notification is one record of the history.
@@ -100,7 +112,7 @@ var idPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
 // never repeats a link or ID, as either may hold a secret.
 func Clean(in Input) (Input, error) {
 	in.Title = safetext.Line(in.Title)
-	if visible(in.Title) == "" {
+	if Blank(in.Title) {
 		return Input{}, report.Errorf(report.NotifyInvalid, "A notification needs a title.")
 	}
 	in.Title = cut(in.Title, maxTitle)
@@ -160,6 +172,17 @@ func visible(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// Blank reports whether s has nothing in it to see, which Clean refuses as a
+// title.
+func Blank(s string) bool { return visible(safetext.Line(s)) == "" }
+
+// TakesLink reports whether link is one Clean takes, for a sender whose
+// notification should go without its link rather than be refused.
+func TakesLink(link string) bool {
+	link = strings.TrimSpace(link)
+	return utf8.RuneCountInString(link) <= maxLink && goodLink(link)
 }
 
 // goodLink reports whether link is safe to open from a notification: an http

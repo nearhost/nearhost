@@ -86,6 +86,15 @@ func apiSignInMessage() *report.Message {
 		Because("Open Nearhost's page on this machine, or pair this device with it, and try again.")
 }
 
+// setAPIHeaders sets in hdr what every answer of the API carries.
+func setAPIHeaders(hdr http.Header) {
+	hdr.Set("Content-Security-Policy", apiCSP)
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Cache-Control", "no-store")
+	hdr.Set("Vary", "Cookie, Authorization")
+	hdr.Set("Referrer-Policy", "same-origin")
+}
+
 // serveAPI sends r, a request for a path under /api, through the gate to
 // the handler SetAPI stored. Every answer carries the API's headers, set
 // before anything else, so the handler's answers do too; it may add to
@@ -93,8 +102,10 @@ func apiSignInMessage() *report.Message {
 // of the API is. Otherwise it needs a credential (see apiCredential): a
 // paired device's bearer token or cookie at a page host, or the page
 // cookie at hostname.PageHost. Without, 401, the same for every path, except
-// POST /api/v1/devices/pair at the network host, which pairs an app and is
-// answered before the credential is looked for (see serveAPIPair). Only
+// two at the network host that are answered before the credential is looked
+// for: POST /api/v1/devices/pair, which pairs an app (see serveAPIPair), and
+// POST /api/v1/notifications, which takes a sender's token and no other
+// credential (see serveAPISend). A sender's token opens nothing else. Only
 // GET and HEAD read; any other method is a write, which needs a JSON body
 // and, for a cookie, the page's own origin and its own token in
 // X-Nearhost-CSRF, or gets 403. A bearer token needs neither: no browser
@@ -114,12 +125,7 @@ func apiSignInMessage() *report.Message {
 // cancelled if its credential stops being valid while it runs (see
 // watchCredential).
 func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
-	hdr := w.Header()
-	hdr.Set("Content-Security-Policy", apiCSP)
-	hdr.Set("X-Content-Type-Options", "nosniff")
-	hdr.Set("Cache-Control", "no-store")
-	hdr.Set("Vary", "Cookie, Authorization")
-	hdr.Set("Referrer-Policy", "same-origin")
+	setAPIHeaders(w.Header())
 	a := currentAPI()
 	if a == nil {
 		report.WriteProblemStatus(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path), http.StatusNotFound, nil)
@@ -127,6 +133,10 @@ func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost && r.URL.EscapedPath() == apiPairPath && h.atNetworkHost(r) && currentDevices() != nil {
 		h.serveAPIPair(w, r)
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.EscapedPath() == apiSendPath && h.atNetworkHost(r) {
+		serveAPISend(w, r)
 		return
 	}
 	cred, ok := h.apiCredential(r)
@@ -193,21 +203,30 @@ type apiCred struct {
 // matched in any case (RFC 9110).
 const bearerPrefix = "Bearer "
 
+// bearerToken returns the bearer token r carries. It must be r's one
+// Authorization header, "Bearer " (in any case) and the token with nothing
+// around it.
+func bearerToken(r *http.Request) (string, bool) {
+	auth := r.Header.Values("Authorization")
+	if len(auth) != 1 || len(auth[0]) < len(bearerPrefix) || !strings.EqualFold(auth[0][:len(bearerPrefix)], bearerPrefix) {
+		return "", false
+	}
+	token := auth[0][len(bearerPrefix):]
+	return token, token != "" && strings.TrimSpace(token) == token
+}
+
 // apiCredential returns r's credential for the API, and false when it has
 // none. A request with an Authorization header is judged by it alone, so a
-// bad token is refused even beside a good cookie: it must be one header,
-// "Bearer " (in any case) and a paired device's token with nothing around it, at a page
-// host (see atPairingHost), as the device cookie must. Without one, the
+// bad token is refused even beside a good cookie: it must hold a paired
+// device's bearer token (see bearerToken), at a page host (see
+// atPairingHost), as the device cookie must. Without one, the
 // device cookie counts (see pairedDevice), or else the page cookie (see
 // hasPageCookie); a device wins if r has both.
 func (h *Home) apiCredential(r *http.Request) (apiCred, bool) {
-	if auth, ok := r.Header["Authorization"]; ok {
-		if len(auth) != 1 || len(auth[0]) < len(bearerPrefix) || !strings.EqualFold(auth[0][:len(bearerPrefix)], bearerPrefix) {
-			return apiCred{}, false
-		}
-		token := auth[0][len(bearerPrefix):]
+	if _, ok := r.Header["Authorization"]; ok {
+		token, ok := bearerToken(r)
 		d := currentDevices()
-		if token == "" || strings.TrimSpace(token) != token || d == nil || !h.atPairingHost(r) {
+		if !ok || d == nil || !h.atPairingHost(r) {
 			return apiCred{}, false
 		}
 		dev, ok := d.Device(token)

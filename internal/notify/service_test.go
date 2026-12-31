@@ -415,6 +415,53 @@ func TestSameIDFromTwoSources(t *testing.T) {
 	})
 }
 
+// Post answers once the notification is listed, and the push goes on without
+// its sender.
+func TestPost(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		w.pusher.answer = taking(8 * time.Second)
+		began := time.Now()
+		n, err := w.Post(leto, Input{ID: "a", Title: " Disk\n full ", Body: strings.Repeat("x", 5000), App: "ops"})
+		must(t, err)
+		if waited := time.Since(began); waited != 0 {
+			t.Errorf("Post took %s", waited)
+		}
+		listed, _ := w.store.Get("a")
+		if n.ID != "a" || n.Title != "Disk  full" || n.Title != listed.Title || n.Body != listed.Body || len([]rune(n.Body)) != 4000 ||
+			n.App != "ops" || n.Source != leto || !n.Created.Equal(began) {
+			t.Errorf("Post = %+v", n)
+		}
+		synctest.Wait()
+		w.wantPublished("a 0 pending")
+		// A repeat, while the push is under way and after, sends nothing.
+		for range 2 {
+			again, err := w.Post(leto, Input{ID: "a", Title: "other"})
+			must(t, err)
+			if again.ID != "a" || again.Title != "Disk  full" {
+				t.Errorf("a repeat = %+v", again)
+			}
+			time.Sleep(9 * time.Second)
+		}
+		w.wantRecord("a", 1, ReasonDelivered)
+		w.wantPushes("phone a")
+	})
+}
+
+func TestPostRefuses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		_, err := w.Post(leto, Input{})
+		wantCode(t, "no title", err, report.NotifyInvalid)
+		for range 30 {
+			must(t, second(w.Post(leto, Input{Title: "x"})))
+		}
+		wantLimited(t, second(w.Post(leto, Input{Title: "x"})), 300)
+		w.Close()
+		wantStopping(t, second(w.Post(leto, Input{Title: "x"})))
+	})
+}
+
 func TestDuplicateSkipsTheLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "phone")

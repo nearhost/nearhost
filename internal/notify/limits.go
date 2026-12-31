@@ -1,6 +1,10 @@
 package notify
 
-import "time"
+import (
+	"time"
+
+	"github.com/nearhost/nearhost/internal/report"
+)
 
 // A source may send this many notifications in any limitWindow, and each of
 // its apps this many of them.
@@ -9,6 +13,17 @@ const (
 	limitPerApp    = 30
 	limitPerSource = 100
 )
+
+// RetryAfter is how many seconds the sender of a notification that err refused
+// must wait before it tries again, or 0 when err isn't about a limit.
+func RetryAfter(err error) int {
+	m, ok := report.As(err)
+	if !ok || m.Code != report.NotifyLimited {
+		return 0
+	}
+	seconds, _ := m.Data["seconds"].(int)
+	return max(seconds, 1)
+}
 
 // sender is what a limit counts by: one app of a source, or all of it.
 type sender struct {

@@ -100,9 +100,10 @@ type Service struct {
 }
 
 // delivery is one record on its way. Only the goroutine that delivers it uses
-// n; the result and err are set before answered is closed.
+// n, and others use kept; the result and err are set before answered is closed.
 type delivery struct {
 	n        Notification
+	kept     Notification     // n as it was accepted or read; never changes
 	group    group            // what a newer record must share to replace this one
 	replaced chan struct{}    // closed, under Service.mu, once one has
 	timeout  <-chan time.Time // when to answer at the latest
@@ -166,19 +167,9 @@ func (s *Service) Send(ctx context.Context, src Source, in Input) (Result, error
 		return Result{}, err
 	}
 	defer s.work.Done()
-	in, err := Clean(in)
+	d, known, err := s.take(src, in)
 	if err != nil {
 		return Result{}, err
-	}
-	d, known, err := s.accept(Notification{
-		ID: in.ID, Title: in.Title, Body: in.Body, Link: in.Link, Priority: in.Priority,
-		App: in.App, Key: in.Key, Source: src,
-	}, true)
-	if err != nil {
-		return Result{}, err
-	}
-	if !known {
-		s.work.Go(func() { s.deliver(d, s.publish(d)) })
 	}
 	select {
 	case <-d.answered:
@@ -191,6 +182,38 @@ func (s *Service) Send(ctx context.Context, src Source, in Input) (Result, error
 	result := d.result
 	result.Duplicate = known
 	return result, nil
+}
+
+// Post sends in from src as Send does, but returns once the notification is
+// listed, with the record of it, and never waits for a device. It is for a
+// sender that has no ID to give, whose second try after a slow answer would be
+// a second alert.
+func (s *Service) Post(src Source, in Input) (Notification, error) {
+	if err := s.begin(); err != nil {
+		return Notification{}, err
+	}
+	defer s.work.Done()
+	d, _, err := s.take(src, in)
+	if err != nil {
+		return Notification{}, err
+	}
+	return d.kept, nil
+}
+
+// take cleans and accepts in from src and starts its delivery, unless it is
+// known: a repeat. The caller has called begin.
+func (s *Service) take(src Source, in Input) (d *delivery, known bool, err error) {
+	if in, err = Clean(in); err != nil {
+		return nil, false, err
+	}
+	d, known, err = s.accept(Notification{
+		ID: in.ID, Title: in.Title, Body: in.Body, Link: in.Link, Priority: in.Priority,
+		App: in.App, Key: in.Key, Source: src,
+	}, true)
+	if err == nil && !known {
+		s.work.Go(func() { s.deliver(d, s.publish(d)) })
+	}
+	return d, known, err
 }
 
 // SendOwn sends one of Nearhost's own notifications, which no limit applies
@@ -266,7 +289,7 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 		n.Reason = ReasonLow
 	}
 	d = &delivery{
-		n: n, group: group{n.Source, n.App, n.Key}, replaced: make(chan struct{}),
+		n: n, kept: n, group: group{n.Source, n.App, n.Key}, replaced: make(chan struct{}),
 		timeout: time.After(answerWithin), answered: make(chan struct{}),
 	}
 	// An error means the record is kept for this run but was not saved: an
@@ -325,7 +348,7 @@ func (s *Service) known(id string) *delivery {
 		return d
 	}
 	if n, ok := s.o.Store.Get(id); ok {
-		d = &delivery{n: n, group: group{n.Source, n.App, n.Key}, answered: make(chan struct{})}
+		d = &delivery{n: n, kept: n, group: group{n.Source, n.App, n.Key}, answered: make(chan struct{})}
 		d.answer(nil)
 	}
 	// One that is being retried is known even if the history has dropped it.
