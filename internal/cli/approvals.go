@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/nearhost/nearhost/internal/agentapi"
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
+	"github.com/nearhost/nearhost/internal/safetext"
 	"github.com/nearhost/nearhost/internal/tui"
 )
 
@@ -46,7 +48,8 @@ type approvals struct {
 	onEnd func()
 	// onOpened and onShown, when set, are told what Opened and Shown are, as
 	// onAdd is told of a request: they must not block either. onShown is told
-	// of shown media too, with the collection's name as doc.
+	// of shown media too, with the collection's name as doc, a title in
+	// quotation marks.
 	onOpened func(agentapi.Passthrough)
 	onShown  func(requester, doc, url string)
 
@@ -110,7 +113,11 @@ func (q *approvals) ShownMedia(m agentapi.ShownMedia) {
 		Media: &control.ShownCollection{ID: m.ID, Files: m.Files, Titled: m.Titled},
 	}})
 	if q.onShown != nil {
-		q.onShown(m.Requester, m.Name, m.URL)
+		name := m.Name
+		if m.Titled {
+			name = quoted(name)
+		}
+		q.onShown(m.Requester, name, m.URL)
 	}
 }
 
@@ -247,20 +254,29 @@ func approvalSummary(a control.Approval) string {
 }
 
 // mediaSummary is what r asks to show: its title with the number of files,
-// or without a title its file, or how many it has.
+// or without a title its file, or how many it has. The title is in quotation
+// marks, as it is the agent's words, and nothing in the file's name is hidden.
 func mediaSummary(r *agentapi.MediaRequest) string {
 	files := fmt.Sprintf("%d files", len(r.Files))
 	if len(r.Files) == 1 {
 		files = "1 file"
 	}
-	title := printable(r.Title)
 	switch {
-	case title != "":
-		return fmt.Sprintf("%s (%s)", title, files)
+	case printable(r.Title) != "":
+		return fmt.Sprintf("%s (%s)", quoted(r.Title), files)
 	case len(r.Files) == 1:
-		return printable(r.Files[0].Name)
+		return safetext.Visible(r.Files[0].Name)
 	}
 	return files
+}
+
+// innerQuotes makes the double quotation marks in a text single.
+var innerQuotes = strings.NewReplacer(`"`, "'", "“", "'", "”", "'", "„", "'", "‟", "'", "＂", "'")
+
+// quoted is s made safe to print in quotation marks, with each run of spaces
+// one and its own marks single, so that it can't seem to end before it does.
+func quoted(s string) string {
+	return `"` + innerQuotes.Replace(strings.Join(strings.Fields(printable(s)), " ")) + `"`
 }
 
 // onOrigin names the machine a request came from in a sentence, as the

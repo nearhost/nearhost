@@ -76,10 +76,10 @@ func TestResolveMediaUnreadableOverSFTP(t *testing.T) {
 	if err := os.Chmod(bad, 0); err != nil {
 		t.Fatal(err)
 	}
-	if files, err := s.ResolveMedia(context.Background(), "mini", []string{good}); err != nil || len(files) != 1 {
+	if files, err := s.ResolveMedia(context.Background(), "mini", askedPaths(good)); err != nil || len(files) != 1 {
 		t.Fatalf("a readable one: %v, %v", files, err)
 	}
-	_, err := s.ResolveMedia(context.Background(), "mini", []string{good, bad})
+	_, err := s.ResolveMedia(context.Background(), "mini", askedPaths(good, bad))
 	want := agentapi.MediaProblem{Path: bad, Code: report.AgentNotMedia, Why: "Nearhost isn't allowed to read b.png."}
 	if got := mediaProblems(t, err); len(got) != 1 || got[0] != want {
 		t.Fatalf("problems %+v, want %+v", got, want)
@@ -112,7 +112,7 @@ func TestResolveMediaSpeedOverSFTP(t *testing.T) {
 	}
 	wait.Store(int64(25 * time.Millisecond))
 	started := time.Now()
-	if _, err := s.ResolveMedia(context.Background(), "mini", paths); err != nil {
+	if _, err := s.ResolveMedia(context.Background(), "mini", askedPaths(paths...)); err != nil {
 		t.Fatal(err)
 	}
 	took := time.Since(started)

@@ -143,7 +143,9 @@ export interface paths {
          *     A client also fetches the state again on an envelope of kind
          *     `config`, which the core sends after a new config was applied: the
          *     projects, their routes (`sites`) and servers may have changed. The
-         *     core sends it as well when a collection of media is no longer served.
+         *     core sends it as well when a collection of media is no longer served,
+         *     and when an agent shows one again within seconds: its files may have
+         *     been written again, and its `Opened` is newer.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -1947,7 +1949,8 @@ export interface components {
          *     opened without asking; a document or media shown without asking; a
          *     reset, after which the client fetches again what `GET /v1/events`
          *     says; a config, sent after a new config was applied or a collection
-         *     of media is no longer served, after which it fetches the state again;
+         *     of media is no longer served or was shown again, after which it fetches
+         *     the state again;
          *     a notification, new or updated; or that notifications were read.
          * @enum {string}
          */

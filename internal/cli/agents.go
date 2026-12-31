@@ -224,6 +224,9 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 		opts.Reload = r
 	}
 	a := &agents{api: agentapi.New(opts), id: id, runDir: runDir, sock: sock, grants: store, grantsOff: grantsOff, docs: docs}
+	if docs != nil {
+		docs.changed = a.servedChanged
+	}
 	if err := a.api.Listen(config.LocalServer, sock); err != nil {
 		if docs != nil {
 			docs.pool.Close()
@@ -657,7 +660,7 @@ func (a *agents) pruneServed(keep []string) {
 }
 
 // servedChanged has the core's clients fetch the state again, as media is no
-// longer served.
+// longer served, or was shown again.
 func (a *agents) servedChanged() {
 	if a.src == nil {
 		return

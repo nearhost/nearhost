@@ -104,6 +104,25 @@ func TestCollectionsAddReusesTheSameSet(t *testing.T) {
 	}
 }
 
+// Touch moves a served collection's Opened on and changes nothing else, and
+// serves nothing that was removed.
+func TestCollectionsTouch(t *testing.T) {
+	tbl := newTestCollections()
+	c := tbl.Add(Collection{Server: "leto", Requester: "claude", Title: "One", Files: mediaFiles("/a/1.png")})
+	other := tbl.Add(Collection{Server: "leto", Requester: "claude", Files: mediaFiles("/a/2.png")})
+	if !tbl.Touch(c.ID) {
+		t.Fatal("a served collection isn't touched")
+	}
+	got, _ := tbl.Get(c.ID)
+	if !got.Opened.After(other.Opened) || got.Title != "One" || !slices.Equal(got.Files, c.Files) {
+		t.Errorf("touched: %+v, was %+v", got, c)
+	}
+	tbl.Remove(c.ID)
+	if tbl.Touch(c.ID) || len(tbl.List("")) != 1 {
+		t.Errorf("a removed collection is back: %+v", tbl.List(""))
+	}
+}
+
 // Any tool can call itself RequesterUnknown, so what one shows never takes
 // the place of what another did.
 func TestCollectionsNeverReuseTheUnknownRequesters(t *testing.T) {

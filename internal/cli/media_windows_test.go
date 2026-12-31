@@ -22,12 +22,12 @@ func TestResolveMediaRefusesAJunctionOnWindows(t *testing.T) {
 		t.Fatalf("cannot make a junction: %v %s", err, out)
 	}
 	s := localShower(t)
-	_, err := s.ResolveMedia(context.Background(), config.LocalServer, []string{filepath.Join(junction, "a.png")})
+	_, err := s.ResolveMedia(context.Background(), config.LocalServer, askedPaths(filepath.Join(junction, "a.png")))
 	bad := mediaProblems(t, err)
 	if len(bad) != 1 || bad[0].Code != report.AgentNotMedia || !strings.Contains(bad[0].Why, "junction") {
 		t.Fatalf("problems %+v", bad)
 	}
-	if _, err := s.ResolveMedia(context.Background(), config.LocalServer, []string{filepath.Join(target, "a.png")}); err != nil {
+	if _, err := s.ResolveMedia(context.Background(), config.LocalServer, askedPaths(filepath.Join(target, "a.png"))); err != nil {
 		t.Fatalf("by its real path: %v", err)
 	}
 }

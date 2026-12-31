@@ -92,7 +92,8 @@ func (LocalFS) Open(_ context.Context, root, rootHandle, p string) (File, string
 
 // OpenAt opens p and asks the system for the path of the file it opened, which
 // must be p. Nothing is remembered from when p was approved, and no folder is
-// looked at, so there is no other moment to swap one in.
+// looked at, so there is no other moment to swap one in. openedAt says what
+// this doesn't stop.
 func (LocalFS) OpenAt(_ context.Context, p string) (File, error) {
 	f, err := os.Open(p)
 	if err != nil {
@@ -110,6 +111,10 @@ func (LocalFS) OpenAt(_ context.Context, p string) (File, error) {
 // refused. Only where there is no such call (open_other.go) does sameFileAt
 // decide, and someone who swaps a folder on the way back and forth in a loop
 // can beat that.
+//
+// On Linux the path is that of the mounts f was opened through, so a program
+// running as the user, in a mount namespace of its own, can make the system
+// name a file from elsewhere p.
 func openedAt(f *os.File, p string) bool {
 	switch runtime.GOOS {
 	case "linux", "darwin", "windows":
@@ -127,8 +132,9 @@ func openedAt(f *os.File, p string) bool {
 		return false
 	}
 	// A subst or mapped drive: the system names the file by where the drive
-	// leads. Whoever can write in a folder can't change that, though a program
-	// of the user's own can.
+	// leads. Whoever can write in a folder on the drive can't change that, but
+	// a program of the user's own can, and so can whoever can write above the
+	// folder the drive leads to, by putting another in its place.
 	vol := filepath.VolumeName(p)
 	root := rootHandlePath(vol + `\`)
 	return vol != "" && root != "" && sameOpened("windows", opened, onDrive(root, p[len(vol):]))

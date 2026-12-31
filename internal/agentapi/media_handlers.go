@@ -51,6 +51,7 @@ type mediaReqBody struct {
 type mediaFileBody struct {
 	Path    string `json:"path"`
 	Caption string `json:"caption"`
+	given   string // Path as the agent wrote it
 }
 
 // badMediaBody is why req, whose paths are as origin's machine names them,
@@ -115,12 +116,13 @@ func (s *Server) mediaAccess(origin string, req mediaReqBody, files []documents.
 // first place and caption. When they can't be shown it answers the request,
 // and ok is false.
 func (s *Server) resolveMedia(w http.ResponseWriter, r *http.Request, origin string, req mediaReqBody) (files []documents.MediaFile, ok bool) {
-	var paths, captions []string
+	var paths []MediaPath
+	var captions []string
 	seen := map[string]bool{}
 	for _, f := range req.Files {
 		if p := path.Clean(f.Path); !seen[p] {
 			seen[p] = true
-			paths, captions = append(paths, p), append(captions, f.Caption)
+			paths, captions = append(paths, MediaPath{Path: p, Given: f.given}), append(captions, f.Caption)
 		}
 	}
 	if n := len(paths); n > maxMediaPaths {
@@ -174,7 +176,7 @@ func (s *Server) mediaRequest(w http.ResponseWriter, r *http.Request) {
 	// Only spaces are trimmed: a line break stays, and is refused.
 	req.Title = strings.Trim(req.Title, " ")
 	for i, f := range req.Files {
-		req.Files[i] = mediaFileBody{Path: serverPath(o, plainDrivePath(f.Path)), Caption: strings.Trim(f.Caption, " ")}
+		req.Files[i] = mediaFileBody{Path: serverPath(o, plainDrivePath(f.Path)), Caption: strings.Trim(f.Caption, " "), given: f.Path}
 	}
 	if m := badMediaBody(req); m != nil {
 		fail(w, http.StatusBadRequest, m)
@@ -220,9 +222,10 @@ func (s *Server) mediaRequest(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !rec.opening {
-			// ServingMedia is asked without s.mu held.
+			// The files may have been written again, so they are shown anew
+			// where they are open. ReshowMedia is asked without s.mu held.
 			s.mu.Unlock()
-			serving := s.opts.Media.ServingMedia(rec.served)
+			serving := s.opts.Media.ReshowMedia(rec.served)
 			s.mu.Lock()
 			if !serving {
 				rec.removed, again = true, true

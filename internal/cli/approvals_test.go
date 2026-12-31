@@ -177,7 +177,7 @@ func TestNoticesAreNotPending(t *testing.T) {
 	if envs[2].Kind != control.KindShown || !reflect.DeepEqual(envs[2].Shown, &set) {
 		t.Errorf("shown media %+v", envs[2].Shown)
 	}
-	if want := [3]string{"codex", "Heroes", "https://localhost:6327/d/c1/"}; told != want {
+	if want := [3]string{"codex", `"Heroes"`, "https://localhost:6327/d/c1/"}; told != want {
 		t.Errorf("onShown told %v, want %v", told, want)
 	}
 	if got := q.Pending(); len(got) != 0 {
@@ -497,12 +497,17 @@ func TestApprovalLine(t *testing.T) {
 		{pass, "", "Claude Code on mini asks to open port 5173. Open nearhost to answer."},
 		{doc, "", "Codex on mini asks to show docs/plan.md. Open nearhost to answer."},
 		{prop, "", "A coding agent on mini proposes adding /srv/app. Open nearhost to answer."},
-		{media("Homepage hero options", "a.png", "b.png"), page, "Claude Code on mini asks to show Homepage hero options (2 files). Answer at https://nearhost.localhost:6327/approve/m1"},
-		{media("Homepage hero options", "a.png"), "", "Claude Code on mini asks to show Homepage hero options (1 file). Open nearhost to answer."},
+		{media("Homepage hero options", "a.png", "b.png"), page, "Claude Code on mini asks to show \"Homepage hero options\" (2 files). Answer at https://nearhost.localhost:6327/approve/m1"},
+		{media("Homepage hero options", "a.png"), "", "Claude Code on mini asks to show \"Homepage hero options\" (1 file). Open nearhost to answer."},
 		{media("", "hero-linen.jpg"), "", "Claude Code on mini asks to show hero-linen.jpg. Open nearhost to answer."},
 		{media("", "a.png", "b.png"), "", "Claude Code on mini asks to show 2 files. Open nearhost to answer."},
-		{media("", "a\x1b[2J\n.png"), "", "Claude Code on mini asks to show a[2J .png. Open nearhost to answer."},
-		{media("Hi\x1b[2J", "a.png"), "", "Claude Code on mini asks to show Hi[2J (1 file). Open nearhost to answer."},
+		{media("", "a\x1b[2J\n.png"), "", "Claude Code on mini asks to show a<U+001B>[2J<U+000A>.png. Open nearhost to answer."},
+		{media("", "a\u202egnp.\u200bpng"), "", "Claude Code on mini asks to show a<U+202E>gnp.<U+200B>png. Open nearhost to answer."},
+		{media("", "a     b.png"), "", "Claude Code on mini asks to show a b.png. Open nearhost to answer."},
+		{media("Hi\x1b[2J", "a.png"), "", "Claude Code on mini asks to show \"Hi[2J\" (1 file). Open nearhost to answer."},
+		// A title can't end its own quotation marks, nor stand apart from
+		// what follows.
+		{media("One\" (1 file). Allowed “already”     \"x", "a.png", "b.png"), "", "Claude Code on mini asks to show \"One' (1 file). Allowed 'already' 'x\" (2 files). Open nearhost to answer."},
 		{media("  ", "a.png"), "", "Claude Code on mini asks to show a.png. Open nearhost to answer."},
 		{local, "", "An agent on this machine asks to show plan.md. Open nearhost to answer."},
 	} {

@@ -169,6 +169,19 @@ func (t *Collections) Get(id string) (Collection, bool) {
 	return c.clone(), ok
 }
 
+// Touch marks the collection with the given ID as opened now, as Add does for
+// one shown again, and reports whether it is served.
+func (t *Collections) Touch(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	c, ok := t.byID[id]
+	if ok {
+		c.Opened = t.now()
+		t.byID[id] = c
+	}
+	return ok
+}
+
 // List returns copies of the collections on server, newest Opened first. An
 // empty server lists every server's.
 func (t *Collections) List(server string) []Collection {
