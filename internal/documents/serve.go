@@ -40,18 +40,21 @@ var renderMarkdown = func(src []byte, title string, th *Theme, home bool) ([]byt
 		"</title><pre>" + html.EscapeString(string(src)) + "</pre>\n"), nil
 }
 
-// handler serves the files of the trees in a table.
+// handler serves the files of the trees in a table and of the collections in
+// another.
 type handler struct {
 	table *Table
+	media *Collections
 	open  Opener
 }
 
 // NewHandler returns a handler serving GET and HEAD on /d/{id}/{path...}
-// from the tree with that ID in t, reading through the FS that open returns
-// for the tree's server. It parses the full request path itself, so it must
-// not be mounted behind a prefix strip.
-func NewHandler(t *Table, open Opener) http.Handler {
-	return &handler{table: t, open: open}
+// from the tree with that ID in t, or from the collection with it in m,
+// reading through the FS that open returns for the server it is on. It parses
+// the full request path itself, so it must not be mounted behind a prefix
+// strip.
+func NewHandler(t *Table, m *Collections, open Opener) http.Handler {
+	return &handler{table: t, media: m, open: open}
 }
 
 // headWriter drops the body, so HEAD gets the headers GET would.
@@ -71,7 +74,7 @@ func notFound(w http.ResponseWriter, r *http.Request) {
 	refuse(w, r, report.DocumentsNotFound, "404 page not found", http.StatusNotFound)
 }
 
-// ServeHTTP serves one tree file.
+// ServeHTTP serves one file of a tree or a collection.
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hd := w.Header()
 	hd.Set("X-Content-Type-Options", "nosniff")
@@ -94,6 +97,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		notFound(w, r)
 		return
 	}
+	// An ID is a collection's or a tree's, never both, and a collection
+	// answers for every path below its own.
+	if c, ok := h.media.Get(id); ok {
+		h.serveCollection(w, r, c, segs, slash)
+		return
+	}
 	tr, ok := h.table.Get(id)
 	if !ok {
 		notFound(w, r)
@@ -104,16 +113,20 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := strings.Join(segs, "/")
-	shown := path.Join(tr.Root, rel)
-	err := h.serve(w, r, tr, rel, segs, slash)
+	if err := h.serve(w, r, tr, rel, segs, slash); err != nil {
+		failed(w, r, tr.Server, path.Join(tr.Root, rel), err)
+	}
+}
+
+// failed sends the answer for err, from reading the file at shown on server.
+func failed(w http.ResponseWriter, r *http.Request, server, shown string, err error) {
 	switch {
-	case err == nil:
 	case errors.Is(err, ErrNotConnected):
-		notConnectedPage(w, r, tr.Server)
+		notConnectedPage(w, r, server)
 	case errors.Is(err, fs.ErrNotExist):
-		missingPage(w, r, tr.Server, shown)
+		missingPage(w, r, server, shown)
 	case errors.Is(err, ErrChanging):
-		changingPage(w, r, tr.Server, shown)
+		changingPage(w, r, server, shown)
 	case errors.Is(err, errRefused):
 		notFound(w, r)
 	default:
@@ -504,11 +517,11 @@ func redirectSlash(w http.ResponseWriter, r *http.Request, last string) {
 	w.WriteHeader(http.StatusMovedPermanently)
 }
 
-// splitPath parses an escaped /d/{id}/{path...} into the tree ID and the
-// decoded segments below the root. slash reports a trailing "/". ok is false
-// when the path isn't a tree path, or a segment doesn't decode, is empty in
-// the middle, starts with ".", or holds "/", "\" or NUL once decoded, so
-// "%2e%2e" and "%2F" can't step out of the root.
+// splitPath parses an escaped /d/{id}/{path...} into the ID, a tree's or a
+// collection's, and the decoded segments below it. slash reports a trailing
+// "/". ok is false when the path isn't of that form, or a segment doesn't
+// decode, is empty in the middle, starts with ".", or holds "/", "\" or NUL
+// once decoded, so "%2e%2e" and "%2F" can't step out of a tree's root.
 func splitPath(escaped string) (id string, segs []string, slash, ok bool) {
 	rest, found := strings.CutPrefix(escaped, "/d/")
 	if !found {

@@ -10,7 +10,8 @@ import (
 )
 
 // documentsPrefix is the path the documents of agents are served below on
-// Nearhost's page: /d/<tree id>/<path below the tree's root>.
+// Nearhost's page, /d/<tree id>/<path below the tree's root>, and the media
+// they show, /d/<collection id>/<n>/<file name>.
 const documentsPrefix = "/d/"
 
 // homeDocuments is what SetDocuments stored: the handler for paths below

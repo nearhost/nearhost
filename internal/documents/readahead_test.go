@@ -486,7 +486,7 @@ func clipOverPool(t *testing.T, size int) (f *fixture, p *Pool, stop func() stri
 	client, stop := sftpOver(t, f.dir, memoryPipe)
 	p = newTestPool(t, &dialer{fss: []FS{volumeFS{SFTPFS(client)}}}, 0)
 	f.tree = f.table.Add("apollo", f.root, "claude", "clip.mp4")
-	f.h = NewHandler(f.table, p.Open)
+	f.h = NewHandler(f.table, f.media, p.Open)
 	return f, p, stop
 }
 

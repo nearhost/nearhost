@@ -28,7 +28,7 @@ func overBoth(t *testing.T, test func(t *testing.T, f *fixture)) {
 			f.writeAt(t, "clip.mp4", clip, clipTime)
 			if over == "sftp" {
 				fsys := volumeFS{SFTPFS(inProcessSFTP(t, f.dir))}
-				f.h = NewHandler(f.table, func(context.Context, string) (FS, error) { return fsys, nil })
+				f.h = NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return fsys, nil })
 			}
 			test(t, f)
 		})

@@ -58,7 +58,7 @@ func TestSwapBetweenCheckAndOpenOverSFTPIsMissing(t *testing.T) {
 	f := newFixture(t)
 	f.write(t, "notes/a.md", "# A")
 	client := inProcessSFTP(t, f.dir)
-	remote := NewHandler(f.table, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
+	remote := NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
 	swapBeforeOpen(t, f)
 	rec := httptest.NewRecorder()
 	remote.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/d/"+f.tree.ID+"/notes/a.md?raw", nil))
@@ -480,7 +480,7 @@ func TestUnreadableRootStillServes(t *testing.T) {
 	if tr.RootHandle != "" {
 		t.Fatalf("RootHandle of an unreadable root = %q, want none", tr.RootHandle)
 	}
-	h := NewHandler(tbl, func(context.Context, string) (FS, error) { return LocalFS{}, nil })
+	h := NewHandler(tbl, NewCollections(time.Now), func(context.Context, string) (FS, error) { return LocalFS{}, nil })
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/d/"+tr.ID+"/notes/a.md?raw", nil))
 	if rec.Code != 200 || rec.Body.String() != "# A" {
@@ -640,7 +640,7 @@ func TestSFTPOpenStopsTryingWhenTheRequestEnds(t *testing.T) {
 func TestChangingPage(t *testing.T) {
 	tbl := NewTable(time.Now)
 	tr := tbl.Add("apollo", "/srv/app", "claude", "plan.md")
-	h := NewHandler(tbl, func(context.Context, string) (FS, error) {
+	h := NewHandler(tbl, NewCollections(time.Now), func(context.Context, string) (FS, error) {
 		return fakeFS{err: &fs.PathError{Op: "open", Path: "/srv/app/plan.md", Err: ErrChanging}}, nil
 	})
 	rec := httptest.NewRecorder()
@@ -671,6 +671,21 @@ func checkOpened(t *testing.T, client *sftp.Client, p string, lstat func(string)
 	defer file.Close()
 	_, err = fsys.compareOpened(file, serverPath(p))
 	return err
+}
+
+// pinAbove is lstat with the first answer for each folder above dir, the
+// test's own, kept: other tests write in those, which a check would see as
+// changing. They are asked for all the same, so a check takes as long.
+func pinAbove(dir string, lstat func(string) (fs.FileInfo, error)) func(string) (fs.FileInfo, error) {
+	var above sync.Map
+	return func(name string) (fs.FileInfo, error) {
+		info, err := lstat(name)
+		if err == nil && !strings.HasPrefix(name, serverPath(dir)) {
+			first, _ := above.LoadOrStore(name, info)
+			info = first.(fs.FileInfo)
+		}
+		return info, err
+	}
 }
 
 // touch gives name the modification time n minutes after a time in the past.
@@ -707,7 +722,7 @@ func TestCompareOpenedSeesAFolderChange(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, p := openTree(t)
 			client := inProcessSFTP(t, dir)
-			real := SFTPFS(client).(sftpFS).lstat
+			real := pinAbove(dir, SFTPFS(client).(sftpFS).lstat)
 			// Each folder is asked for once a look, and a look ends before
 			// the next begins, so each has a count of its own.
 			var overLooks, notesLooks int
@@ -726,11 +741,6 @@ func TestCompareOpenedSeesAFolderChange(t *testing.T) {
 				}
 				return real(name)
 			})
-			// The folders above the test's own are on the path too, and
-			// other tests write there.
-			if tc.want == nil && err == errChanged {
-				t.Skip("another test wrote in a folder above during the check")
-			}
 			if err != tc.want {
 				t.Errorf("err = %v, want %v", err, tc.want)
 			}
@@ -904,7 +914,7 @@ func TestSwapBetweenAnswersIsRefused(t *testing.T) {
 func TestDocumentThatShrinksOnceOpenIsChanging(t *testing.T) {
 	f := newFixture(t)
 	client := inProcessSFTP(t, f.dir)
-	f.h = NewHandler(f.table, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
+	f.h = NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
 	for _, name := range []string{"plan.md", "page.html"} {
 		f.write(t, name, strings.Repeat("words ", 100))
 		setSFTPCheckHook(t, func(stage string) {
@@ -919,4 +929,95 @@ func TestDocumentThatShrinksOnceOpenIsChanging(t *testing.T) {
 			t.Errorf("%s cut short: %d %q, want the page that says it keeps changing", name, rec.Code, rec.Body.String())
 		}
 	}
+}
+
+func TestSameOpened(t *testing.T) {
+	const composed, decomposed = "/a/caf\u00e9.png", "/a/cafe\u0301.png"
+	for _, tc := range []struct {
+		goos, opened, p string
+		want            bool
+	}{
+		{"linux", "/a/hero.png", "/a/hero.png", true},
+		{"linux", "/a/hero.png", "/a/Hero.png", false},
+		{"linux", "/a/hero.png (deleted)", "/a/hero.png", false},
+		{"linux", "/outside/hero.png", "/a/hero.png", false},
+		{"linux", decomposed, composed, false},
+		{"darwin", "/A/hero.png", "/a/Hero.png", true},
+		{"darwin", decomposed, composed, true},
+		{"darwin", "/a/other.png", "/a/hero.png", false},
+		{"darwin", "/Users/x/hero.png", "/System/Volumes/Data/Users/x/hero.png", true},
+		{"darwin", "/Users/y/hero.png", "/System/Volumes/Data/Users/x/hero.png", false},
+		{"darwin", "/System/Volumes/Data/Users/x/hero.png", "/Users/x/hero.png", false},
+		{"windows", `\\?\C:\a\hero.png`, "C:/a/Hero.PNG", true},
+		{"windows", `\\?\C:\outside\hero.png`, "C:/a/hero.png", false},
+		{"windows", `\\?\UNC\srv\share\hero.png`, "//srv/share/hero.png", true},
+		{"windows", `\\?\D:\work\a\hero.png`, "Z:/a/hero.png", false},
+		{"windows", `\\?\D:\work\a\hero.png`, onDrive(`\\?\D:\work`, "/a/hero.png"), true},
+		{"windows", `\\?\D:\work\outside\hero.png`, onDrive(`\\?\D:\work`, "/a/hero.png"), false},
+		{"windows", `\\?\D:\a\hero.png`, onDrive(`\\?\D:\`, "/a/hero.png"), true},
+	} {
+		if got := sameOpened(tc.goos, tc.opened, tc.p); got != tc.want {
+			t.Errorf("sameOpened(%s, %q, %q) = %v", tc.goos, tc.opened, tc.p, got)
+		}
+	}
+}
+
+// The path decides, not the file: the same file by a link's path is refused.
+func TestLocalOpenAt(t *testing.T) {
+	dir, p := openTree(t)
+	f, err := LocalFS{}.OpenAt(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	swapNotes(t, dir)
+	if f, err := (LocalFS{}).OpenAt(context.Background(), p); !errors.Is(err, fs.ErrNotExist) {
+		if f != nil {
+			f.Close()
+		}
+		t.Errorf("through a link: err = %v, want fs.ErrNotExist", err)
+	}
+}
+
+// The name the system gives decides, not the file's identity: a hard link to
+// the file at p, opened by its own path, is the same file and isn't at p. A
+// check by identity can be beaten by a folder swapped in a loop.
+func TestOpenedAtGoesByTheName(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux is sure to name a hard link by the path it was opened by")
+	}
+	dir, p := openTree(t)
+	other := dir + "/outside/link.md"
+	if err := os.Link(p, other); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if !sameFileAt(f, p) || openedAt(f, p) {
+		t.Errorf("sameFileAt %v, openedAt %v; want true, false", sameFileAt(f, p), openedAt(f, p))
+	}
+	if !openedAt(f, other) {
+		t.Error("the link isn't at its own path")
+	}
+}
+
+// macOS serves a file whose path is spelled through its data volume.
+func TestLocalOpenAtOnTheDataVolume(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	_, p := openTree(t)
+	if _, err := os.Stat(dataVolume + p); err != nil {
+		t.Skipf("the temporary folder isn't on the data volume: %v", err)
+	}
+	f, err := LocalFS{}.OpenAt(context.Background(), dataVolume+p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	opened, err := openedPath(f.(*os.File))
+	t.Logf("%s is open as %s, %v", dataVolume+p, opened, err)
 }

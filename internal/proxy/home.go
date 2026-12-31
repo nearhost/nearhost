@@ -80,7 +80,8 @@ func (h *Home) Provision(caddy.Context) error { return nil }
 // ServeHTTP implements caddyhttp.MiddlewareHandler. Paths below /d/ go to
 // the documents handler SetDocuments stored, which sets its own headers; a
 // successful answer there at hostname.PageHost also gives the browser the
-// page cookie, as the link proves it was given a document. Pairing's paths,
+// page cookie, as the link proves it was given a document, and so does the
+// redirect of a collection's link to its page in the app. Pairing's paths,
 // the API's and those that take notifications in ntfy's format (see serveNtfy)
 // go to their own handlers. The web app, set by SetApp, answers
 // every other GET and HEAD at the page hosts, other than the server's own
@@ -157,21 +158,29 @@ func (h *Home) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Han
 }
 
 // cookieOnSuccess adds the page cookie to a document's response when its
-// status is 2xx, and to nothing else: a 404 for an unknown id, a redirect
-// or an error page gives the browser nothing.
+// status is 2xx, or 302 after Allow302, and to nothing else: a 404 for an
+// unknown id, any other redirect or an error page gives the browser nothing.
 type cookieOnSuccess struct {
 	http.ResponseWriter
 	// r is the request answered, which decides whether the cookie is set
 	// at all (see setPageCookie).
-	r     *http.Request
-	wrote bool
+	r *http.Request
+	// redirect is set by Allow302.
+	redirect bool
+	wrote    bool
 }
 
-// WriteHeader adds the cookie for a 2xx status before passing it on.
+// Allow302 lets a 302 give the cookie too. The documents handler calls it for
+// the link of a collection being served, which leads to the app, and for
+// nothing else.
+func (c *cookieOnSuccess) Allow302() { c.redirect = true }
+
+// WriteHeader adds the cookie for a 2xx status, or an allowed 302, before
+// passing it on.
 func (c *cookieOnSuccess) WriteHeader(status int) {
 	if !c.wrote {
 		c.wrote = true
-		if status >= 200 && status < 300 {
+		if (status >= 200 && status < 300) || (c.redirect && status == http.StatusFound) {
 			setPageCookie(c.Header(), c.r)
 		}
 	}

@@ -60,6 +60,11 @@ func (v volumeFS) Open(ctx context.Context, root, rootHandle, p string) (File, s
 	return v.FS.Open(ctx, serverPath(root), rootHandle, serverPath(p))
 }
 
+// OpenAt is SFTPFS's, with the server's spelling of the volume.
+func (v volumeFS) OpenAt(ctx context.Context, p string) (File, error) {
+	return v.FS.OpenAt(ctx, serverPath(p))
+}
+
 // Home is SFTPFS's, with the volume spelt as the documents package does.
 func (v volumeFS) Home(ctx context.Context) (string, error) {
 	got, err := v.FS.Home(ctx)
@@ -214,8 +219,8 @@ func TestHandlerOverSFTPMatchesLocal(t *testing.T) {
 	// A root stored as a symlink resolves elsewhere, so both serve it as
 	// gone.
 	viaLink := f.table.Add("apollo", path.Join(f.dir, "rootlink"), "claude", "plan.md")
-	local := NewHandler(f.table, func(context.Context, string) (FS, error) { return LocalFS{}, nil })
-	remote := NewHandler(f.table, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
+	local := NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return LocalFS{}, nil })
+	remote := NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
 
 	for _, id := range []string{f.tree.ID, viaLink.ID} {
 		for _, p := range []string{
@@ -241,8 +246,8 @@ func TestHiddenTreeOverSFTPMatchesLocal(t *testing.T) {
 	f := newFixtureAt(t, ".ssh")
 	writeHiddenFiles(t, f)
 	client := inProcessSFTP(t, f.dir)
-	local := NewHandler(f.table, func(context.Context, string) (FS, error) { return LocalFS{}, nil })
-	remote := NewHandler(f.table, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
+	local := NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return LocalFS{}, nil })
+	remote := NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
 	for _, p := range append(hiddenServed, hiddenRefused...) {
 		do := func(h http.Handler) *httptest.ResponseRecorder {
 			rec := httptest.NewRecorder()
@@ -272,7 +277,7 @@ func TestSwappedRootOverSFTPServesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := inProcessSFTP(t, f.dir)
-	remote := NewHandler(f.table, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
+	remote := NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return volumeFS{SFTPFS(client)}, nil })
 	do := func(p string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		remote.ServeHTTP(rec, httptest.NewRequest("GET", "/d/"+f.tree.ID+"/"+p, nil))

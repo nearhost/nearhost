@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // File is an open file. Stat is of the open handle, not of its path.
@@ -33,6 +35,11 @@ type FS interface {
 	// error wrapping fs.ErrNotExist when the opened file isn't below root,
 	// or the root folder isn't the one the tree was made with.
 	Open(ctx context.Context, root, rootHandle, p string) (File, string, error)
+	// OpenAt opens the one file at p, a path RealPath once returned, for
+	// reading. It gives an error wrapping fs.ErrNotExist when the file it
+	// opened isn't the one at exactly that path, as when p or a folder above
+	// it was swapped for a symlink.
+	OpenAt(ctx context.Context, p string) (File, error)
 	// Home returns the user's home folder.
 	Home(ctx context.Context) (string, error)
 }
@@ -81,6 +88,87 @@ func (LocalFS) Open(_ context.Context, root, rootHandle, p string) (File, string
 		return nil, "", err
 	}
 	return f, rel, nil
+}
+
+// OpenAt opens p and asks the system for the path of the file it opened, which
+// must be p. Nothing is remembered from when p was approved, and no folder is
+// looked at, so there is no other moment to swap one in.
+func (LocalFS) OpenAt(_ context.Context, p string) (File, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	if !openedAt(f, p) {
+		f.Close()
+		return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
+	}
+	return f, nil
+}
+
+// openedAt reports whether the open file f is the one at p, by the path the
+// system gives for f. A system that can name an open file but fails to is
+// refused. Only where there is no such call (open_other.go) does sameFileAt
+// decide, and someone who swaps a folder on the way back and forth in a loop
+// can beat that.
+func openedAt(f *os.File, p string) bool {
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+	default:
+		return sameFileAt(f, p)
+	}
+	opened, err := openedPath(f)
+	if err != nil {
+		return false
+	}
+	if sameOpened(runtime.GOOS, opened, p) {
+		return true
+	}
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	// A subst or mapped drive: the system names the file by where the drive
+	// leads. Whoever can write in a folder can't change that, though a program
+	// of the user's own can.
+	vol := filepath.VolumeName(p)
+	root := rootHandlePath(vol + `\`)
+	return vol != "" && root != "" && sameOpened("windows", opened, onDrive(root, p[len(vol):]))
+}
+
+// onDrive returns the path rest, from a drive's root down, on the drive whose
+// root Windows names root.
+func onDrive(root, rest string) string {
+	return strings.TrimSuffix(slashed("windows", root), "/") + "/" + strings.TrimLeft(filepath.ToSlash(rest), "/")
+}
+
+// dataVolume is where macOS mounts the volume that holds /Users and the like.
+// It gives the path of an open file there without it.
+const dataVolume = "/System/Volumes/Data"
+
+// sameOpened reports whether opened, the path goos gives for an open file, is
+// p, a resolved path. On Linux it must be p exactly, so the " (deleted)" that
+// /proc adds for a file since deleted makes it another.
+//
+// macOS and Windows give the path as stored, which on most of their volumes
+// may differ from p in case, and on macOS in Unicode form, so there those
+// don't count. Where a volume or a folder does tell case apart, a
+// case-sensitive macOS volume or a Windows folder marked so, a file whose
+// path differs from p in no more than that passes for the one at p.
+//
+// A Windows path through a junction or a volume mounted in a folder, which
+// RealPath leaves as it is, is given resolved and so isn't p.
+func sameOpened(goos, opened, p string) bool {
+	switch goos {
+	case "windows":
+		return strings.EqualFold(slashed(goos, opened), strings.ReplaceAll(p, `\`, "/"))
+	case "darwin":
+		opened, p = norm.NFC.String(opened), norm.NFC.String(p)
+		if strings.EqualFold(opened, p) {
+			return true
+		}
+		rest, ok := strings.CutPrefix(p, dataVolume+"/")
+		return ok && strings.EqualFold(opened, "/"+rest)
+	}
+	return opened == p
 }
 
 // openedBelowRoot returns the path below root of the open file f, which was

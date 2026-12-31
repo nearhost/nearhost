@@ -55,11 +55,20 @@ func (f fakeFS) Open(ctx context.Context, root, rootHandle, p string) (File, str
 	return f.LocalFS.Open(ctx, root, rootHandle, p)
 }
 
+// OpenAt fails with f.err when it is set.
+func (f fakeFS) OpenAt(ctx context.Context, p string) (File, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.LocalFS.OpenAt(ctx, p)
+}
+
 // fixture is a tree on disk served by a handler.
 type fixture struct {
 	dir, root string
 	table     *Table
 	tree      Tree
+	media     *Collections
 	h         http.Handler
 }
 
@@ -92,7 +101,8 @@ func newFixtureAt(t *testing.T, rel string) *fixture {
 	tbl.trees[tr.ID].Hidden = InHiddenFolder(rel)
 	tr.Hidden = InHiddenFolder(rel)
 	open := func(ctx context.Context, server string) (FS, error) { return LocalFS{}, nil }
-	return &fixture{dir: dir, root: root, table: tbl, tree: tr, h: NewHandler(tbl, open)}
+	media := NewCollections(time.Now)
+	return &fixture{dir: dir, root: root, table: tbl, tree: tr, media: media, h: NewHandler(tbl, media, open)}
 }
 
 // write creates rel below the root, with its folders.
@@ -310,7 +320,7 @@ func TestSymlinkedRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	tbl := NewTable(time.Now)
-	h := NewHandler(tbl, func(context.Context, string) (FS, error) { return LocalFS{}, nil })
+	h := NewHandler(tbl, NewCollections(time.Now), func(context.Context, string) (FS, error) { return LocalFS{}, nil })
 	get := func(root string) *httptest.ResponseRecorder {
 		tr := tbl.Add("local", root, "claude", "docs/p.md")
 		rec := httptest.NewRecorder()
@@ -473,7 +483,7 @@ func TestLiveReads(t *testing.T) {
 func TestNotConnectedPage(t *testing.T) {
 	tbl := NewTable(time.Now)
 	tr := tbl.Add("apollo", "/srv/app", "claude", "plan.md")
-	h := NewHandler(tbl, func(_ context.Context, server string) (FS, error) {
+	h := NewHandler(tbl, NewCollections(time.Now), func(_ context.Context, server string) (FS, error) {
 		return nil, fmt.Errorf("%s: %w", server, ErrNotConnected)
 	})
 	rec := httptest.NewRecorder()
@@ -489,7 +499,7 @@ func TestNotConnectedPage(t *testing.T) {
 	checkHeaders(t, rec, mdCSP)
 
 	// A connection that drops after the FS is handed out gives the same page.
-	h = NewHandler(tbl, func(context.Context, string) (FS, error) {
+	h = NewHandler(tbl, NewCollections(time.Now), func(context.Context, string) (FS, error) {
 		return fakeFS{err: fmt.Errorf("sftp: %w", ErrNotConnected)}, nil
 	})
 	rec = httptest.NewRecorder()
@@ -712,7 +722,7 @@ func TestHeadReadsNoBody(t *testing.T) {
 	f := newFixture(t)
 	f.write(t, "big.css", strings.Repeat("a{}\n", 1<<16))
 	var read int64
-	f.h = NewHandler(f.table, func(context.Context, string) (FS, error) { return countingFS{read: &read}, nil })
+	f.h = NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return countingFS{read: &read}, nil })
 	rec := f.do(t, "HEAD", "big.css")
 	if rec.Code != 200 || rec.Body.Len() != 0 || rec.Header().Get("Content-Type") != "text/css; charset=utf-8" {
 		t.Fatalf("HEAD: %d, %d bytes, %q", rec.Code, rec.Body.Len(), rec.Header().Get("Content-Type"))
