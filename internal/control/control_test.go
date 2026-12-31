@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
 
@@ -30,7 +31,16 @@ type fakeBackend struct {
 
 func (f *fakeBackend) Info() Info     { return f.info }
 func (f *fakeBackend) Status() Status { return f.status }
-func (f *fakeBackend) State() State   { return f.state }
+
+// State is the fake's state, whose media is never null, as the core's.
+func (f *fakeBackend) State() State {
+	st := f.state
+	if st.Media == nil {
+		st.Media = []documents.Collection{}
+	}
+	return st
+}
+
 func (f *fakeBackend) Stop() {
 	f.mu.Lock()
 	defer f.mu.Unlock()

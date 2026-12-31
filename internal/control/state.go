@@ -26,9 +26,10 @@ const (
 	// again, and goes on with the envelopes numbered after the reset's. What
 	// else it fetches, and when besides, is in GET /v1/events in openapi.yaml.
 	KindReset = "reset"
-	// KindConfig says a new config was applied: the projects, their routes
-	// and servers may have changed, so the client fetches the state again.
-	// It follows the event that tells of it in the log.
+	// KindConfig says a new config was applied, or that media is no longer
+	// served: the projects, their routes and servers, or what is served, may
+	// have changed, so the client fetches the state again. For a config it
+	// follows the event that tells of it in the log.
 	KindConfig = "config"
 	// KindNotification carries a notification: a new one, or one the client
 	// has seen, by its ID, as it is now. It is in the history by then.
@@ -122,8 +123,11 @@ type State struct {
 	Sites        map[string]Site      `json:"sites"`
 	Passthroughs []engine.Passthrough `json:"passthroughs"`
 	Documents    []documents.Tree     `json:"documents"` // newest first
-	Grants       []grants.Grant       `json:"grants"`
-	GrantsError  string               `json:"grantsError,omitempty"`
+	// Media are the collections of images, videos and audio served, newest
+	// first; never null.
+	Media       []documents.Collection `json:"media"`
+	Grants      []grants.Grant         `json:"grants"`
+	GrantsError string                 `json:"grantsError,omitempty"`
 	// GrantsProblem is GrantsError as a message, with its code; nil when
 	// the grants could be read.
 	GrantsProblem *report.Message `json:"grantsProblem,omitempty"`

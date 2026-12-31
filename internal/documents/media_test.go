@@ -171,9 +171,12 @@ func TestCollectionsRemoveAndPrune(t *testing.T) {
 	if list := tbl.List("hera"); len(list) != 1 || list[0].ID != hera {
 		t.Errorf(`List("hera") = %+v`, list)
 	}
-	tbl.Remove(leto)
-	tbl.Remove("unknown")
-	tbl.Prune([]string{"leto", "apollo"})
+	if !tbl.Remove(leto) || tbl.Remove(leto) || tbl.Remove("unknown") {
+		t.Error("Remove must report whether the collection was served")
+	}
+	if n := tbl.Prune([]string{"leto", "apollo"}); n != 1 {
+		t.Errorf("Prune removed %d, want 1", n)
+	}
 	if list := tbl.List(""); len(list) != 1 || list[0].ID != apollo {
 		t.Errorf("after Remove and Prune: %+v, want only apollo's", list)
 	}

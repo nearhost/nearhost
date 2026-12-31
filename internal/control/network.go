@@ -30,6 +30,8 @@ var networkAllowed = map[string]bool{
 	"POST /v1/passthroughs/{id}/close":           true,
 	"POST /v1/documents/requests/{id}/answer":    true,
 	"POST /v1/documents/{id}/remove":             true,
+	"POST /v1/media/requests/{id}/answer":        true,
+	"POST /v1/media/{id}/remove":                 true,
 	"GET /v1/devices":                            true,
 	"DELETE /v1/devices/{name}":                  true,
 	// The notifications. Those about one device's pushes also need the
@@ -82,6 +84,7 @@ var networkDenied = map[string]bool{
 	"POST /v1/network/firewall/recheck": true, // local network administration
 	"GET /v1/page":                      true, // returns the page's URL, carrying the page secret
 	"POST /v1/documents/{id}/open":      true, // opens a browser on the machine
+	"POST /v1/media/{id}/open":          true, // opens a browser on the machine
 	"GET /v1/notify/tokens":             true, // local administration
 	"POST /v1/notify/tokens":            true, // gives out a secret that sends notifications
 	"DELETE /v1/notify/tokens/{name}":   true, // local administration

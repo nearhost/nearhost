@@ -85,7 +85,7 @@ tags:
   - name: projects
   - name: servers
   - name: agents
-    description: Proposals, passthroughs, documents and grants.
+    description: Proposals, passthroughs, documents, media and grants.
   - name: capture
     description: Requests and responses the proxy kept.
   - name: network
@@ -212,7 +212,8 @@ paths:
 
         A client also fetches the state again on an envelope of kind
         `config`, which the core sends after a new config was applied: the
-        projects, their routes (`sites`) and servers may have changed.
+        projects, their routes (`sites`) and servers may have changed. The
+        core sends it as well when a collection of media is no longer served.
       parameters:
         - name: after
           in: query
@@ -1124,6 +1125,58 @@ paths:
         "501": {$ref: "#/components/responses/Unimplemented"}
         default: {$ref: "#/components/responses/ActionFailed"}
 
+  /v1/media/requests/{id}/answer:
+    post:
+      operationId: answerMedia
+      x-nearhost-network: true
+      tags: [agents]
+      summary: Answer a media request.
+      parameters: [{$ref: "#/components/parameters/ApprovalID"}]
+      requestBody: {$ref: "#/components/requestBodies/Answer"}
+      responses:
+        "200":
+          description: The answer was taken, and the files are served when it allowed them.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MediaAnswer"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/media/{id}/open:
+    post:
+      operationId: openMedia
+      tags: [agents]
+      summary: Open the page of a served collection in the browser.
+      description: Answers 409 with the code `documents.open-in-app` when the core is networked and opens nothing in a browser on its own machine.
+      parameters: [{$ref: "#/components/parameters/CollectionID"}]
+      responses:
+        "204": {$ref: "#/components/responses/Done"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/media/{id}/remove:
+    post:
+      operationId: removeMedia
+      x-nearhost-network: true
+      tags: [agents]
+      summary: Stop serving the collection with the id.
+      description: An envelope of kind `config` follows when it was served.
+      parameters: [{$ref: "#/components/parameters/CollectionID"}]
+      responses:
+        "204": {$ref: "#/components/responses/Done"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
   /v1/grants/revoke:
     post:
       operationId: revokeGrant
@@ -1762,6 +1815,12 @@ components:
       required: true
       description: The id of the served documents, as `Tree.ID` gives it.
       schema: {type: string}
+    CollectionID:
+      name: id
+      in: path
+      required: true
+      description: The id of the served collection, as `Collection.ID` gives it.
+      schema: {type: string}
     ExchangeID:
       name: id
       in: path
@@ -2194,6 +2253,7 @@ components:
         - sites
         - passthroughs
         - documents
+        - media
         - grants
         - approvals
         - clients
@@ -2243,6 +2303,10 @@ components:
           type: [array, "null"]
           description: Newest first.
           items: {$ref: "#/components/schemas/Tree"}
+        media:
+          type: array
+          description: The collections of images, videos and audio served, newest first.
+          items: {$ref: "#/components/schemas/Collection"}
         grants:
           type: [array, "null"]
           items: {$ref: "#/components/schemas/Grant"}
@@ -2543,7 +2607,7 @@ components:
         Requester: {type: string}
         Kind:
           type: string
-          description: '"passthrough" or "documents".'
+          description: '"passthrough", "documents" or "media".'
         Created: {type: string, format: date-time}
 
     # ---------------------------------------------------------- the stream
@@ -2604,8 +2668,8 @@ components:
         the user's answer; that an approval waits no longer; a passthrough
         opened without asking; a document or media shown without asking; a reset,
         after which the client fetches again what `GET /v1/events` says; a
-        config, sent after a new config was applied, after which it fetches
-        the state again; a notification, new or updated; or that
+        config, sent after a new config was applied or a collection of media
+        is no longer served, after which it fetches the state again; a notification, new or updated; or that
         notifications were read.
       type: string
       enum: [event, approval, ended, opened, shown, reset, config, notification, read]
@@ -2720,6 +2784,40 @@ components:
           items: {$ref: "#/components/schemas/MediaFile"}
         CanAlways: {type: boolean}
         Expires: {type: string, format: date-time}
+
+    Collection:
+      description: |
+        A set of media files that an agent was allowed to show, with the Go
+        field names. File n, counting from 1, is at `/d/<ID>/<n>/<Name>` on
+        Nearhost's page.
+      type: object
+      additionalProperties: false
+      required: [ID, Server, Requester, Title, Files, Opened]
+      properties:
+        ID: {type: string}
+        Server: {type: string}
+        Requester: {type: string}
+        Title:
+          type: string
+          description: What the agent calls the files; empty when it gave no title.
+        Files:
+          type: array
+          description: The files, 1 to 50, in the agent's order.
+          items: {$ref: "#/components/schemas/MediaFile"}
+        Opened:
+          type: string
+          format: date-time
+          description: When the files were last shown.
+
+    MediaAnswer:
+      description: What came of an answer to a media request. The Go handler answers an unnamed struct.
+      type: object
+      additionalProperties: false
+      required: [collection]
+      properties:
+        collection:
+          type: string
+          description: The id of the collection served; empty for a No.
 
     MediaFile:
       description: An image, video or audio file, with the Go field names.
@@ -3224,7 +3322,7 @@ components:
         requester: {type: string}
         kind:
           type: string
-          description: '"passthrough" or "documents".'
+          description: '"passthrough", "documents" or "media".'
 
     # --------------------------------------------------------------- setup
     SSHHostList:

@@ -471,6 +471,26 @@ func TestGrantsShowKind(t *testing.T) {
 	}
 }
 
+// A media grant is told apart from the others, and its question says what
+// revoking it does.
+func TestRevokeAMediaGrant(t *testing.T) {
+	m, f := passModel(t)
+	f.passes = nil
+	f.grantList = []grants.Grant{{Server: "apollo", Requester: "claude-code", Kind: grants.KindMedia,
+		Created: time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)}}
+	m.grantCache["apollo"].at = time.Time{}
+	run(m, m.fetchGrants())
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	wantText(t, m, "Claude Code · media · since 30 Dec")
+	press(m, "tab")
+	press(m, "x")
+	wantText(t, m, "Stop always allowing Claude Code to show media on apollo?", "Files being served stay served.")
+	settle(m, press(m, "y"))
+	if got := f.passthroughCalls(); !slices.Equal(got, []string{"revoke apollo claude-code media"}) {
+		t.Fatalf("calls %v", got)
+	}
+}
+
 // A click on a passthrough row only selects it; a double-click opens it in
 // the browser, as o does.
 func TestDoubleClickPassthroughOpensIt(t *testing.T) {

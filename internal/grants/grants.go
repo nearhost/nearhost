@@ -28,6 +28,11 @@ const KindPassthrough = "passthrough"
 // the laptop's browser without a prompt.
 const KindDocuments = "documents"
 
+// KindMedia is the kind of grant that lets an agent show any image, video or
+// audio file it lists without a prompt. It covers no document, and has no
+// roots.
+const KindMedia = "media"
+
 // Grant is one "Always allow" answer. The token hash is kept in the file and
 // is never returned, nor are the hashes of the roots a documents grant
 // covers.

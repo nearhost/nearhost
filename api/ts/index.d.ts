@@ -142,7 +142,8 @@ export interface paths {
          *
          *     A client also fetches the state again on an envelope of kind
          *     `config`, which the core sends after a new config was applied: the
-         *     projects, their routes (`sites`) and servers may have changed.
+         *     projects, their routes (`sites`) and servers may have changed. The
+         *     core sends it as well when a collection of media is no longer served.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -954,6 +955,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/media/requests/{id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Answer a media request. */
+        post: operations["answerMedia"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/media/{id}/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open the page of a served collection in the browser.
+         * @description Answers 409 with the code `documents.open-in-app` when the core is networked and opens nothing in a browser on its own machine.
+         */
+        post: operations["openMedia"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/media/{id}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop serving the collection with the id.
+         * @description An envelope of kind `config` follows when it was served.
+         */
+        post: operations["removeMedia"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/grants/revoke": {
         parameters: {
             query?: never;
@@ -1629,6 +1687,8 @@ export interface components {
             passthroughs: components["schemas"]["EnginePassthrough"][] | null;
             /** @description Newest first. */
             documents: components["schemas"]["Tree"][] | null;
+            /** @description The collections of images, videos and audio served, newest first. */
+            media: components["schemas"]["Collection"][];
             grants: components["schemas"]["Grant"][] | null;
             grantsError?: string;
             grantsProblem?: components["schemas"]["Message"];
@@ -1830,7 +1890,7 @@ export interface components {
         Grant: {
             Server: string;
             Requester: string;
-            /** @description "passthrough" or "documents". */
+            /** @description "passthrough", "documents" or "media". */
             Kind: string;
             /** Format: date-time */
             Created: string;
@@ -1884,8 +1944,8 @@ export interface components {
          *     the user's answer; that an approval waits no longer; a passthrough
          *     opened without asking; a document or media shown without asking; a reset,
          *     after which the client fetches again what `GET /v1/events` says; a
-         *     config, sent after a new config was applied, after which it fetches
-         *     the state again; a notification, new or updated; or that
+         *     config, sent after a new config was applied or a collection of media
+         *     is no longer served, after which it fetches the state again; a notification, new or updated; or that
          *     notifications were read.
          * @enum {string}
          */
@@ -1967,6 +2027,30 @@ export interface components {
             CanAlways: boolean;
             /** Format: date-time */
             Expires: string;
+        };
+        /**
+         * @description A set of media files that an agent was allowed to show, with the Go
+         *     field names. File n, counting from 1, is at `/d/<ID>/<n>/<Name>` on
+         *     Nearhost's page.
+         */
+        Collection: {
+            ID: string;
+            Server: string;
+            Requester: string;
+            /** @description What the agent calls the files; empty when it gave no title. */
+            Title: string;
+            /** @description The files, 1 to 50, in the agent's order. */
+            Files: components["schemas"]["MediaFile"][];
+            /**
+             * Format: date-time
+             * @description When the files were last shown.
+             */
+            Opened: string;
+        };
+        /** @description What came of an answer to a media request. The Go handler answers an unnamed struct. */
+        MediaAnswer: {
+            /** @description The id of the collection served; empty for a No. */
+            collection: string;
         };
         /** @description An image, video or audio file, with the Go field names. */
         MediaFile: {
@@ -2343,7 +2427,7 @@ export interface components {
         RevokeGrantRequest: {
             server: string;
             requester: string;
-            /** @description "passthrough" or "documents". */
+            /** @description "passthrough", "documents" or "media". */
             kind: string;
         };
         /** @description The SSH hosts that could be added as a server. */
@@ -2779,6 +2863,8 @@ export interface components {
         PassthroughID: string;
         /** @description The id of the served documents, as `Tree.ID` gives it. */
         DocumentsID: string;
+        /** @description The id of the served collection, as `Collection.ID` gives it. */
+        CollectionID: string;
         /** @description The id of the captured exchange. */
         ExchangeID: string;
     };
@@ -3917,6 +4003,75 @@ export interface operations {
             path: {
                 /** @description The id of the served documents, as `Tree.ID` gives it. */
                 id: components["parameters"]["DocumentsID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Done"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    answerMedia: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the approval that waits, as `Approval.id` gives it. */
+                id: components["parameters"]["ApprovalID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Answer"];
+        responses: {
+            /** @description The answer was taken, and the files are served when it allowed them. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaAnswer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    openMedia: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the served collection, as `Collection.ID` gives it. */
+                id: components["parameters"]["CollectionID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Done"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    removeMedia: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the served collection, as `Collection.ID` gives it. */
+                id: components["parameters"]["CollectionID"];
             };
             cookie?: never;
         };

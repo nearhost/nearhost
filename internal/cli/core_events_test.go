@@ -671,6 +671,20 @@ func TestEventsOpened(t *testing.T) {
 
 	w.queue.Shown("mini", "codex", "plans/a b.md", "https://nearhost.localhost:6327/d/tree/plans/a%20b.md")
 	same(t, w.want("Codex showed plans/a b.md")[0], notify.Notification{Event: notify.EventOpened, Link: "/d/tree/plans/a%20b.md"})
+
+	w.queue.ShownMedia(agentapi.ShownMedia{Origin: "mini", Requester: "claude-code", ID: "c1", Name: "Homepage hero options", Files: 6, URL: "https://nearhost.localhost:6327/d/c1/"})
+	same(t, w.want("Claude Code showed Homepage hero options")[0], notify.Notification{Event: notify.EventOpened, Link: "/d/c1/"})
+}
+
+// A request to show media notifies as one to show a document does.
+func TestEventsMediaRequest(t *testing.T) {
+	w := newEventsWorld(t).start()
+	expires := w.clock.now().Add(10 * time.Minute)
+	w.queue.ReviewMedia(agentapi.MediaRequest{ID: "m1", Origin: "mini", Requester: "claude-code", Title: "Heroes",
+		Files: []documents.MediaFile{{Name: "a.png"}, {Name: "b.png"}}, Expires: expires})
+	same(t, w.want("Claude Code on mini asks to show Heroes (2 files)")[0], notify.Notification{
+		ID: "request:m1", Event: notify.EventRequests, Priority: notify.High, Link: "/approve/m1", Approval: "m1", Expires: expires,
+	})
 }
 
 func TestEventsProjectAndDevice(t *testing.T) {

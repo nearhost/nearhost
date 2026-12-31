@@ -995,7 +995,7 @@ func TestCorruptGrantsServesAgentsWithoutPassthrough(t *testing.T) {
 	}
 	defer a.close()
 	a.review(reviewer{&tui.Proposals{}})
-	if !strings.Contains(note, grantFile(home)) || !strings.Contains(note, "passthrough and documents are off") {
+	if !strings.Contains(note, grantFile(home)) || !strings.Contains(note, "passthrough, documents and media are off") {
 		t.Fatalf("note %q", note)
 	}
 	out := getJSON(t, a.sock, "/v1")
