@@ -207,8 +207,9 @@ var ErrInUse = errors.New("another process is serving on the socket")
 type Options struct {
 	// Laptop names this machine to agents, as user@host.
 	Laptop string
-	// Machine is this machine's host name, for messages that name the
-	// machine the core runs on; "" reads as "this machine".
+	// Machine is this machine's short host name, for messages that name the
+	// machine the core runs on, and as the source of notifications sent from
+	// it; "" reads as "this machine".
 	Machine string
 	// Attached reports whether a client follows the core, so an interface
 	// is open on it, for GET /v1 to say; nil, or false, reads as none. It is

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -23,14 +24,20 @@ type inbox struct {
 	// though an update of it comes before the list does.
 	since time.Time
 	held  map[string]notify.Notification // by ID
-	// old are the IDs that are no news: those the stream has announced, and
-	// those a connection's first fetch held. first is set until that fetch
-	// is answered.
-	old   map[string]bool
-	first bool
+	// old are the IDs that are no news, with when each was made: those the
+	// stream has announced, and those a connection's first fetch held. first
+	// is the number of that fetch until it, or a later one, is answered; 0
+	// then. An answer to an earlier fetch is the connection before's.
+	old   map[string]time.Time
+	first uint64
 	// read are the IDs known to be read, held or not yet. None is ever
 	// unread again.
 	read map[string]bool
+	// early are the IDs in read that are not in old, so when they were made
+	// isn't known, with what announced was as each was read. announced counts
+	// the IDs the stream has announced.
+	early     map[string]int
+	announced int
 	// marking are the IDs marked read here that the core has not answered
 	// for yet.
 	marking map[string]bool
@@ -51,16 +58,16 @@ type inbox struct {
 func newInbox() *inbox {
 	return &inbox{
 		since: time.Now(), held: map[string]notify.Notification{},
-		old: map[string]bool{}, read: map[string]bool{}, marking: map[string]bool{},
+		old: map[string]time.Time{}, read: map[string]bool{}, early: map[string]int{}, marking: map[string]bool{},
 	}
 }
 
-// attached notes that the stream has attached: the next list is the first of
+// attached notes that the stream has attached: the next fetch is the first of
 // this connection.
 func (in *inbox) attached() {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	in.first = true
+	in.first = in.latest + 1
 }
 
 // fetching starts a fetch of the list, and returns its number.
@@ -79,11 +86,12 @@ func (in *inbox) fetched(n uint64, list []notify.Notification) {
 	if n != in.latest {
 		return
 	}
-	if in.first {
+	defer in.trimLocked()
+	if in.first != 0 && n >= in.first {
 		for _, note := range list {
-			in.old[note.ID] = true
+			in.oldLocked(note)
 		}
-		in.first = false
+		in.first = 0
 	}
 	clear(in.held)
 	for _, note := range append(list, in.meanwhile...) {
@@ -125,8 +133,12 @@ func (in *inbox) wantsFetch() bool {
 func (in *inbox) came(note notify.Notification) bool {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	old := in.old[note.ID]
-	in.old[note.ID] = true
+	defer in.trimLocked()
+	_, old := in.old[note.ID]
+	if !old {
+		in.announced++
+	}
+	in.oldLocked(note)
 	if in.waiting {
 		in.meanwhile = append(in.meanwhile, note)
 	}
@@ -137,12 +149,62 @@ func (in *inbox) came(note notify.Notification) bool {
 	return !old && !in.isReadLocked(note) && !note.Created.Before(in.since)
 }
 
+// oldLocked notes that note is no news from now on.
+func (in *inbox) oldLocked(note notify.Notification) {
+	in.old[note.ID] = note.Created
+	delete(in.early, note.ID)
+}
+
+// readLocked notes that id is read.
+func (in *inbox) readLocked(id string) {
+	in.read[id] = true
+	if _, ok := in.old[id]; !ok {
+		in.early[id] = in.announced
+	}
+}
+
+// trimLocked forgets the IDs that the core's history can't hold any more, and
+// so are in no envelope or list to come. The history has the MaxRecords made
+// last, so one that so many were made after has gone from it. Those made at the
+// same time stay, as which of them the core drops isn't known here. When a
+// notification was made is by the core's clock, so its age by the clock here
+// isn't looked at. An ID that was read before it was announced goes once so
+// many have been announced since, which were made after it.
+func (in *inbox) trimLocked() {
+	forget := func(id string) {
+		delete(in.old, id)
+		delete(in.early, id)
+		delete(in.read, id)
+		if _, ok := in.held[id]; ok {
+			delete(in.held, id) // or it could show as unread again
+			in.shown = nil
+		}
+	}
+	// Not at each one that comes, as it goes through them all.
+	if len(in.old) > 2*notify.MaxRecords {
+		made := slices.SortedFunc(maps.Values(in.old), func(a, b time.Time) int { return b.Compare(a) })
+		oldest := made[notify.MaxRecords-1]
+		for id, at := range in.old {
+			if at.Before(oldest) {
+				forget(id)
+			}
+		}
+	}
+	if len(in.early) > 2*notify.MaxRecords {
+		for id, at := range in.early {
+			if in.announced-at >= notify.MaxRecords {
+				forget(id)
+			}
+		}
+	}
+}
+
 // putLocked holds note, in place of any held with its ID, and of an older
 // one with its source, app and key. It reports whether it is held: not when
 // a newer one with those is.
 func (in *inbox) putLocked(note notify.Notification) bool {
 	if note.Read {
-		in.read[note.ID] = true
+		in.readLocked(note.ID)
 	}
 	if note.Key != "" {
 		for id, h := range in.held {
@@ -168,8 +230,9 @@ func (in *inbox) readIDs(ids []string) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	for _, id := range ids {
-		in.read[id] = true
+		in.readLocked(id)
 	}
+	in.trimLocked()
 	in.shown = nil
 }
 
@@ -197,7 +260,7 @@ func (in *inbox) marked(ids []string, done bool) {
 	for _, id := range ids {
 		delete(in.marking, id)
 		if done {
-			in.read[id] = true
+			in.readLocked(id)
 		}
 	}
 	in.shown = nil
@@ -264,13 +327,17 @@ func (b *clientBackend) loadNotifications(ctx context.Context, n uint64) {
 	}
 }
 
-// MarkNotificationsRead marks every notification read, here at once, and
-// returns what tells the core. When the core refuses, the list is fetched
-// again, so that it says what the core does.
+// MarkNotificationsRead marks every notification held read, here at once, and
+// returns what tells the core. The core is told which, not to mark all: one
+// that arrived after this is one the user hasn't seen. When the core refuses,
+// the list is fetched again, so that it says what the core does.
 func (b *clientBackend) MarkNotificationsRead() func(context.Context) error {
 	ids := b.notes.mark()
+	if len(ids) == 0 {
+		return func(context.Context) error { return nil }
+	}
 	return func(ctx context.Context) error {
-		err := b.c.MarkNotificationsRead(ctx, nil)
+		err := b.c.MarkNotificationsRead(ctx, ids)
 		b.notes.marked(ids, err == nil)
 		if err != nil {
 			b.loadNotifications(ctx, b.notes.fetching())

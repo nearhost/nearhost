@@ -2118,7 +2118,9 @@ export interface components {
          */
         NotificationSourceKind: "nearhost" | "machine" | "token";
         /**
-         * @description A `low` notification is listed without a push.
+         * @description A `low` notification is listed without a push, but for a recovery: one
+         *     with a `key` is pushed when any notification with the same source, app
+         *     and key was pushed since the last `low` one.
          * @enum {string}
          */
         NotificationPriority: "low" | "normal" | "high";
@@ -2131,10 +2133,10 @@ export interface components {
          */
         NotificationEvent: "requests" | "opened" | "projects" | "problems" | "devices";
         /**
-         * @description Why a notification has reached no device: its priority is low; every
-         *     device muted it; no device takes pushes; networked mode is off; the
-         *     pushes failed; or they are still being tried, and an update follows.
-         *     Absent when it did reach one.
+         * @description Why a notification has reached no device: its priority is low, and it
+         *     is no recovery; every device muted it; no device takes pushes; networked
+         *     mode is off; the pushes failed; or they are still being tried, and an
+         *     update follows. Absent when it did reach one.
          * @enum {string}
          */
         NotificationReason: "low" | "muted" | "no-devices" | "not-networked" | "push-failed" | "pending";

@@ -265,6 +265,87 @@ func TestInboxAnnouncesWhatAFetchBroughtFirst(t *testing.T) {
 	}
 }
 
+// A fetch of the connection before, answered once the stream has attached
+// again, isn't the first of the new one.
+func TestInboxLateFetchOfTheOldConnection(t *testing.T) {
+	in := newInbox()
+	in.attached()
+	late := in.fetching()
+	in.attached()
+	in.fetched(late, nil)
+	missed := sent("missed", 0)
+	in.fetched(in.fetching(), []notify.Notification{missed})
+	if in.came(missed) {
+		t.Error("reconnecting replayed one")
+	}
+	// Nor is one that the new connection's first has overtaken.
+	in.attached()
+	in.fetching()
+	again := sent("again", 0)
+	in.fetched(in.fetching(), []notify.Notification{again})
+	if in.came(again) {
+		t.Error("replayed after a second fetch")
+	}
+}
+
+// What is known of an ID is kept while the core's history can hold it, and no
+// longer: the interface can be open for months.
+func TestInboxForgetsWhatTheCoreHasDropped(t *testing.T) {
+	in := newInbox()
+	in.since = time.Now().Add(-time.Hour)
+	in.attached()
+	in.fetched(in.fetching(), nil)
+	at := func(i int) notify.Notification {
+		n := sent(fmt.Sprint(i), 0)
+		n.Key = "k" // so that the list holds one, and the core's history all
+		n.Created = in.since.Add(time.Duration(i) * time.Millisecond)
+		return n
+	}
+	const count = 5 * notify.MaxRecords
+	for i := range count {
+		in.readIDs([]string{fmt.Sprint("hidden", i)}) // never announced
+		if !in.came(at(i)) {
+			t.Fatalf("%d did not arrive", i)
+		}
+		in.readIDs([]string{fmt.Sprint(i)})
+	}
+	if limit := 4 * notify.MaxRecords; len(in.old) > limit || len(in.read) > 2*limit || len(in.early) > limit {
+		t.Errorf("%d old, %d read and %d early IDs are held after %d", len(in.old), len(in.read), len(in.early), count)
+	}
+	// An update of any that the core can still hold, which came unread.
+	for i := count - notify.MaxRecords; i < count; i++ {
+		if in.came(at(i)) {
+			t.Fatalf("%d arrived again", i)
+		}
+	}
+}
+
+// A read that came before its notification holds, though many came between,
+// and those made at one time are dropped together or not at all.
+func TestInboxForgetsNoneTooSoon(t *testing.T) {
+	in := newInbox()
+	in.since = time.Now().Add(-time.Hour)
+	same := sent("", 0)
+	for i := range 3*notify.MaxRecords - 1 {
+		same.ID = fmt.Sprint(i)
+		in.came(same)
+	}
+	for i := range 3*notify.MaxRecords - 1 {
+		same.ID = fmt.Sprint(i)
+		if in.came(same) {
+			t.Fatalf("%d arrived again", i)
+		}
+	}
+	in = newInbox()
+	in.readIDs([]string{"ahead"})
+	for i := range notify.MaxRecords - 1 {
+		in.came(sent(fmt.Sprint(i), 0))
+	}
+	if in.came(sent("ahead", 0)) {
+		t.Error("one that was read arrived")
+	}
+}
+
 // The list is held to the core's own limits, as it tells of nothing it drops.
 func TestInboxTrimsToTheCoresLimits(t *testing.T) {
 	in := newInbox()
@@ -376,6 +457,12 @@ func TestInboxWithAnOlderCore(t *testing.T) {
 		http.NotFound(w, r)
 		return true
 	})
+	requests := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return asked
+	}
+	testutil.WaitUntil(t, 10*time.Second, func() bool { return requests() > 0 }, "the list to be asked for")
 	time.Sleep(3 * refreshEvery / 2) // a refresh or two
 	mu.Lock()
 	defer mu.Unlock()
@@ -446,6 +533,59 @@ func TestInboxMarkAllRead(t *testing.T) {
 	waitInbox(t, b, "b a")
 	if n := h.core.Notifications(); !n[0].Read || !n[1].Read {
 		t.Errorf("the core has %+v", n)
+	}
+}
+
+// One that arrives after the list was marked was not seen, so the core is told
+// of those marked alone; with none it is told nothing.
+func TestInboxMarksOnlyWhatWasThere(t *testing.T) {
+	var mu sync.Mutex
+	told := 0
+	h, b := proxied(t, func(_ http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/v1/notifications/read" {
+			told++
+		}
+		return false
+	})
+	waitInbox(t, b, "a*")
+	tell := b.MarkNotificationsRead()
+	h.core.setNotes(sent("late", 0), sent("a", time.Hour))
+	if err := tell(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.core.Notifications(); n[0].Read || !n[1].Read {
+		t.Errorf("the core has %+v, want the late one unread", n)
+	}
+	if err := b.MarkNotificationsRead()(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.core.Notifications(); n[0].Read {
+		t.Error("with none to mark, the late one was read")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if told != 1 {
+		t.Errorf("the core was told %d times, want once", told)
+	}
+}
+
+// The core takes the IDs of a whole history at once, however long they are.
+func TestInboxMarksAFullHistory(t *testing.T) {
+	var notes []notify.Notification
+	for i := range notify.MaxRecords {
+		notes = append(notes, sent(fmt.Sprintf("%064d", i), time.Minute))
+	}
+	h, b, _ := notesBackend(t, notes...)
+	testutil.WaitUntil(t, 10*time.Second, func() bool { return b.Inbox().Unread == notify.MaxRecords }, "the list")
+	if err := b.MarkNotificationsRead()(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range h.core.Notifications() {
+		if !n.Read {
+			t.Fatalf("%s is unread", n.ID)
+		}
 	}
 }
 

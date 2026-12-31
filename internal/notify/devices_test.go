@@ -641,8 +641,10 @@ func TestReadPushChangesNothing(t *testing.T) {
 	if err != nil || got["phone"].Sub == nil {
 		t.Errorf("ReadPush = %v, %v", got, err)
 	}
-	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
-		t.Errorf("mode changed: %v, %v", info.Mode(), err)
+	if info, err := os.Stat(path); err != nil {
+		t.Error(err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
+		t.Errorf("mode changed: %v", info.Mode())
 	}
 	must(t, os.WriteFile(path, []byte("broken"), 0o644))
 	if _, err := ReadPush(path); !errorIs(err, report.NotifyPushFile) {
@@ -697,6 +699,31 @@ func TestSeenReadsARepairedFileAgain(t *testing.T) {
 	must(t, os.Remove(path))
 	if got, err := s.Seen(); err != nil || len(got) != 0 {
 		t.Errorf("Seen once it is deleted = %v, %v", got, err)
+	}
+}
+
+// A repaired file put in the place of a broken one can be as long, as old and
+// of the same mode, as when a backup is copied back with its time.
+func TestSeenReadsAReplacedFileAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.json")
+	at := time.Now().Add(-time.Hour)
+	write := func(path, content string) {
+		t.Helper()
+		must(t, os.WriteFile(path, []byte(content), 0o600))
+		must(t, os.Chtimes(path, at, at))
+	}
+	write(path, "[]")
+	s := OpenPushStore(path, time.Now)
+	if _, err := s.Device("phone"); err == nil {
+		t.Fatal("no error from a broken file")
+	}
+	if _, err := s.Seen(); !errorIs(err, report.NotifyPushFile) {
+		t.Errorf("Seen of a broken file = %v", err)
+	}
+	write(path+".new", "{}")
+	must(t, os.Rename(path+".new", path))
+	if _, err := s.Seen(); err != nil {
+		t.Errorf("Seen once it is replaced = %v", err)
 	}
 }
 

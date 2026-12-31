@@ -24,6 +24,7 @@ import (
 	"github.com/nearhost/nearhost/internal/devices"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/firewall"
+	"github.com/nearhost/nearhost/internal/hostname"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
@@ -44,6 +45,7 @@ type eventsWorld struct {
 	health   map[string]engine.ServerHealth
 	network  engine.NetworkState
 	sent     []notify.Notification
+	ended    []string                       // the IDs whose pushes were ended
 	history  map[string]notify.Notification // the newest record, by key
 
 	states chan engine.Event // unbuffered, as are ticks: see settle
@@ -110,8 +112,13 @@ func newEventsWorld(t *testing.T) *eventsWorld {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.sent = append(w.sent, n)
+	}, func(id string) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.ended = append(w.ended, id)
 	}, w.latest, w.clock.now)
 	w.queue.onAdd = func(control.Approval) { w.e.asked() }
+	w.queue.onEnd = w.e.asked
 	w.queue.onOpened, w.queue.onShown = w.e.opened, w.e.shown
 	return w
 }
@@ -246,6 +253,18 @@ func (w *eventsWorld) want(titles ...string) []notify.Notification {
 	return sent
 }
 
+// wantEnded checks whose pushes were ended since the last call.
+func (w *eventsWorld) wantEnded(ids ...string) {
+	w.t.Helper()
+	w.settle()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !slices.Equal(w.ended, ids) {
+		w.t.Errorf("ended %q, want %q", w.ended, ids)
+	}
+	w.ended = nil
+}
+
 // same checks a notification but for its title, which want has checked.
 func same(t *testing.T, got, want notify.Notification) {
 	t.Helper()
@@ -265,13 +284,28 @@ func TestEventsRequests(t *testing.T) {
 	w.queue.ReviewPassthrough(passAt("p1", expires))
 	sent := w.want("Claude Code on mini asks to open port 5173")
 	same(t, sent[0], notify.Notification{
-		Event: notify.EventRequests, Priority: notify.High, Link: "/approve/p1", Approval: "p1", Expires: expires,
+		ID: "request:p1", Event: notify.EventRequests, Priority: notify.High, Link: "/approve/p1", Approval: "p1", Expires: expires,
 	})
 	// It is told once, whatever comes after it.
 	w.queue.ReviewDocument(agentapi.DocRequest{ID: "d1", Origin: config.LocalServer, Requester: "codex", Doc: "docs/plan.md", Expires: expires})
 	w.want("Codex on this machine asks to show docs/plan.md")
 	w.queue.Review(agentapi.Proposal{ID: "a1", Origin: "mini", Path: "/home/me/code/shop", Expires: expires})
 	w.want("A coding agent on mini proposes adding ~/code/shop")
+	// One that waits no longer, answered or expired, is pushed no more.
+	w.wantEnded()
+	w.queue.Ended("d1")
+	w.wantEnded("request:d1")
+	w.queue.Ended("d1")
+	w.queue.ReviewPassthrough(passAt("p2", expires))
+	w.want("Claude Code on mini asks to open port 5173")
+	w.wantEnded()
+	w.clock.advance(10*time.Minute + time.Second)
+	w.queue.Pending() // drops them, as the sweeper does
+	w.settle()
+	w.mu.Lock()
+	slices.Sort(w.ended)
+	w.mu.Unlock()
+	w.wantEnded("request:a1", "request:p1", "request:p2")
 }
 
 // A request answered, withdrawn or expired before the goroutine gets to it is
@@ -332,9 +366,18 @@ func TestEventsChangeOfRoutes(t *testing.T) {
 	line := engine.Event{Project: "web", Report: report.Warnf(report.NearhostrcPending, "asks")}
 	pending("one")
 	w.publish(line)
-	same(t, w.want("web wants to change its routes")[0], notify.Notification{
-		Event: notify.EventRequests, Priority: notify.High, Link: "/change/web",
-	})
+	told := func(sha string) string {
+		t.Helper()
+		n := w.want("web wants to change its routes")[0]
+		if !strings.HasPrefix(n.ID, changeID("web", sha)+":") {
+			t.Errorf("ID %q for version %s", n.ID, sha)
+		}
+		same(t, n, notify.Notification{
+			ID: n.ID, Key: "change:web", Event: notify.EventRequests, Priority: notify.High, Link: "/change/web",
+		})
+		return n.ID
+	}
+	one := told("one")
 	// Read again, or not readable for a while, it is the same change.
 	w.publish(line)
 	w.setStatus("web", engine.ProjectStatus{State: engine.StateRunning, Notice: "cannot read it"})
@@ -343,12 +386,269 @@ func TestEventsChangeOfRoutes(t *testing.T) {
 	w.look()
 	w.want()
 	pending("two")
+	w.wantEnded()
 	w.look() // the event was dropped
-	w.want("web wants to change its routes")
+	two := told("two")
+	w.wantEnded(one)
 	// Answered before it was looked at.
 	w.setStatus("web", engine.ProjectStatus{State: engine.StateRunning})
 	w.publish(line)
 	w.want()
+	w.wantEnded(two)
+	// It waits as its project leaves the config.
+	pending("three")
+	w.look()
+	three := told("three")
+	w.apply(&config.Config{})
+	w.wantEnded(three)
+}
+
+// An ID says which version of which project's file is meant, and is one a
+// record can have.
+func TestChangeID(t *testing.T) {
+	id := changeID("web", "one")
+	if id != changeID("web", "one") || id == changeID("web", "two") || id == changeID("api", "one") || changeID("a b", "c") == changeID("a", "b c") {
+		t.Error("the ID doesn't tell versions and projects apart")
+	}
+	first, second := newChangeID("web", "one"), newChangeID("web", "one")
+	if first == second || !strings.HasPrefix(first, id+":") {
+		t.Errorf("two waits of one version have %q and %q", first, second)
+	}
+	if _, err := notify.Clean(notify.Input{Title: "x", ID: first}); err != nil {
+		t.Errorf("%q: %v", id, err)
+	}
+}
+
+// changesRun is one run of a core, over the history and the devices in a folder
+// that the runs share.
+type changesRun struct {
+	*eventsWorld
+	store *notify.Store
+	close func()
+}
+
+// changesWorld is what the runs share, and what the test sets between steps.
+type changesWorld struct {
+	t         *testing.T
+	dir       string
+	networked atomic.Bool
+	refuses   atomic.Bool // no push gets through, and each is tried again
+	mu        sync.Mutex
+	pushed    []string // the IDs of what the phone got
+}
+
+func (c *changesWorld) Push(_ context.Context, _ notify.Subscription, n notify.Notification) (notify.Outcome, error) {
+	if c.refuses.Load() {
+		return notify.Retry, errors.New("couldn't reach the push service")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pushed = append(c.pushed, n.ID)
+	return notify.Took, nil
+}
+
+func (c *changesWorld) pushFile() *notify.PushStore {
+	return notify.OpenPushStore(filepath.Join(c.dir, "push.json"), time.Now)
+}
+
+func (c *changesWorld) subscribe() {
+	c.t.Helper()
+	if err := c.pushFile().Subscribe("phone", testSubscription(c.t, "https://web.push.apple.com/phone")); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// run starts a core whose project web waits with the version sha.
+func (c *changesWorld) run(sha string) *changesRun {
+	c.t.Helper()
+	w := newEventsWorld(c.t)
+	store := notify.OpenStore(filepath.Join(c.dir, "notifications.json"), w.clock.now)
+	svc := notify.New(notify.Options{
+		Store: store, Push: c.pushFile(), Pusher: c, Core: "k3f9q2", Now: w.clock.now,
+		Paired:    func() ([]string, error) { return []string{"phone"}, nil },
+		Networked: c.networked.Load,
+		Publish:   func(notify.Notification) {},
+	})
+	w.e.send, w.e.end, w.e.latest = svc.SendOwn, svc.End, store.Latest
+	r := &changesRun{eventsWorld: w, store: store, close: sync.OnceFunc(func() { w.stop(); svc.Close() })}
+	w.start()
+	c.t.Cleanup(r.close)
+	r.waits(sha)
+	return r
+}
+
+// waits has the project wait with the version sha, or with none for "".
+func (r *changesRun) waits(sha string) {
+	r.t.Helper()
+	st := engine.ProjectStatus{State: engine.StateRunning}
+	if sha != "" {
+		st.Pending = &engine.Change{SHA256: sha}
+	}
+	r.setStatus("web", st)
+	r.look()
+	r.look()
+}
+
+// listed waits for the newest of the project's notifications to have reason,
+// and returns its ID.
+func (r *changesRun) listed(reason notify.Reason) string {
+	r.t.Helper()
+	var n notify.Notification
+	testutil.WaitUntil(r.t, 4*time.Second, func() bool {
+		n, _ = r.store.Latest(notify.Source{Kind: notify.FromNearhost, Name: "studio"}, "", "change:web")
+		return n.Reason == reason
+	}, "the change to be "+string(reason))
+	return n.ID
+}
+
+// wantPushed checks that the phone got count notifications, each its own.
+func (c *changesWorld) wantPushed(count int) {
+	c.t.Helper()
+	got := func() []string { c.mu.Lock(); defer c.mu.Unlock(); return slices.Clone(c.pushed) }
+	testutil.WaitUntil(c.t, 4*time.Second, func() bool { return len(got()) >= count }, fmt.Sprintf("push %d", count))
+	ids := got()
+	slices.Sort(ids)
+	if len(ids) != count || len(slices.Compact(slices.Clone(ids))) != count {
+		c.t.Errorf("pushed %q, want %d", ids, count)
+	}
+}
+
+// A change of routes is told once each time it waits, and not again after a
+// restart if a device got it.
+func TestEventsChangeToldOncePerWait(t *testing.T) {
+	test := func(name string, f func(c *changesWorld)) {
+		t.Run(name, func(t *testing.T) {
+			c := &changesWorld{t: t, dir: t.TempDir()}
+			c.networked.Store(true)
+			c.subscribe()
+			f(c)
+		})
+	}
+	test("back to an earlier version", func(c *changesWorld) {
+		r := c.run("one")
+		c.wantPushed(1)
+		r.waits("two")
+		c.wantPushed(2)
+		r.waits("one")
+		c.wantPushed(3)
+		if n := len(r.store.List()); n != 1 {
+			c.t.Errorf("%d are listed, want the newest", n)
+		}
+	})
+	test("ended while it was tried", func(c *changesWorld) {
+		c.refuses.Store(true)
+		r := c.run("one")
+		first := r.listed(notify.ReasonPending)
+		r.waits("")
+		if id := r.listed(notify.ReasonPushFailed); id != first {
+			c.t.Errorf("%s ended, want %s", id, first)
+		}
+		c.refuses.Store(false)
+		r.waits("one")
+		c.wantPushed(1)
+	})
+	test("its project removed and added", func(c *changesWorld) {
+		r := c.run("one")
+		c.wantPushed(1)
+		cfg := r.Config()
+		r.apply(&config.Config{})
+		r.apply(cfg)
+		r.look()
+		c.wantPushed(2)
+	})
+	test("no phone", func(c *changesWorld) {
+		if err := c.pushFile().Unsubscribe("phone"); err != nil {
+			c.t.Fatal(err)
+		}
+		r := c.run("one")
+		r.listed(notify.ReasonNoDevices)
+		r.close()
+		c.subscribe()
+		c.run("one")
+		c.wantPushed(1)
+	})
+	test("networked mode off", func(c *changesWorld) {
+		c.networked.Store(false)
+		r := c.run("one")
+		r.listed(notify.ReasonNotNetworked)
+		r.close()
+		c.networked.Store(true)
+		c.run("one")
+		c.wantPushed(1)
+	})
+	test("stopped while it was tried", func(c *changesWorld) {
+		c.refuses.Store(true)
+		r := c.run("one")
+		r.listed(notify.ReasonPending)
+		r.close()
+		c.refuses.Store(false)
+		c.run("one")
+		c.wantPushed(1)
+	})
+	test("still waiting after a restart", func(c *changesWorld) {
+		r := c.run("one")
+		c.wantPushed(1)
+		id := r.listed(notify.ReasonDelivered)
+		r.waits("") // declined, which the next run doesn't know
+		r.close()
+		for range 2 {
+			r = c.run("one")
+			r.close() // which sends what is queued
+			if got := r.listed(notify.ReasonDelivered); got != id {
+				c.t.Errorf("listed again as %s, after %s", got, id)
+			}
+		}
+		c.wantPushed(1)
+		// The first look only: one that waits anew is told.
+		r = c.run("one")
+		r.waits("")
+		r.waits("one")
+		c.wantPushed(2)
+		r.listed(notify.ReasonDelivered)
+		r.close()
+		c.run("two")
+		c.wantPushed(3)
+	})
+}
+
+// busyPusher is a push service that can't be reached.
+type busyPusher struct{ asked chan struct{} }
+
+func (p busyPusher) Push(context.Context, notify.Subscription, notify.Notification) (notify.Outcome, error) {
+	p.asked <- struct{}{}
+	return notify.Retry, errors.New("couldn't reach the push service")
+}
+
+// The answer to a request ends the retries of its push at once.
+func TestAnsweredRequestIsPushedNoMore(t *testing.T) {
+	dir := t.TempDir()
+	push := notify.OpenPushStore(filepath.Join(dir, "push.json"), time.Now)
+	if err := push.Subscribe("phone", testSubscription(t, "https://web.push.apple.com/phone")); err != nil {
+		t.Fatal(err)
+	}
+	history := notify.OpenStore(filepath.Join(dir, "notifications.json"), time.Now)
+	pusher := busyPusher{make(chan struct{}, 100)}
+	svc := notify.New(notify.Options{
+		Store: history, Push: push, Pusher: pusher, Core: "k3f9q2", Now: time.Now,
+		Paired:    func() ([]string, error) { return []string{"phone"}, nil },
+		Networked: func() bool { return true },
+		Publish:   func(notify.Notification) {},
+	})
+	t.Cleanup(svc.Close)
+	queue := newApprovals(control.NewHub(), time.Now)
+	t.Cleanup(queue.close)
+	own, stop := startCoreEvents(context.Background(), engine.New(&config.Config{}, engine.Options{}), queue, &notifications{Service: svc, history: history})
+	t.Cleanup(stop)
+	queue.onAdd = func(control.Approval) { own.asked() }
+	queue.ReviewPassthrough(passAt("p1", time.Now().Add(time.Hour)))
+	take(t, pusher.asked)
+	reason := func() notify.Reason { n, _ := history.Get("request:p1"); return n.Reason }
+	if got := reason(); got != notify.ReasonPending {
+		t.Fatalf("reason %q while it is tried", got)
+	}
+	queue.Ended("p1")
+	// The next try is 5 seconds after the first, and the last 10 minutes.
+	testutil.WaitUntil(t, 4*time.Second, func() bool { return reason() == notify.ReasonPushFailed }, "the delivery to end")
 }
 
 func TestEventsOpened(t *testing.T) {
@@ -1111,7 +1411,7 @@ func TestCoreSendsItsOwnNotifications(t *testing.T) {
 	id := out["id"].(string)
 	n := waitForOwn(t, "Claude Code on this machine asks to show docs/p.md")
 	host, _ := os.Hostname()
-	if n.Approval != id || n.Link != "/approve/"+id || n.Expires.IsZero() || n.Priority != notify.High || n.Source.Name != host {
+	if n.Approval != id || n.Link != "/approve/"+id || n.Expires.IsZero() || n.Priority != notify.High || n.Source.Name != hostname.Short(host) {
 		t.Errorf("sent %+v", n)
 	}
 	// The answer opens it, which is not told again.

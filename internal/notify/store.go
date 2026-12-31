@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,6 +36,11 @@ type Store struct {
 	blocked error          // why the file must not be written, for now
 	unsaved bool           // records holds changes the file does not
 	aside   error          // where a file that was no history went
+
+	// unread is when each unread record that List shows was made, newest
+	// first, for Unread to count without mu. It changes with records, but for
+	// what time alone drops from them.
+	unread atomic.Pointer[[]time.Time]
 }
 
 // rename is os.Rename, replaced in tests to act as a file that can't be moved.
@@ -90,6 +96,7 @@ func (s *Store) load() {
 		}
 	}
 	sortNewestFirst(s.records)
+	s.count()
 }
 
 // setAside renames the file at path to the first of path.bad, path.bad.2 and
@@ -145,8 +152,29 @@ func (s *Store) kept(records []Notification) []Notification {
 	return records[:n]
 }
 
-// prune drops what the history no longer keeps. The caller holds s.mu.
-func (s *Store) prune() { s.records = s.kept(s.records) }
+// count sets unread by records. The caller holds s.mu, or has the only
+// reference to s.
+func (s *Store) count() {
+	var unread []time.Time
+	for _, n := range s.shown() {
+		if !n.Read {
+			unread = append(unread, n.Created)
+		}
+	}
+	s.unread.Store(&unread)
+}
+
+// prune drops what the history no longer keeps. It counts again when it does,
+// or a clock that jumped ahead and was put right would leave unread what has
+// gone. The caller holds s.mu, or has the only reference to s.
+func (s *Store) prune() {
+	kept := s.kept(s.records)
+	if len(kept) == len(s.records) {
+		return
+	}
+	s.records = kept
+	s.count()
+}
 
 // commit makes records, in any order, the history and saves them. They are the history for
 // this run even when the save fails, so that alerts go on; the error says they
@@ -155,6 +183,7 @@ func (s *Store) commit(records []Notification) error {
 	// What is pruned goes by the order, and a change may have moved a record.
 	sortNewestFirst(records)
 	s.records = s.kept(records)
+	s.count()
 	s.unsaved = true
 	if s.blocked != nil {
 		return s.blocked
@@ -235,7 +264,8 @@ type group struct {
 }
 
 // shown is the list: newest first, with only the newest of each source, app
-// and key. A record with no key is never grouped. The caller holds s.mu.
+// and key. A record with no key is never grouped. The caller holds s.mu, or
+// has the only reference to s.
 func (s *Store) shown() []Notification {
 	s.prune()
 	seen := map[group]bool{}
@@ -264,18 +294,30 @@ func (s *Store) List() []Notification {
 // Latest returns the newest record from src with app and key. With no key
 // there is none, as such records don't replace each other.
 func (s *Store) Latest(src Source, app, key string) (Notification, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if key == "" {
+	list := s.sharing(group{src, app, key})
+	if len(list) == 0 {
 		return Notification{}, false
 	}
+	return list[0], true
+}
+
+// sharing returns the records that share the key of g and its source and app,
+// newest first. With no key there are none, as such records don't replace each
+// other.
+func (s *Store) sharing(g group) []Notification {
+	if g.key == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.prune()
+	var out []Notification
 	for _, n := range s.records {
-		if n.Source == src && n.App == app && n.Key == key {
-			return n, true
+		if (group{n.Source, n.App, n.Key}) == g {
+			out = append(out, n)
 		}
 	}
-	return Notification{}, false
+	return out
 }
 
 // MarkRead marks the records with ids as read, or every record when ids is
@@ -300,13 +342,16 @@ func (s *Store) MarkRead(ids []string) (changed []string, err error) {
 	return changed, s.commit(records)
 }
 
-// Unread counts the unread records List shows.
+// Unread counts the unread records List shows. It is asked for every second, so
+// it waits for no lock: a change holds that until it is saved.
 func (s *Store) Unread() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	unread := 0
-	for _, n := range s.shown() {
-		if !n.Read {
+	made := s.unread.Load()
+	if made == nil {
+		return 0
+	}
+	oldest, unread := s.now().Add(-MaxAge), 0
+	for _, created := range *made {
+		if !created.Before(oldest) {
 			unread++
 		}
 	}

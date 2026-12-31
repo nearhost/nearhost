@@ -983,13 +983,16 @@ func TestCoreSetsTheAppBeforeTheEngineStarts(t *testing.T) {
 // The agent API's hello says a client is attached while one follows the
 // core's stream, and the machine it runs on.
 func TestCoreHelloSaysWhileAClientIsAttached(t *testing.T) {
+	old := osHostname
+	osHostname = func() (string, error) { return "studio.lan", nil }
+	t.Cleanup(func() { osHostname = old })
 	u, sock := agentUp(t, func(u *upRun) { u.webPort = 0 })
 	hello := func() map[string]any { return getJSON(t, sock, "/v1") }
 	if out := hello(); out["attached"] != false || out["networked"] != false {
 		t.Fatalf("before any client: %v", out)
 	}
-	if host, _ := os.Hostname(); hello()["machine"] != host {
-		t.Fatalf("machine %v, want %q", hello()["machine"], host)
+	if hello()["machine"] != "studio" {
+		t.Fatalf("machine %v, want studio, without what the network adds", hello()["machine"])
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	_, streamErr, err := u.control().Events(ctx, u.hubSeq(t))

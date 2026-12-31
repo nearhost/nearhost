@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -187,9 +188,9 @@ func TestDoctorPushFailed(t *testing.T) {
 	must(s.Gone("Mac", pushEndpoint))
 	wantLines(t, m.run(t, m.backend(), nil),
 		"warn  Push to iPhone   confirmed 2 hours ago, last push accepted 5 minutes ago, latest push failed: the push service answered 403 Forbidden",
-		"      fix: Open the Nearhost app on iPhone",
+		"      fix: Open the Nearhost app on iPhone. This warning clears with the next push that is accepted",
 		"warn  Push to iPad     confirmed 2 hours ago, latest push failed: couldn't reach the push service",
-		"      fix: Open the Nearhost app on iPad",
+		"      fix: Open the Nearhost app on iPad. This warning clears with the next push that is accepted",
 		"warn  Push to Mac      confirmed 2 hours ago, latest push failed: The push service ended this device's subscription.",
 		"      fix: Open the Nearhost app on Mac and turn notifications on again")
 	rows, _ := doctorRows(t, m.backend())
@@ -241,8 +242,65 @@ func TestDoctorPushFileBroken(t *testing.T) {
 	if err != nil || !bytes.Equal(got, broken) {
 		t.Errorf("the file is now %q, %v", got, err)
 	}
-	if info, err := os.Stat(m.files.push); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
-		t.Errorf("the file's mode changed: %v, %v", info.Mode(), err)
+	if info, err := os.Stat(m.files.push); err != nil {
+		t.Error(err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
+		t.Errorf("the file's mode changed: %v", info.Mode())
+	}
+}
+
+// With the paired devices unknown, doctor says that push was not checked, not
+// nothing, core or no core. Where nobody uses push it is still quiet.
+func TestDoctorPushDevicesFileBroken(t *testing.T) {
+	m := newPushMachine(t)
+	if err := os.WriteFile(m.files.devices, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := m.store(&now).SetSettings("iPhone", notify.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, m.run(t, m.backend(), nil))
+
+	m.subscribed(t, "iPhone")
+	if err := os.WriteFile(m.files.devices, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		out := pushLines(m.run(t, m.backend(), nil))
+		if !strings.HasPrefix(out, "warn  Push             not checked: "+m.files.devices+" is not a devices file: ") ||
+			!strings.HasSuffix(out, "\n      fix: Correct the file, then run `nearhost doctor` again") {
+			t.Errorf("push lines:\n%s", out)
+		}
+		rows, _ := doctorRows(t, m.backend())
+		if got := rows["Push"]["code"]; got != string(report.DoctorNotChecked) {
+			t.Errorf("code %v", got)
+		}
+	}
+	check()
+	// A core that can't read it either says nothing of push.
+	m.core(t, control.Status{Network: &control.NetworkInfo{On: true}})
+	check()
+}
+
+// noStatusCore answers all but its status, which it is too busy to give.
+type noStatusCore struct{ pushCore }
+
+func (noStatusCore) Status() control.Status { panic(http.ErrAbortHandler) }
+
+// A core that doesn't say how pushes go leaves them not checked.
+func TestDoctorPushCoreGivesNoStatus(t *testing.T) {
+	m := newPushMachine(t)
+	info := thisCore(control.StartedDetached)
+	srv, err := control.Listen(control.SocketPath(m.runDir), noStatusCore{pushCore{envCore: envCore{info: info, calls: &m.calls}}}, control.NewHub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Close() })
+	out := pushLines(m.run(t, m.backend(), nil))
+	if !strings.HasPrefix(out, "warn  Push             not checked: ") || !strings.HasSuffix(out, "\n      fix: Run `nearhost doctor` again") {
+		t.Errorf("push lines:\n%s", out)
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/devices"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/firewall"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
@@ -506,6 +507,11 @@ func TestDevicesWithABrokenPushFile(t *testing.T) {
 // what is sent with it at the network host, in either format, until the token
 // is removed.
 func TestCoreTakesNotificationsWithAToken(t *testing.T) {
+	// Windows has the core wait for its firewall rule before it listens.
+	fakeFirewall(t)
+	if _, err := netshRun(firewall.AddCommand(firewallTestExe)...); err != nil {
+		t.Fatal(err)
+	}
 	u := newUpRun(t, &config.Config{
 		Projects: []config.Project{localProject("web", testutil.Upstream(t, "web"), true)},
 		Network:  &config.Network{Domain: "lab.example.dev", Certificates: "ca"},

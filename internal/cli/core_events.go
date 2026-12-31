@@ -2,6 +2,9 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -64,19 +67,20 @@ type coreEvents struct {
 	eng     eventsEngine
 	pending func() []control.Approval // what waits for an answer now
 	send    func(notify.Notification) // the service's SendOwn
+	end     func(id string)           // the service's End
 	// latest is the newest record of a key in the history (Store.Latest).
 	latest  func(src notify.Source, app, key string) (notify.Notification, bool)
 	now     func() time.Time
 	machine string // this machine's name, the source of what is sent
 	homes   homes
 
-	requests chan struct{} // of one: there may be a new request
+	requests chan struct{} // of one: there may be a new request, or one gone
 	notices  chan func()   // run on the goroutine
 
 	// The rest is the goroutine's alone.
 	ctx      context.Context   // the core's: once it ends nothing is sent
 	told     map[string]bool   // the waiting requests the user was told of
-	changes  map[string]string // the hash of the .nearhostrc told of, by project
+	changes  map[string]string // the ID of what told of the .nearhostrc that waits, by project
 	projects map[string]*projectWatch
 	servers  map[string]*serverWatch
 	looked   time.Time      // the last look at everything
@@ -104,14 +108,14 @@ type serverWatch struct {
 	told bool      // as a project's: that it is unreachable, and not yet that it is back
 }
 
-func newCoreEvents(eng eventsEngine, pending func() []control.Approval, send func(notify.Notification), latest func(src notify.Source, app, key string) (notify.Notification, bool), now func() time.Time) *coreEvents {
+func newCoreEvents(eng eventsEngine, pending func() []control.Approval, send func(notify.Notification), end func(id string), latest func(src notify.Source, app, key string) (notify.Notification, bool), now func() time.Time) *coreEvents {
 	machine := eng.MachineName()
 	if machine == "" {
 		machine = "this machine" // as the agent API names it
 	}
 	home, _ := os.UserHomeDir()
 	return &coreEvents{
-		eng: eng, pending: pending, send: send, latest: latest,
+		eng: eng, pending: pending, send: send, end: end, latest: latest,
 		// Without the monotonic clock, which stops on some systems while the
 		// machine sleeps, so a sleep shows on each.
 		now:     func() time.Time { return now().Round(0) },
@@ -124,9 +128,10 @@ func newCoreEvents(eng eventsEngine, pending func() []control.Approval, send fun
 
 // startCoreEvents sends the notifications of the run of eng until ctx ends or
 // stop is called; stop returns once nothing more is sent. It may be called more
-// than once.
+// than once. The queue must not be reviewing anything yet.
 func startCoreEvents(ctx context.Context, eng *engine.Engine, queue *approvals, notes *notifications) (e *coreEvents, stop func()) {
-	e = newCoreEvents(eng, queue.Pending, notes.SendOwn, notes.history.Latest, time.Now)
+	e = newCoreEvents(eng, queue.Pending, notes.SendOwn, notes.End, notes.history.Latest, time.Now)
+	queue.onEnd = e.asked // to look again: what has gone is pushed no more
 	ctx, cancel := context.WithCancel(ctx)
 	states, unsubscribe := eng.Events().Subscribe(eventBuffer)
 	ticker := time.NewTicker(eventsLook)
@@ -140,7 +145,7 @@ func startCoreEvents(ctx context.Context, eng *engine.Engine, queue *approvals, 
 	})
 }
 
-// asked says that a request may have been queued.
+// asked says that a request may have been queued, or have left the queue.
 func (e *coreEvents) asked() {
 	select {
 	case e.requests <- struct{}{}:
@@ -239,7 +244,9 @@ func (e *coreEvents) run(ctx context.Context, states <-chan engine.Event, ticks 
 
 // remember takes the failures that an earlier run told, and whose recovery none
 // did, as told, for what is still in the config: a restart of the core doesn't
-// repeat them. A history that can't be read has none.
+// repeat them. So it takes a change of a .nearhostrc that reached a device, as
+// it may still wait, even if the user declined it. A history that can't be read
+// has none.
 func (e *coreEvents) remember() {
 	cfg := e.eng.Config()
 	for _, s := range cfg.Servers {
@@ -251,14 +258,22 @@ func (e *coreEvents) remember() {
 		if e.toldEarlier(projectKey(p.Name)) {
 			e.projects[p.Name] = &projectWatch{told: true}
 		}
+		if n, ok := e.newest(changeKey(p.Name)); ok && n.Delivered > 0 {
+			e.changes[p.Name] = n.ID
+		}
 	}
 }
 
 // toldEarlier reports whether the newest of Nearhost's own records with key is
 // a failure; a recovery is Low.
 func (e *coreEvents) toldEarlier(key string) bool {
-	n, ok := e.latest(notify.Source{Kind: notify.FromNearhost, Name: e.machine}, "", key)
+	n, ok := e.newest(key)
 	return ok && n.Event == notify.EventProblems && n.Priority != notify.Low
+}
+
+// newest is the newest of Nearhost's own records with key.
+func (e *coreEvents) newest(key string) (notify.Notification, bool) {
+	return e.latest(notify.Source{Kind: notify.FromNearhost, Name: e.machine}, "", key)
 }
 
 // tell sends n, unless the core is stopping: what fails then fails because of
@@ -279,7 +294,8 @@ func (e *coreEvents) tell(n notify.Notification) {
 func projectLink(name string) string { return "/projects/" + url.PathEscape(name) }
 
 // tellRequests tells of the requests that wait and were not told of. One that
-// was answered or withdrawn meanwhile has left the queue.
+// was answered or withdrawn meanwhile has left the queue, and if it was told of
+// a push that is still tried is tried no more.
 func (e *coreEvents) tellRequests() {
 	waiting := map[string]bool{}
 	for _, a := range e.pending() {
@@ -289,11 +305,37 @@ func (e *coreEvents) tellRequests() {
 			continue
 		}
 		e.tell(notify.Notification{
-			Event: notify.EventRequests, Title: approvalSummary(a), Priority: notify.High,
+			ID: requestID(a.ID), Event: notify.EventRequests, Title: approvalSummary(a), Priority: notify.High,
 			Link: "/approve/" + url.PathEscape(a.ID), Approval: a.ID, Expires: expires,
 		})
 	}
+	for id := range e.told {
+		if !waiting[id] {
+			e.end(requestID(id))
+		}
+	}
 	e.told = waiting
+}
+
+// requestID is the ID of the notification of the approval id.
+func requestID(id string) string { return "request:" + id }
+
+// changeID is what the IDs of the notifications of a change of the project's
+// .nearhostrc to the version with the hash sha begin with, so that a restarted
+// core knows the version by its record. The quotes keep the two apart, whatever
+// they hold.
+func changeID(name, sha string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q", name, sha))
+	return "change:" + hex.EncodeToString(sum[:16])
+}
+
+// newChangeID is the ID of one notification of that change. A version that
+// waits again, as after switching branches and back, needs another, as the
+// history takes an ID only once.
+func newChangeID(name, sha string) string {
+	b := make([]byte, 8)
+	rand.Read(b) // never fails
+	return changeID(name, sha) + ":" + hex.EncodeToString(b)
 }
 
 // approvalExpires is when a stops waiting for an answer.
@@ -404,7 +446,7 @@ func (e *coreEvents) sync() {
 	}
 	for name := range e.changes {
 		if _, ok := cfg.Project(name); !ok {
-			delete(e.changes, name)
+			e.endChange(name)
 		}
 	}
 	for name := range e.servers {
@@ -456,11 +498,15 @@ func (e *coreEvents) tellFailed(name string, w *projectWatch) {
 	e.tell(projectProblem(name, " failed", w.message, notify.Normal))
 }
 
-// projectKey and serverKey group the notifications of one project or server.
+// projectKey and serverKey group the notifications of one project or server,
+// and changeKey those of the changes of a project's .nearhostrc, of which only
+// the newest can still wait.
 // Restarted cores look them up in the history, so they must not change.
 func projectKey(name string) string { return "project:" + name }
 
 func serverKey(name string) string { return "server:" + name }
+
+func changeKey(name string) string { return "change:" + name }
 
 func projectProblem(name, what, body string, p notify.Priority) notify.Notification {
 	return notify.Notification{
@@ -517,19 +563,30 @@ func (e *coreEvents) server(name string) {
 	}
 }
 
+// endChange forgets the change of the project's .nearhostrc that the user was
+// told of, if any, and has it pushed no more.
+func (e *coreEvents) endChange(name string) {
+	if id, ok := e.changes[name]; ok {
+		delete(e.changes, name)
+		e.end(id)
+	}
+}
+
 // change tells of a project's .nearhostrc that waits for approval in st, once
-// for each version of the file.
+// each time a version starts to wait. One that remember found is told already.
 func (e *coreEvents) change(name string, st engine.ProjectStatus) {
 	switch {
-	case st.Pending != nil && e.changes[name] != st.Pending.SHA256:
-		e.changes[name] = st.Pending.SHA256
+	case st.Pending != nil && !strings.HasPrefix(e.changes[name], changeID(name, st.Pending.SHA256)+":"):
+		e.endChange(name)
+		id := newChangeID(name, st.Pending.SHA256)
+		e.changes[name] = id
 		e.tell(notify.Notification{
-			Event: notify.EventRequests, Title: name + " wants to change its routes", Priority: notify.High,
-			Link: "/change/" + url.PathEscape(name),
+			ID: id, Event: notify.EventRequests, Title: name + " wants to change its routes", Priority: notify.High,
+			Link: "/change/" + url.PathEscape(name), Key: changeKey(name),
 		})
 	case st.Pending == nil && st.State == engine.StateRunning && st.Notice == "":
 		// Answered or taken back. A start that has yet to read the file, or a
 		// read that failed, says nothing about it.
-		delete(e.changes, name)
+		e.endChange(name)
 	}
 }

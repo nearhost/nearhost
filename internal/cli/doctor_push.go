@@ -30,7 +30,7 @@ func systemPushFiles() (files pushFiles, err error) {
 // senders' tokens can be checked. A running core says how pushes go; status
 // is asked only of one that answered. With none running the files are read,
 // and left as they are. cfg may be nil.
-func checkPush(b doctorBackend, cfg *config.Config, answered bool, status func() control.Status) []check {
+func checkPush(b doctorBackend, cfg *config.Config, answered bool, status func() (control.Status, error)) []check {
 	var files pushFiles
 	haveFiles := false
 	if b.pushFiles != nil {
@@ -39,16 +39,29 @@ func checkPush(b doctorBackend, cfg *config.Config, answered bool, status func()
 	}
 	var push *control.PushStatus
 	var networked bool
+	var checks []check
 	switch {
 	case answered:
-		st := status()
+		st, err := status()
+		if err != nil {
+			checks = append(checks, problem("Push", levelWarn, report.DoctorNotChecked,
+				"not checked: "+printable(err.Error()), "run `nearhost doctor` again"))
+		}
 		push, networked = st.Push, st.Network != nil && st.Network.On
 	case haveFiles:
 		records, err := notify.ReadPush(files.push)
 		push = pushStatusOf(records, err, devicesAt(files.devices).List)
 		networked = cfg == nil || cfg.NetworkOn() // unread, it can't be said to be off
 	}
-	checks := pushRows(push, networked)
+	checks = append(checks, pushRows(push, networked)...)
+	if push == nil && len(checks) == 0 && haveFiles {
+		// Nobody uses push, or who is paired couldn't be read, by this process
+		// or by the core.
+		if err := unknownDevices(files); err != nil {
+			checks = append(checks, problem("Push", levelWarn, report.DoctorNotChecked,
+				"not checked: "+printable(err.Error()), "correct the file, then run `nearhost doctor` again"))
+		}
+	}
 	// The core says nothing of the token file: senders on the network just
 	// get a 401. So it is read here, core or no core.
 	if haveFiles {
@@ -58,6 +71,22 @@ func checkPush(b doctorBackend, cfg *config.Config, answered bool, status func()
 		}
 	}
 	return checks
+}
+
+// unknownDevices is why it can't be said whose the subscriptions in the files
+// are, or nil when it can, or when there are none.
+func unknownDevices(files pushFiles) error {
+	records, err := notify.ReadPush(files.push)
+	if err != nil {
+		return nil // the push file has a row of its own
+	}
+	for _, d := range records {
+		if devicePushOf(d) != nil {
+			_, err := devicesAt(files.devices).List()
+			return err
+		}
+	}
+	return nil
 }
 
 // pushStatusOf is how pushes to the paired devices go, from what the push
@@ -115,7 +144,8 @@ func pushRows(push *control.PushStatus, networked bool) []check {
 }
 
 // pushRow is the row of one device. A push that failed after the last one
-// accepted leaves its LastError, which an accepted one clears.
+// accepted leaves its LastError, which an accepted one clears, and so does a
+// new subscription.
 func pushRow(d control.DevicePush) check {
 	device := printable(d.Name)
 	name := "Push to " + device
@@ -132,7 +162,9 @@ func pushRow(d control.DevicePush) check {
 		return check{name: name, detail: detail}
 	}
 	fix := "open the Nearhost app on " + device
-	if !d.Subscribed {
+	if d.Subscribed {
+		fix += ". This warning clears with the next push that is accepted"
+	} else {
 		fix += " and turn notifications on again"
 	}
 	return problem(name, levelWarn, report.NotifyPushFailed, detail+", latest push failed: "+printable(d.LastError), fix)

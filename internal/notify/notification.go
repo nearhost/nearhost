@@ -19,7 +19,9 @@ import (
 // Priority says how much a notification matters.
 type Priority string
 
-// The priorities. A Low notification is listed without a push.
+// The priorities. A Low notification is listed without a push, unless it is the
+// first with its key since one that was pushed: then it says that what that one
+// told of is over.
 const (
 	Low    Priority = "low"
 	Normal Priority = "normal"

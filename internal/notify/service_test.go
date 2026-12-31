@@ -611,6 +611,136 @@ func TestLowRecoveryIsPushed(t *testing.T) {
 	})
 }
 
+// TestRecoveryIsPushedOnce is low notifications with the key of one that was
+// pushed: the first that gets through is the only one that is pushed.
+func TestRecoveryIsPushedOnce(t *testing.T) {
+	const key = "k"
+	low := func(id string) Input { return Input{ID: id, Priority: Low, Key: key} }
+	quiet := func(id string) Result { return Result{ID: id, Reason: ReasonLow} }
+	run := func(name string, f func(w *world)) {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { f(newWorld(t, "phone")) })
+		})
+	}
+	run("then routine ones", func(w *world) {
+		w.send(Input{ID: "down", Key: key})
+		time.Sleep(time.Minute)
+		w.wantResult(w.send(low("ok1")), Result{ID: "ok1", Delivered: 1})
+		for _, id := range []string{"ok2", "ok3", "ok4"} {
+			time.Sleep(time.Minute)
+			w.wantResult(w.send(low(id)), quiet(id))
+		}
+		w.wantPushes("phone down", "phone ok1")
+		// The next failure starts over.
+		time.Sleep(time.Minute)
+		w.send(Input{ID: "again", Key: key})
+		time.Sleep(time.Minute)
+		w.wantResult(w.send(low("ok5")), Result{ID: "ok5", Delivered: 1})
+	})
+	run("after a reminder that reached nobody", func(w *world) {
+		w.send(Input{ID: "down", Key: key})
+		w.pusher.answer = func(context.Context, string, int) (Outcome, error) { return Refused, errors.New("answered 403") }
+		time.Sleep(time.Minute)
+		w.wantResult(w.send(Input{ID: "still", Key: key}), Result{ID: "still", Reason: ReasonPushFailed})
+		w.pusher.answer = nil
+		time.Sleep(time.Minute)
+		w.wantResult(w.send(low("ok")), Result{ID: "ok", Delivered: 1})
+	})
+	run("another key, app or source", func(w *world) {
+		w.send(Input{ID: "down", Key: key})
+		time.Sleep(time.Minute)
+		w.wantResult(w.send(Input{ID: "key", Priority: Low, Key: "other"}), quiet("key"))
+		w.wantResult(w.send(Input{ID: "app", Priority: Low, App: "sync", Key: key}), quiet("app"))
+		w.wantResult(w.sendFrom(mini, low("source")), quiet("source"))
+		w.wantResult(w.send(Input{ID: "none", Priority: Low}), quiet("none"))
+	})
+	run("one that reached nobody", func(w *world) {
+		w.send(Input{ID: "down", Key: key})
+		w.pusher.answer = func(context.Context, string, int) (Outcome, error) { return Refused, errors.New("answered 403") }
+		time.Sleep(time.Minute)
+		w.wantResult(w.send(low("ok1")), Result{ID: "ok1", Reason: ReasonPushFailed})
+		w.pusher.answer = nil
+		time.Sleep(time.Minute)
+		w.wantResult(w.send(low("ok2")), Result{ID: "ok2", Delivered: 1})
+		time.Sleep(time.Minute)
+		w.wantResult(w.send(low("ok3")), quiet("ok3"))
+	})
+	run("one still being tried", func(w *world) {
+		w.send(Input{ID: "down", Key: key})
+		time.Sleep(time.Minute)
+		w.pusher.answer = retrying(1)
+		w.wantResult(w.send(low("ok1")), Result{ID: "ok1", Reason: ReasonPending})
+		time.Sleep(time.Second)
+		w.wantResult(w.send(low("ok2")), Result{ID: "ok2", Reason: ReasonPending})
+		time.Sleep(time.Minute)
+		w.wantRecord("ok1", 0, ReasonPushFailed)
+		w.wantRecord("ok2", 1, ReasonDelivered)
+	})
+	run("one muted", func(w *world) {
+		w.send(Input{ID: "down", Key: key})
+		must(w.t, w.push.SetSettings("phone", Settings{Muted: []Mute{{Source: leto, All: true}}}))
+		time.Sleep(time.Minute)
+		w.wantResult(w.send(low("ok1")), Result{ID: "ok1", Reason: ReasonMuted})
+		must(w.t, w.push.SetSettings("phone", Settings{}))
+		time.Sleep(time.Minute)
+		w.wantResult(w.send(low("ok2")), quiet("ok2"))
+	})
+	run("the failure has expired", func(w *world) {
+		w.send(Input{ID: "down", Key: key})
+		time.Sleep(MaxAge + time.Second)
+		w.wantResult(w.send(low("ok")), quiet("ok"))
+	})
+	run("the failure is over the limit", func(w *world) {
+		w.send(Input{ID: "down", Key: key})
+		time.Sleep(time.Second)
+		addMany(w.t, w.store, MaxRecords, time.Now())
+		w.wantResult(w.send(low("ok")), quiet("ok"))
+	})
+	// A failure that the walk doesn't find is still not pushed after its OK.
+	for name, between := range map[string]func(w *world){
+		"a failure over the limit is still tried": func(w *world) {
+			time.Sleep(time.Second)
+			addMany(w.t, w.store, MaxRecords, time.Now())
+		},
+		"a failure is still tried and the clock was set back": func(w *world) {
+			must(w.t, w.store.Add(Notification{ID: "ahead", Source: leto, Key: key, Priority: Low, Reason: ReasonLow, Created: time.Now().Add(time.Hour)}))
+			time.Sleep(time.Second)
+		},
+	} {
+		run(name, func(w *world) {
+			w.pusher.answer = retrying(1)
+			w.wantResult(w.send(Input{ID: "down", Key: key}), Result{ID: "down", Reason: ReasonPending})
+			between(w)
+			w.wantResult(w.send(low("ok")), quiet("ok"))
+			synctest.Wait()
+			if n := w.underWay(); n != 0 {
+				w.t.Errorf("%d deliveries go on", n)
+			}
+			time.Sleep(MaxAge / 100)
+			w.wantPushes("phone down") // the first try
+		})
+	}
+	// The second device must still hear of the recovery.
+	t.Run("a routine one ends no push", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone", "tablet")
+			w.send(Input{ID: "down", Key: key})
+			time.Sleep(time.Minute)
+			w.pusher.answer = func(ctx context.Context, device string, try int) (Outcome, error) {
+				if device == "tablet" {
+					return retrying(1)(ctx, device, try)
+				}
+				return Took, nil
+			}
+			w.wantResult(w.send(low("ok1")), Result{ID: "ok1", Delivered: 1})
+			time.Sleep(time.Second)
+			w.wantResult(w.send(low("ok2")), quiet("ok2"))
+			time.Sleep(time.Minute)
+			w.wantRecord("ok1", 2, ReasonDelivered)
+		})
+	})
+}
+
 // TestReplacedRecordIsNotPushed is a newer record with the key of one that is
 // still on its way: "down" must not arrive after "recovered".
 func TestReplacedRecordIsNotPushed(t *testing.T) {
@@ -902,6 +1032,39 @@ func TestRetries(t *testing.T) {
 			time.Sleep(time.Minute)
 			w.wantRecord("a", 2, ReasonDelivered)
 			w.wantPublished("a 0 pending")
+		})
+	})
+	// Clients hear that it arrived when the first device has it, not once the
+	// last has been given up on.
+	t.Run("one device late, the other never", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone", "tablet")
+			w.pusher.answer = func(ctx context.Context, device string, try int) (Outcome, error) {
+				if device == "tablet" {
+					return retrying(-1)(ctx, device, try)
+				}
+				return retrying(1)(ctx, device, try)
+			}
+			w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Reason: ReasonPending})
+			time.Sleep(6 * time.Second)
+			w.wantPublished("a 0 pending", "a 1 ")
+			time.Sleep(time.Hour)
+			w.wantRecord("a", 1, ReasonDelivered)
+			w.wantPublished("a 0 pending", "a 1 ")
+		})
+	})
+	t.Run("one push slow, the other never taken", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone", "tablet")
+			w.pusher.answer = func(ctx context.Context, device string, try int) (Outcome, error) {
+				if device == "tablet" {
+					return retrying(-1)(ctx, device, try)
+				}
+				return taking(20*time.Second)(ctx, device, try)
+			}
+			w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Reason: ReasonPending})
+			time.Sleep(11 * time.Second)
+			w.wantPublished("a 0 pending", "a 1 ")
 		})
 	})
 	t.Run("gone", func(t *testing.T) {
@@ -1390,6 +1553,99 @@ func TestSendOwn(t *testing.T) {
 			synctest.Wait()
 			w.wantPushes("phone a")
 			w.wantPublished("a 0 pending")
+		})
+	})
+}
+
+// TestEnd is a request that was answered: it is pushed no more.
+func TestEnd(t *testing.T) {
+	ask := Notification{ID: "request:1", Title: "x", Approval: "1"}
+	t.Run("between retries", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.pusher.answer = retrying(1)
+			w.SendOwn(ask)
+			w.SendOwn(Notification{ID: "other", Title: "x"})
+			time.Sleep(time.Second)
+			w.End(ask.ID)
+			synctest.Wait()
+			w.wantRecord(ask.ID, 0, ReasonPushFailed)
+			time.Sleep(time.Hour)
+			w.wantPushes("phone other", "phone other", "phone "+ask.ID)
+			// The clients were told that it was pending, so they hear of its end.
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			last := ""
+			for _, n := range w.published {
+				if n.ID == ask.ID {
+					last = string(n.Reason)
+				}
+			}
+			if last != string(ReasonPushFailed) {
+				t.Errorf("last published with the reason %q", last)
+			}
+		})
+	})
+	t.Run("one device has it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone", "tablet")
+			w.pusher.answer = func(ctx context.Context, device string, try int) (Outcome, error) {
+				if device == "tablet" {
+					return retrying(1)(ctx, device, try)
+				}
+				return Took, nil
+			}
+			w.SendOwn(ask)
+			time.Sleep(time.Second)
+			w.End(ask.ID)
+			w.End(ask.ID)
+			time.Sleep(time.Hour)
+			w.wantPushes("phone "+ask.ID, "tablet "+ask.ID)
+			w.wantRecord(ask.ID, 1, ReasonDelivered)
+		})
+	})
+	t.Run("before a visible app's time is up", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.SetVisible("phone", true)
+			w.SendOwn(ask)
+			time.Sleep(time.Second)
+			w.End(ask.ID)
+			time.Sleep(time.Hour)
+			w.wantPushes()
+		})
+	})
+	t.Run("before it is accepted", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.SetVisible("phone", true) // so that no push is made at once
+			release := make(chan struct{})
+			w.onPublish = func(n Notification) {
+				if n.ID == "first" {
+					<-release
+				}
+			}
+			w.SendOwn(Notification{ID: "first", Title: "x"})
+			synctest.Wait()
+			w.SendOwn(ask)
+			w.End(ask.ID) // must not wait
+			close(release)
+			time.Sleep(time.Hour)
+			w.wantPushes("phone first")
+			w.wantRecord(ask.ID, 0, ReasonPushFailed)
+		})
+	})
+	t.Run("not a sender's", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.pusher.answer = retrying(1)
+			w.send(Input{ID: ask.ID})
+			w.End(ask.ID)
+			w.End("unknown")
+			time.Sleep(time.Hour)
+			w.wantRecord(ask.ID, 1, ReasonDelivered)
+			w.Close()
+			w.End(ask.ID)
 		})
 	})
 }

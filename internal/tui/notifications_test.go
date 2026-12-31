@@ -164,8 +164,39 @@ func TestNotificationsSaysWhenALinkCannotBeOpened(t *testing.T) {
 	m, f := notesModel(t, n)
 	f.openErr = errBoom
 	press(m, "N")
-	run(m, run(m, press(m, "enter")))
-	wantText(t, m, "Could not open https://ci.example/")
+	// It is said on the notification, in the list and in the whole of it, and
+	// is no news of the project the sidebar has selected.
+	m.sel = rowKey(rowProject, "website")
+	for _, view := range []string{"", "space"} {
+		if view != "" {
+			press(m, view)
+		}
+		run(m, run(m, press(m, "enter")))
+		if f, ok := m.form.(*notificationsForm); !ok || !strings.HasPrefix(f.err, "Could not open https://ci.example/: "+errBoom.Error()) {
+			t.Fatalf("after %q the form is %+v", view, m.form)
+		}
+		wantText(t, m, "Could not open https://ci.example/")
+	}
+	run(m, press(m, "esc"))
+	run(m, press(m, "esc"))
+	if m.form != nil {
+		t.Fatal("the list is still open")
+	}
+	if got := m.logs.entries(m.sel, ""); len(got) != 0 {
+		t.Errorf("logged on the selected project: %+v", got)
+	}
+
+	// The answer can come once the list has been closed. Then Home has it.
+	press(m, "N")
+	open := press(m, "enter")
+	run(m, press(m, "esc"))
+	run(m, run(m, open))
+	if got := m.logs.entries(m.sel, ""); m.form != nil || len(got) != 0 {
+		t.Errorf("logged on the selected project: %+v", got)
+	}
+	if got := m.logs.entries(homeKey, ""); len(got) == 0 || got[len(got)-1].text != "Could not open https://ci.example/: "+errBoom.Error() {
+		t.Errorf("Home's log is %+v", got)
+	}
 }
 
 func TestNotificationsEnterShowsACutBody(t *testing.T) {

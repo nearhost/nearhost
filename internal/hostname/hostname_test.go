@@ -64,3 +64,11 @@ func TestOverlap(t *testing.T) {
 		t.Error("expected no overlap (different label counts or different exact names)")
 	}
 }
+
+func TestShort(t *testing.T) {
+	for host, want := range map[string]string{"studio.local": "studio", "studio.lan.example": "studio", "studio": "studio", "": "", ".local": ""} {
+		if got := Short(host); got != want {
+			t.Errorf("Short(%q) = %q, want %q", host, got, want)
+		}
+	}
+}

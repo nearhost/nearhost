@@ -99,14 +99,14 @@ func (e *Engine) OpensLinks() bool {
 	return e.cfg == nil || e.cfg.OpensLinks()
 }
 
-// MachineName is the name of the machine the core runs on, or "" when it
-// is not known.
+// MachineName is the name of the machine the core runs on, without what the
+// network adds to it, or "" when it is not known.
 func (e *Engine) MachineName() string {
 	name, err := machineName()
 	if err != nil {
 		return ""
 	}
-	return name
+	return hostname.Short(name)
 }
 
 // networkURL is the page's address on the network domain at port.

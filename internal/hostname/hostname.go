@@ -21,6 +21,14 @@ const wildcard = "*"
 // proxy, the hosts file and the config share one name.
 const PageHost = "nearhost.localhost"
 
+// Short is the machine's own part of the host name the system gives it: what is
+// before the first dot. macOS changes the rest with the network it is on, so
+// only this names the machine from one day to the next.
+func Short(host string) string {
+	short, _, _ := strings.Cut(host, ".")
+	return short
+}
+
 // Valid reports whether h is a usable exact host or pattern. The error names h
 // so callers can pass it straight to the user. Names must already be lower
 // case and without a trailing dot, so one project cannot spell the same host

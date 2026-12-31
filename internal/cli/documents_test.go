@@ -20,6 +20,7 @@ import (
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/grants"
+	"github.com/nearhost/nearhost/internal/hostname"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/tui"
@@ -638,7 +639,7 @@ func TestOpenNewestOnACoreThatOpensNothing(t *testing.T) {
 		t.Fatalf("openNewest = %v, want %s", err, report.DocumentsOpenInApp)
 	}
 	machine, herr := os.Hostname()
-	if herr != nil {
+	if machine = hostname.Short(machine); herr != nil {
 		machine = "this machine"
 	}
 	if want := "Nearhost on " + machine + " doesn't open a browser."; m.Title != want {

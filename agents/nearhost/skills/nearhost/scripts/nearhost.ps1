@@ -1671,8 +1671,10 @@ function Get-FileArgument {
 			return
 		}
 		if ($line[$i] -match '^(-|--|/)f(i(le?)?)?\z') {
-			# The name alone, as the path may be relative.
-			if ((Split-Path -Leaf $line[$i + 1]) -eq (Split-Path -Leaf $PSCommandPath)) {
+			# In full, as another nearhost.ps1 may call this one. A relative path
+			# is from where the process started, as GetFullPath takes it, not
+			# from where the script has since gone.
+			if ([IO.Path]::GetFullPath($line[$i + 1]) -eq [IO.Path]::GetFullPath($PSCommandPath)) {
 				$line | Select-Object -Skip ($i + 2)
 			}
 			return
