@@ -180,6 +180,7 @@ func startAgents(b agentsBackend, src agentapi.Source, cfg *config.Config, runDi
 		opts.NetworkPageURL = as.networkPageURL
 		opts.Attached = as.attached
 		opts.Networked = func() bool { e := as.eng.Load(); return e != nil && e.Networked() }
+		opts.Notifier = as.env.notifier
 	}
 	var store *grants.Store
 	var docs *shower
@@ -284,8 +285,10 @@ func (a *agents) notice(ev engine.Event) {
 	}
 }
 
-// agentEnv is what the agents' doctor needs of the run of nearhost.
+// agentEnv is what the agents' calls need of the run of nearhost.
 type agentEnv struct {
+	// notifier sends the notifications agents ask for; nil means none.
+	notifier agentapi.Notifier
 	// ssh opens a connection of the doctor's own to a server.
 	ssh    sshClient
 	doctor doctorEnv

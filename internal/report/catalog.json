@@ -1248,6 +1248,11 @@
       "summary": "An app, a machine or a token sent too many notifications in a short time, so it must wait."
     },
     {
+      "code": "notify.history",
+      "level": "warning",
+      "summary": "Nearhost could not use the history of notifications on disk; notifications go on."
+    },
+    {
       "code": "doctor.not-checked",
       "level": "info",
       "summary": "nearhost doctor could not run a check, and says what it did not check."
