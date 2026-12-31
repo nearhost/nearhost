@@ -59,9 +59,8 @@ type Options struct {
 	// Publish gives a notification to the apps that are open. It is called
 	// once for each new record, when it is in the history and before any push,
 	// so that a visible app can show it and call Shown. It is called once more
-	// for a record whose delivery was still pending when its sender was
-	// answered: when the first device has it, or when the delivery ends without
-	// one. A reader must take an ID it has seen as an update, not as a new
+	// for a record that was pending then: when the first device has it, or when
+	// the delivery ends without one, but not when Close ends it. A reader must take an ID it has seen as an update, not as a new
 	// notification. A record that a newer one with its key has replaced is not
 	// published again, as lists hide it, so an update always comes before the
 	// newer record.
