@@ -5,7 +5,6 @@ package documents
 import (
 	"context"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -164,19 +163,9 @@ func TestSeekingADeepFileIsPrompt(t *testing.T) {
 	f.write(t, deep, "0123456789")
 	var delay atomic.Int64
 	client, _ := sftpOver(t, f.dir, func() (io.Reader, io.WriteCloser) { return newDelayPipe(&delay) })
-	// Other tests write in the folders above this one's, which a check that
-	// takes this long would see as changing. Those are asked for all the
-	// same, but keep the answer they first gave.
 	slow := SFTPFS(client).(sftpFS)
-	real, above := slow.lstat, sync.Map{}
-	slow.lstat = func(name string) (fs.FileInfo, error) {
-		info, err := real(name)
-		if err == nil && !strings.HasPrefix(name, serverPath(f.dir)) {
-			first, _ := above.LoadOrStore(name, info)
-			info = first.(fs.FileInfo)
-		}
-		return info, err
-	}
+	real := slow.lstat
+	slow.lstat = pinAbove(f.dir, real)
 	fsys := volumeFS{slow}
 	f.h = NewHandler(f.table, func(context.Context, string) (FS, error) { return fsys, nil })
 	delay.Store(int64(25 * time.Millisecond))

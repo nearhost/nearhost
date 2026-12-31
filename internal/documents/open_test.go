@@ -673,6 +673,21 @@ func checkOpened(t *testing.T, client *sftp.Client, p string, lstat func(string)
 	return err
 }
 
+// pinAbove is lstat with the first answer for each folder above dir, the
+// test's own, kept: other tests write in those, which a check would see as
+// changing. They are asked for all the same, so a check takes as long.
+func pinAbove(dir string, lstat func(string) (fs.FileInfo, error)) func(string) (fs.FileInfo, error) {
+	var above sync.Map
+	return func(name string) (fs.FileInfo, error) {
+		info, err := lstat(name)
+		if err == nil && !strings.HasPrefix(name, serverPath(dir)) {
+			first, _ := above.LoadOrStore(name, info)
+			info = first.(fs.FileInfo)
+		}
+		return info, err
+	}
+}
+
 // touch gives name the modification time n minutes after a time in the past.
 func touch(t *testing.T, name string, n int) {
 	t.Helper()
@@ -707,7 +722,7 @@ func TestCompareOpenedSeesAFolderChange(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, p := openTree(t)
 			client := inProcessSFTP(t, dir)
-			real := SFTPFS(client).(sftpFS).lstat
+			real := pinAbove(dir, SFTPFS(client).(sftpFS).lstat)
 			// Each folder is asked for once a look, and a look ends before
 			// the next begins, so each has a count of its own.
 			var overLooks, notesLooks int
@@ -726,11 +741,6 @@ func TestCompareOpenedSeesAFolderChange(t *testing.T) {
 				}
 				return real(name)
 			})
-			// The folders above the test's own are on the path too, and
-			// other tests write there.
-			if tc.want == nil && err == errChanged {
-				t.Skip("another test wrote in a folder above during the check")
-			}
 			if err != tc.want {
 				t.Errorf("err = %v, want %v", err, tc.want)
 			}
