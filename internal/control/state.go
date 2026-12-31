@@ -27,9 +27,9 @@ const (
 	// else it fetches, and when besides, is in GET /v1/events in openapi.yaml.
 	KindReset = "reset"
 	// KindConfig says a new config was applied, or that media is no longer
-	// served: the projects, their routes and servers, or what is served, may
-	// have changed, so the client fetches the state again. For a config it
-	// follows the event that tells of it in the log.
+	// served or was shown again: the projects, their routes and servers, or
+	// what is served, may have changed, so the client fetches the state again.
+	// For a config it follows the event that tells of it in the log.
 	KindConfig = "config"
 	// KindNotification carries a notification: a new one, or one the client
 	// has seen, by its ID, as it is now. It is in the history by then.

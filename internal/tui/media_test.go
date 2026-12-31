@@ -507,6 +507,55 @@ func TestMediaPromptYesFailsThenEscCloses(t *testing.T) {
 	}
 }
 
+// Once an answer has failed, m, which isn't offered then, lists no more files
+// in the error's place. The view stays at the error as the window shrinks, and
+// the box says that the rest can be scrolled to.
+func TestMediaPromptKeepsItsFailureInView(t *testing.T) {
+	m, f, _ := projectFormModel(t)
+	m.Update(tea.WindowSizeMsg{Width: minWidth, Height: 50})
+	f.mediaErr = errBoom
+	askMedia(m, deepMedia(m))
+	settle(m, press(m, "y"))
+	wantText(t, m, "Boom", "and 2 more", "esc close")
+	lacksText(t, m, "↑↓ scroll") // it all fits
+	press(m, "m")
+	press(m, "up") // nowhere to go
+	wantText(t, m, "Boom", "and 2 more")
+
+	for h := 49; h >= minHeight; h-- {
+		m.Update(tea.WindowSizeMsg{Width: minWidth, Height: h})
+		wantText(t, m, "Boom")
+	}
+	wantText(t, m, "esc close", "↑↓ scroll")
+	lacksText(t, m, "m all files", "wants to show")
+
+	// Scrolled back, it stays where the user put it.
+	for range 30 {
+		press(m, "up")
+		screen(m)
+	}
+	wantText(t, m, "wants to show", "↑↓ scroll")
+	m.Update(tea.WindowSizeMsg{Width: minWidth, Height: minHeight + 1})
+	wantText(t, m, "wants to show")
+	for range 30 {
+		press(m, "down")
+		screen(m)
+	}
+	m.Update(tea.WindowSizeMsg{Width: minWidth, Height: minHeight})
+	wantText(t, m, "Boom")
+}
+
+// While an answer runs, m does nothing either.
+func TestMediaPromptIgnoresMWhileAnswering(t *testing.T) {
+	m, _, _ := projectFormModel(t)
+	askMedia(m, mediaReq(m))
+	cmd := press(m, "y")
+	press(m, "m")
+	wantText(t, m, "Opening…", "and 2 more")
+	lacksText(t, m, "hero-5.jpg")
+	settle(m, cmd)
+}
+
 // A Yes that failed and left the request waiting is closed, not declined, as
 // the box goes.
 func TestMediaPromptFailureThatKeepsTheRequest(t *testing.T) {

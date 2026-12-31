@@ -26,3 +26,23 @@ func openedPath(f *os.File) (string, error) {
 	}
 	return unix.ByteSliceToString(buf), nil
 }
+
+// pcCaseSensitive is fpathconf's _PC_CASE_SENSITIVE, which x/sys/unix doesn't
+// name.
+const pcCaseSensitive = 11
+
+// caseSensitive reports whether the volume of the open file f tells case
+// apart. One that can't say, as some network volumes can't, is taken not to, as
+// most don't.
+func caseSensitive(f *os.File) bool {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return false
+	}
+	sensitive := false
+	err = rc.Control(func(fd uintptr) {
+		v, err := unix.Fpathconf(int(fd), pcCaseSensitive)
+		sensitive = err == nil && v == 1
+	})
+	return err == nil && sensitive
+}

@@ -104,6 +104,38 @@ func TestCollectionsAddReusesTheSameSet(t *testing.T) {
 	}
 }
 
+// Touch moves a served collection's Opened on, at most once in touchGap, and
+// changes nothing else. It serves nothing that was removed.
+func TestCollectionsTouch(t *testing.T) {
+	now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	tbl := NewCollections(func() time.Time { return now })
+	c := tbl.Add(Collection{Server: "leto", Requester: "claude", Title: "One", Files: mediaFiles("/a/1.png")})
+	for _, step := range []struct {
+		after time.Duration
+		moved bool
+	}{{0, false}, {touchGap - 1, false}, {1, true}, {touchGap / 2, false}, {touchGap / 2, true}} {
+		before, _ := tbl.Get(c.ID)
+		now = now.Add(step.after)
+		served, moved := tbl.Touch(c.ID)
+		got, _ := tbl.Get(c.ID)
+		want := before.Opened
+		if step.moved {
+			want = now
+		}
+		if !served || moved != step.moved || !got.Opened.Equal(want) {
+			t.Errorf("%v later: served %v, moved %v, opened %v, want moved %v and %v", step.after, served, moved, got.Opened, step.moved, want)
+		}
+		if got.Title != "One" || !slices.Equal(got.Files, c.Files) {
+			t.Errorf("touched: %+v, was %+v", got, c)
+		}
+	}
+	tbl.Remove(c.ID)
+	now = now.Add(touchGap)
+	if served, moved := tbl.Touch(c.ID); served || moved || len(tbl.List("")) != 0 {
+		t.Errorf("a removed collection: served %v, moved %v, listed %+v", served, moved, tbl.List(""))
+	}
+}
+
 // Any tool can call itself RequesterUnknown, so what one shows never takes
 // the place of what another did.
 func TestCollectionsNeverReuseTheUnknownRequesters(t *testing.T) {

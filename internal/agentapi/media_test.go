@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,11 +35,14 @@ type fakeMediaShower struct {
 	links      map[string]string
 	shows      []documents.Collection
 	resolves   [][]string // the paths of each ResolveMedia
-	// onResolve and onServing, when set, run as ResolveMedia and
-	// ServingMedia are called.
+	reshown    []string   // the collections ReshowMedia was asked for
+	// onResolve and onServing, when set, run as ResolveMedia, and as
+	// ServingMedia and ReshowMedia, are called.
 	onResolve, onServing func()
 	// onServed, when set, runs once ServedMedia has its answer.
 	onServed func()
+	// onReshown, when set, runs once ReshowMedia has its answer.
+	onReshown func()
 	// served are the requesters ServedMedia was asked about.
 	served []string
 }
@@ -47,19 +51,23 @@ func newFakeMediaShower(c *clock) *fakeMediaShower {
 	return &fakeMediaShower{table: documents.NewCollections(c.Now), missing: map[string]bool{}, links: map[string]string{}}
 }
 
-func (f *fakeMediaShower) ResolveMedia(_ context.Context, _ string, paths []string) ([]documents.MediaFile, error) {
+func (f *fakeMediaShower) ResolveMedia(_ context.Context, _ string, asked []MediaPath) ([]documents.MediaFile, error) {
 	if f.onResolve != nil {
 		f.onResolve()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	var paths []string
+	for _, a := range asked {
+		paths = append(paths, a.Path)
+	}
 	f.resolves = append(f.resolves, paths)
 	if f.resolveErr != nil {
 		return nil, f.resolveErr
 	}
 	var out []documents.MediaFile
 	var bad []MediaProblem
-	for _, p := range paths {
+	for i, p := range paths {
 		real := p
 		if to, ok := f.links[p]; ok {
 			real = to
@@ -67,9 +75,9 @@ func (f *fakeMediaShower) ResolveMedia(_ context.Context, _ string, paths []stri
 		kind, ok := documents.MediaKindOf(real)
 		switch {
 		case f.missing[p]:
-			bad = append(bad, MediaProblem{Path: p, Code: report.AgentMediaNotThere, Why: path.Base(p) + " isn't there."})
+			bad = append(bad, MediaProblem{Path: asked[i].Given, Code: report.AgentMediaNotThere, Why: path.Base(p) + " isn't there."})
 		case !ok:
-			bad = append(bad, NotMedia(p))
+			bad = append(bad, NotMedia(asked[i].Given, path.Base(p)))
 		default:
 			out = append(out, documents.MediaFile{Name: path.Base(real), Kind: kind, Path: real})
 		}
@@ -97,6 +105,20 @@ func (f *fakeMediaShower) ServingMedia(id string) bool {
 	}
 	_, ok := f.table.Get(id)
 	return ok
+}
+
+func (f *fakeMediaShower) ReshowMedia(id string) bool {
+	if f.onServing != nil {
+		f.onServing()
+	}
+	f.mu.Lock()
+	f.reshown = append(f.reshown, id)
+	f.mu.Unlock()
+	served, _ := f.table.Touch(id)
+	if f.onReshown != nil {
+		f.onReshown()
+	}
+	return served
 }
 
 func (f *fakeMediaShower) ShowMedia(_ context.Context, c documents.Collection) (string, string, bool, error) {
@@ -598,12 +620,83 @@ func TestMediaOpenedTwiceOpensOnce(t *testing.T) {
 	if st, again := e.show(t, body); st != 201 || fmt.Sprint(again) != fmt.Sprint(first) || len(e.ms.showed()) != 1 {
 		t.Fatalf("again: %d %v, first %v", st, again, first)
 	}
+	if served := e.ms.table.List(""); len(served) != 1 || !slices.Equal(e.ms.reshown, []string{served[0].ID}) {
+		t.Fatalf("reshown %v, serving %+v", e.ms.reshown, served)
+	}
 	if st, out := e.show(t, mediaBody("claude-code", goodToken, "/srv/b.png", "/srv/a.png")); st != 201 || out["url"] != first["url"] || len(e.ms.showed()) != 2 {
 		t.Fatalf("in another order: %d %v", st, out)
 	}
 	e.c.add(reopenWindow)
 	if st, out := e.show(t, body); st != 201 || out["url"] != first["url"] || len(e.ms.showed()) != 3 {
 		t.Fatalf("after the window: %d %v", st, out)
+	}
+}
+
+// The files may have been written again by a repeat, so each has the backend
+// show them anew, without its lock. None counts as an open.
+func TestMediaRepeatsAreShownAnew(t *testing.T) {
+	e := newMediaServer(t, true)
+	e.grant()
+	body := mediaBody("claude-code", goodToken, "/srv/a.png")
+	e.show(t, body)
+	e.ms.onServing = func() {
+		if !e.s.mu.TryLock() {
+			t.Error("asked with the lock held")
+			return
+		}
+		e.s.mu.Unlock()
+	}
+	const repeats = 2 * maxFreeOpens
+	for range repeats {
+		if st, out := e.show(t, body); st != 201 {
+			t.Fatalf("a repeat: %d %v", st, out)
+		}
+	}
+	e.s.mu.Lock()
+	opens := len(e.s.freeOpens["apollo"])
+	e.s.mu.Unlock()
+	if len(e.ms.reshown) != repeats || len(e.ms.showed()) != 1 || opens != 1 {
+		t.Fatalf("%d reshown, %d shown, %d free opens used, want %d, 1 and 1", len(e.ms.reshown), len(e.ms.showed()), opens, repeats)
+	}
+}
+
+// A request like an earlier one is no repeat of it once the page has changed:
+// the files are shown again as it asks, and that counts as an open.
+func TestMediaPageEndsAsLastAsked(t *testing.T) {
+	const ab = `[{"path": "/srv/a.png"}, {"path": "/srv/b.png"}]`
+	for _, tc := range []struct{ name, first, second string }{
+		{"order", `"files": ` + ab, `"files": [{"path": "/srv/b.png"}, {"path": "/srv/a.png"}]`},
+		{"title", `"title": "One", "files": ` + ab, `"title": "Two", "files": ` + ab},
+		{"captions", `"files": ` + ab, `"files": [{"path": "/srv/a.png", "caption": "Linen"}, {"path": "/srv/b.png"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newMediaServer(t, true)
+			e.grant()
+			show := func(what string) documents.Collection {
+				t.Helper()
+				if st, out := e.show(t, `{`+what+`, "requester": "claude-code"`+goodToken+`}`); st != 201 {
+					t.Fatalf("%d %v", st, out)
+				}
+				all := e.ms.table.List("")
+				if len(all) != 1 {
+					t.Fatalf("%d collections, want 1", len(all))
+				}
+				return all[0]
+			}
+			want := show(tc.first)
+			show(tc.second)
+			for range 2 { // the second is a repeat of the latest
+				if got := show(tc.first); got.Title != want.Title || !slices.Equal(got.Files, want.Files) {
+					t.Errorf("the page is %+v, want %+v", got, want)
+				}
+			}
+			e.s.mu.Lock()
+			opens := len(e.s.freeOpens["apollo"])
+			e.s.mu.Unlock()
+			if n := len(e.ms.showed()); n != 3 || opens != 3 {
+				t.Errorf("%d shown and %d free opens used, want 3 of each", n, opens)
+			}
+		})
 	}
 }
 
@@ -635,6 +728,25 @@ func TestMediaOpenedAgainAfterItsRemoval(t *testing.T) {
 	st, out := e.show(t, mediaBody("claude-code", "", "/srv/a.png"))
 	if st != 202 || out["url"] != nil || len(e.ms.showed()) != 2 {
 		t.Fatalf("with no grant: %d %v", st, out)
+	}
+}
+
+// A repeat whose collection goes just after it was found served, which another
+// repeat then notices, isn't given the dead link either.
+func TestMediaRemovedAsARepeatIsAnswered(t *testing.T) {
+	e := newMediaServer(t, true)
+	e.grant()
+	body := mediaBody("claude-code", goodToken, "/srv/a.png")
+	_, first := e.show(t, body)
+	var other map[string]any
+	e.ms.onReshown = func() {
+		e.ms.onReshown = nil
+		e.ms.table.Remove(e.ms.table.List("")[0].ID)
+		_, other = e.show(t, body)
+	}
+	st, out := e.show(t, body)
+	if st != 201 || out["url"] == first["url"] || out["url"] != other["url"] || len(e.ms.table.List("")) != 1 {
+		t.Fatalf("%d %v, the other %v, first %v", st, out, other, first)
 	}
 }
 
@@ -808,7 +920,7 @@ func TestMediaTextIsTrimmed(t *testing.T) {
 // A file name can hold what a terminal acts on, and is named without it.
 func TestMediaNamesAreSafeInErrors(t *testing.T) {
 	const odd = "a\x1b[2J\nb"
-	if got := NotMedia("/srv/" + odd + ".txt").Why; !strings.HasPrefix(got, "a[2J b.txt isn't an image") {
+	if got := NotMedia("/srv/"+odd+".txt", odd+".txt").Why; !strings.HasPrefix(got, "a[2J b.txt isn't an image") {
 		t.Errorf("NotMedia: %q", got)
 	}
 	bad := &MediaProblems{Files: []MediaProblem{{Path: odd, Code: report.AgentMediaNotThere, Why: odd + " isn't there."}}}
@@ -820,7 +932,7 @@ func TestMediaNamesAreSafeInErrors(t *testing.T) {
 	_, out := e.show(t, string(body))
 	id := out["id"].(string)
 	e.answer(t, id, AnswerYes)
-	if _, err := e.s.AnswerMedia(context.Background(), id, AnswerYes); err == nil || err.Error() != "the request for a[2J b.png has ended: open" {
+	if _, err := e.s.AnswerMedia(context.Background(), id, AnswerYes); err == nil || err.Error() != "the request for a<U+001B>[2J<U+000A>b.png has ended: open" {
 		t.Errorf("AnswerMedia: %v", err)
 	}
 }
@@ -1167,7 +1279,13 @@ func TestMediaAtAWindowsPath(t *testing.T) {
 	if len(fs) != 2 || fs[0].Path != "/C:/Users/ecs/a.png" || fs[1].Path != "/C:/Users/ecs/b.png" {
 		t.Fatalf("files %+v", fs)
 	}
-	st, out := e.show(t, mediaBody("claude-code", "", `\\server\share\a.png`))
+	// The paths of files that can't be shown are given back as they came.
+	given := []string{`C:\Users\ecs\notes.txt`, `\\?\C:\Users\ecs\.\more.txt`}
+	st, out := e.show(t, mediaBody("claude-code", "", given...))
+	if data, _ := out["data"].(map[string]any); st != 400 || fmt.Sprint(data["paths"]) != fmt.Sprint(given) {
+		t.Fatalf("files that can't be shown: %d %v", st, out)
+	}
+	st, out = e.show(t, mediaBody("claude-code", "", `\\server\share\a.png`))
 	if st != 400 || out["code"] != string(report.AgentBadPath) || !strings.Contains(fmt.Sprint(out["error"]), "network path") {
 		t.Fatalf("a network path: %d %v", st, out)
 	}
@@ -1176,11 +1294,10 @@ func TestMediaAtAWindowsPath(t *testing.T) {
 	}
 }
 
-// NotMedia names a file on this machine by its name alone, also in this
-// machine's own form of the path.
+// NotMedia calls the file what it is told to, and keeps its path as it came.
 func TestNotMediaNamesTheFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "notes.txt")
-	if got := NotMedia(p); got.Why != notMediaText || got.Path != p || got.Code != report.AgentNotMedia {
+	if got := NotMedia(p, "notes.txt"); got.Why != notMediaText || got.Path != p || got.Code != report.AgentNotMedia {
 		t.Fatalf("got %+v", got)
 	}
 }

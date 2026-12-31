@@ -34,6 +34,8 @@ type shower struct {
 	eng   *atomic.Pointer[engine.Engine]
 	// open opens a URL in the laptop's browser; tests replace it.
 	open func(url string) error
+	// changed, when set, has the core's clients fetch the state again.
+	changed func()
 	// stop ends the watch on the engine's events, once attach has started
 	// it; nil until then.
 	stop atomic.Pointer[func()]

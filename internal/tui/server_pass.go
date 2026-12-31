@@ -66,9 +66,9 @@ func kindOrder(kind string) int {
 // kept its grants from being read, when one did. A server's panel has its
 // grants, sorted by requester and kind. The passthroughs row has every
 // server's passthroughs and the files row every server's trees and
-// collections. They are read from the backend each time, so what the engine closes is gone at
-// once. The grants are those fetchGrants last read, since reading them
-// blocks. The focus on the rows ends when none are left. The
+// collections. They are read from the backend each time, so what the engine
+// closes is gone at once. The grants are those fetchGrants last read, since
+// reading them blocks. The focus on the rows ends when none are left. The
 // selected row is found again by its key, so a row opened or closed
 // meanwhile does not move the selection onto another; when it is gone, the
 // selection stays at its place within the rows.

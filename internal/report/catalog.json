@@ -1132,7 +1132,7 @@
       "code": "agent.media-too-many",
       "level": "error",
       "status": 400,
-      "summary": "An agent asked to show more files at once than Nearhost shows together."
+      "summary": "An agent asked to show more files, or named more paths, than Nearhost takes at once."
     },
     {
       "code": "ssh.host-key-unknown",

@@ -2,11 +2,12 @@
 // terminal. Such text comes from a project's files, a server, ssh or a
 // registry, and can hold escape sequences that write to the clipboard,
 // change the window title or forge lines of output. The full-screen
-// interface has its own cleaning; this package is for the plain commands
-// and for values cleaned before they are saved.
+// interface has its own cleaning, but for Visible; the rest of this package is
+// for the plain commands and for values cleaned before they are saved.
 package safetext
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -46,6 +47,22 @@ func Clean(s string) string {
 // around it.
 func Line(s string) string {
 	return strings.TrimSpace(Clean(s))
+}
+
+// Visible returns a file's name or path safe to print on one line with nothing
+// in it hidden, where it is what the user approves: each character that isn't
+// graphic, such as a zero-width space, is its code point, <U+200B>, and a run
+// of spaces is one. Line leaves the result as it is.
+func Visible(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsGraphic(r) {
+			b.WriteRune(r)
+		} else {
+			fmt.Fprintf(&b, "<U+%04X>", r)
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 // Lines returns s with its control characters removed, keeping the line

@@ -25,7 +25,7 @@ const mediaLookups = 16
 
 // ResolveMedia finds the media files at paths on origin's machine, with their
 // symlinks resolved; see agentapi.MediaShower.
-func (s *shower) ResolveMedia(ctx context.Context, origin string, paths []string) ([]documents.MediaFile, error) {
+func (s *shower) ResolveMedia(ctx context.Context, origin string, paths []agentapi.MediaPath) ([]documents.MediaFile, error) {
 	fsys, err := s.pool.Open(ctx, origin)
 	if err != nil {
 		return nil, notConnected(err)
@@ -37,23 +37,18 @@ func (s *shower) ResolveMedia(ctx context.Context, origin string, paths []string
 // their files in the order of paths. Its error is a *agentapi.MediaProblems
 // with every file that can't be shown, unless the server could not be asked.
 // local is set for this machine's own files.
-func findMedia(ctx context.Context, fsys documents.FS, local bool, paths []string) ([]documents.MediaFile, error) {
+func findMedia(ctx context.Context, fsys documents.FS, local bool, paths []agentapi.MediaPath) ([]documents.MediaFile, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	files := make([]documents.MediaFile, len(paths))
 	problems := make([]*agentapi.MediaProblem, len(paths))
+	asked := askedMedia(paths, local)
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	for range min(len(paths), mediaLookups) {
 		wg.Go(func() {
 			for i := next.Add(1) - 1; i < int64(len(paths)) && ctx.Err() == nil; i = next.Add(1) - 1 {
-				p := paths[i]
-				// A path on this machine may arrive in its own form (C:\a.png
-				// on Windows).
-				if local {
-					p = filepath.ToSlash(p)
-				}
-				f, problem, err := findMediaFile(ctx, fsys, local, p)
+				f, problem, err := findMediaFile(ctx, fsys, local, asked[i])
 				if err != nil {
 					cancel(err) // the first counts: the others only follow from it
 					return
@@ -78,11 +73,38 @@ func findMedia(ctx context.Context, fsys documents.FS, local bool, paths []strin
 	return files, nil
 }
 
-// findMediaFile finds the media file at p, in slash form, or says why it can't
-// be shown. err is set when fsys could not be asked.
-func findMediaFile(ctx context.Context, fsys documents.FS, local bool, p string) (f documents.MediaFile, problem *agentapi.MediaProblem, err error) {
+// mediaAsk is a file asked for: its path in slash form, the path as the agent
+// gave it, and what the reasons it can't be shown call it.
+type mediaAsk struct{ path, given, name string }
+
+// askedMedia are the files at paths. Each is called by its name alone, unless
+// another has the same one: then by its whole path, as the agent gave it.
+func askedMedia(paths []agentapi.MediaPath, local bool) []mediaAsk {
+	asked := make([]mediaAsk, len(paths))
+	called := map[string]int{}
+	for i, p := range paths {
+		// A path on this machine may arrive in its own form (C:\a.png on
+		// Windows).
+		if local {
+			p.Path = filepath.ToSlash(p.Path)
+		}
+		asked[i] = mediaAsk{path: p.Path, given: p.Given, name: safetext.Line(path.Base(p.Path))}
+		called[asked[i].name]++
+	}
+	for i, a := range asked {
+		if called[a.name] > 1 {
+			asked[i].name = safetext.Line(a.given)
+		}
+	}
+	return asked
+}
+
+// findMediaFile finds the media file a, or says why it can't be shown. err is
+// set when fsys could not be asked.
+func findMediaFile(ctx context.Context, fsys documents.FS, local bool, a mediaAsk) (f documents.MediaFile, problem *agentapi.MediaProblem, err error) {
+	p := a.path
 	if why := badMediaName(path.Base(p)); why != "" {
-		return f, badMedia(p, why), nil
+		return f, badMedia(a, why), nil
 	}
 	real, err := fsys.RealPath(ctx, p)
 	if err != nil {
@@ -90,30 +112,30 @@ func findMediaFile(ctx context.Context, fsys documents.FS, local bool, p string)
 		// folder with ENOTDIR, as if it were a file, and Stat goes through it.
 		if local && errors.Is(err, syscall.ENOTDIR) {
 			if _, err := fsys.Stat(ctx, p); err == nil {
-				return f, badMedia(p, linkedFolder), nil
+				return f, badMedia(a, linkedFolder), nil
 			}
 		}
-		problem, err = unreadMedia(ctx, local, p, err)
+		problem, err = unreadMedia(ctx, local, a, err)
 		return f, problem, err
 	}
 	info, err := fsys.Stat(ctx, real)
 	if err != nil {
-		problem, err = unreadMedia(ctx, local, p, err)
+		problem, err = unreadMedia(ctx, local, a, err)
 		return f, problem, err
 	}
 	name := path.Base(real)
 	switch {
 	case info.IsDir():
-		return f, badMedia(p, "is a folder, not a file."), nil
+		return f, badMedia(a, "is a folder, not a file."), nil
 	case !info.Mode().IsRegular():
-		return f, badMedia(p, "isn't a regular file, so Nearhost can't show it."), nil
+		return f, badMedia(a, "isn't a regular file, so Nearhost can't show it."), nil
 	}
 	if why := badMediaName(name); why != "" {
-		return f, badMedia(p, "leads to "+safetext.Line(name)+", which "+why), nil
+		return f, badMedia(a, "leads to "+safetext.Line(name)+", which "+why), nil
 	}
 	kind, ok := documents.MediaKindOf(name)
 	if !ok {
-		not := agentapi.NotMedia(p)
+		not := agentapi.NotMedia(a.given, a.name)
 		return f, &not, nil
 	}
 	// Opened as the served address opens it, so a file that can't be read, or
@@ -128,15 +150,15 @@ func findMediaFile(ctx context.Context, fsys documents.FS, local bool, p string)
 	case errors.Is(err, fs.ErrNotExist):
 		// Gone since, or the system gives the opened file another path.
 		if _, err := fsys.Stat(ctx, real); err != nil {
-			problem, err = unreadMedia(ctx, local, p, err)
+			problem, err = unreadMedia(ctx, local, a, err)
 			return f, problem, err
 		}
 		if local {
-			return f, badMedia(p, linkedFolder), nil
+			return f, badMedia(a, linkedFolder), nil
 		}
-		return f, unreadable(p, "Nearhost couldn't read "), nil
+		return f, unreadable(a, "Nearhost couldn't read "), nil
 	default:
-		problem, err = unreadMedia(ctx, local, p, err)
+		problem, err = unreadMedia(ctx, local, a, err)
 		return f, problem, err
 	}
 	return documents.MediaFile{Name: name, Kind: kind, Path: real}, nil, nil
@@ -158,32 +180,32 @@ func badMediaName(name string) string {
 	return ""
 }
 
-// badMedia is the problem of the file at p, whose name why follows.
-func badMedia(p, why string) *agentapi.MediaProblem {
-	return &agentapi.MediaProblem{Path: p, Code: report.AgentNotMedia, Why: safetext.Line(path.Base(p)) + " " + why}
+// badMedia is the problem of the file a, whose name why follows.
+func badMedia(a mediaAsk, why string) *agentapi.MediaProblem {
+	return &agentapi.MediaProblem{Path: a.given, Code: report.AgentNotMedia, Why: a.name + " " + why}
 }
 
-// unreadMedia is the problem of the file at p that err, from looking for it,
+// unreadMedia is the problem of the file a that err, from looking for it,
 // tells of, or err itself when it says nothing of the file: the request ended,
 // or the server could not be asked.
-func unreadMedia(ctx context.Context, local bool, p string, err error) (*agentapi.MediaProblem, error) {
+func unreadMedia(ctx context.Context, local bool, a mediaAsk, err error) (*agentapi.MediaProblem, error) {
 	var onPath *fs.PathError
 	switch {
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
-		return &agentapi.MediaProblem{Path: p, Code: report.AgentMediaNotThere, Why: safetext.Line(path.Base(p)) + " isn't there."}, nil
+		return &agentapi.MediaProblem{Path: a.given, Code: report.AgentMediaNotThere, Why: a.name + " isn't there."}, nil
 	case errors.Is(err, fs.ErrPermission):
-		return unreadable(p, "Nearhost isn't allowed to read "), nil
+		return unreadable(a, "Nearhost isn't allowed to read "), nil
 	case local, documents.AboutFile(err), errors.As(err, &onPath):
-		return unreadable(p, "Nearhost couldn't read "), nil
+		return unreadable(a, "Nearhost couldn't read "), nil
 	}
 	return nil, err
 }
 
-// unreadable is the problem of the file at p, whose name follows why.
-func unreadable(p, why string) *agentapi.MediaProblem {
-	return &agentapi.MediaProblem{Path: p, Code: report.AgentNotMedia, Why: why + safetext.Line(path.Base(p)) + "."}
+// unreadable is the problem of the file a, whose name follows why.
+func unreadable(a mediaAsk, why string) *agentapi.MediaProblem {
+	return &agentapi.MediaProblem{Path: a.given, Code: report.AgentNotMedia, Why: why + a.name + "."}
 }
 
 // ServedMedia is the ID of the collection of exactly the files at paths that
@@ -197,6 +219,17 @@ func (s *shower) ServedMedia(origin, requester string, paths []string) (string, 
 func (s *shower) ServingMedia(id string) bool {
 	_, ok := s.media.Get(id)
 	return ok
+}
+
+// ReshowMedia marks the collection id as opened now and has the core's clients
+// fetch the state again, once a second at most, and reports whether it is still
+// served.
+func (s *shower) ReshowMedia(id string) bool {
+	served, moved := s.media.Touch(id)
+	if moved && s.changed != nil {
+		s.changed()
+	}
+	return served
 }
 
 // ShowMedia serves c, opens its page in the laptop's browser when the core

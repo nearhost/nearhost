@@ -532,7 +532,7 @@ var catalogRows = []catalogRow{
 	{AgentNoPage, Error, 409, "Nearhost's page is not served, so it cannot show an agent's document or media."},
 	{AgentNotMedia, Error, 400, "A file an agent asked to show is not an image, video or audio file Nearhost can show."},
 	{AgentMediaNotThere, Error, 404, "The media files an agent asked to show are not there."},
-	{AgentMediaTooMany, Error, 400, "An agent asked to show more files at once than Nearhost shows together."},
+	{AgentMediaTooMany, Error, 400, "An agent asked to show more files, or named more paths, than Nearhost takes at once."},
 	{SSHHostKeyUnknown, Error, 409, "A server's host key is not in known_hosts yet, so ssh does not log in to it until you trust the key."},
 	{SSHHostKeyChanged, Error, 409, "A server shows a different host key from the one known_hosts holds for it, and Nearhost never replaces a known key."},
 	{SSHPasswordRefused, Error, 401, "A server refused the password given to sign in once and install the SSH key."},

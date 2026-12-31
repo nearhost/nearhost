@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +20,7 @@ type MediaShower interface {
 	// each, in the order of paths and without a caption. When any can't be
 	// shown its error is a *MediaProblems naming all of them, or wraps
 	// ErrNotConnected when the server isn't connected.
-	ResolveMedia(ctx context.Context, origin string, paths []string) ([]documents.MediaFile, error)
+	ResolveMedia(ctx context.Context, origin string, paths []MediaPath) ([]documents.MediaFile, error)
 	// ServedMedia reports the collection of exactly the files at paths,
 	// resolved, that requester shows from origin, in any order; none for
 	// RequesterUnknown. It must not block.
@@ -30,6 +28,11 @@ type MediaShower interface {
 	// ServingMedia reports whether the collection id is still served, for
 	// any requester. It must not block.
 	ServingMedia(id string) bool
+	// ReshowMedia marks the collection id as opened now and tells the core's
+	// clients, as its files may have been written again, and reports whether
+	// it is still served. Soon after the last time it only reports. It opens
+	// nothing, and must not block.
+	ReshowMedia(id string) bool
 	// ShowMedia serves c, opens it when the core opens links, and returns
 	// its ID and address, and whether it tried to open it. A set of files
 	// served already for its requester keeps its ID and takes c's text and
@@ -49,18 +52,22 @@ type MediaGrants interface {
 	Check(server, requester, token string) (bool, error)
 }
 
-// MediaProblem is why the file an agent named by Path can't be shown. Why
-// is a sentence that names the file, with its full stop.
+// MediaPath is the path of a file an agent asks to show: Path in the form
+// origin's machine is asked for it, and Given as the agent wrote it.
+type MediaPath struct{ Path, Given string }
+
+// MediaProblem is why the file an agent named by Path, as it wrote it, can't
+// be shown. Why is a sentence that names the file, with its full stop.
 type MediaProblem struct {
 	Path string
 	Code report.Code
 	Why  string
 }
 
-// NotMedia is the problem of the file at p when it is none of the kinds
-// Nearhost shows.
-func NotMedia(p string) MediaProblem {
-	return MediaProblem{Path: p, Code: report.AgentNotMedia, Why: safetext.Line(path.Base(filepath.ToSlash(p))) + " isn't an image, video or audio file Nearhost shows. " +
+// NotMedia is the problem of the file at p, called name in its sentence, when
+// it is none of the kinds Nearhost shows.
+func NotMedia(p, name string) MediaProblem {
+	return MediaProblem{Path: p, Code: report.AgentNotMedia, Why: safetext.Line(name) + " isn't an image, video or audio file Nearhost shows. " +
 		"Images can be PNG, JPEG, GIF, WebP, AVIF or SVG; video MP4 or WebM; audio MP3, M4A or WAV."}
 }
 
@@ -112,8 +119,14 @@ type MediaRequest struct {
 	Expires time.Time
 }
 
-// name is what the files are called together, safe to print.
-func (r MediaRequest) name() string { return safetext.Line(r.collection().Name()) }
+// name is what the files are called together, safe to print, with nothing in
+// a file's name hidden.
+func (r MediaRequest) name() string {
+	if r.Title != "" {
+		return safetext.Line(r.Title)
+	}
+	return safetext.Visible(r.collection().Name())
+}
 
 // collection is the files as a collection to serve.
 func (r MediaRequest) collection() documents.Collection {

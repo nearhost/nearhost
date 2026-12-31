@@ -42,6 +42,15 @@ func localShower(t *testing.T) *shower {
 	return s
 }
 
+// askedPaths are paths that an agent wrote as this machine or a server does.
+func askedPaths(paths ...string) []agentapi.MediaPath {
+	asked := make([]agentapi.MediaPath, len(paths))
+	for i, p := range paths {
+		asked[i] = agentapi.MediaPath{Path: p, Given: p}
+	}
+	return asked
+}
+
 // mediaProblems are the problems in err, which ResolveMedia gave.
 func mediaProblems(t *testing.T, err error) []agentapi.MediaProblem {
 	t.Helper()
@@ -59,7 +68,7 @@ func TestResolveMediaLocal(t *testing.T) {
 	hidden, top := filepath.Join(home, ".cache", "shots", "a.png"), filepath.Join(home, "Clip.MP4")
 	writeFile(t, hidden, "png")
 	writeFile(t, top, "mp4")
-	got, err := s.ResolveMedia(context.Background(), config.LocalServer, []string{top, hidden})
+	got, err := s.ResolveMedia(context.Background(), config.LocalServer, askedPaths(top, hidden))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +94,7 @@ func TestResolveMediaFollowsLinks(t *testing.T) {
 	testutil.Symlink(t, filepath.Join(dir, "real.jpg"), pic)
 	testutil.Symlink(t, filepath.Join(dir, ".secret.png"), secret)
 
-	got, err := s.ResolveMedia(context.Background(), config.LocalServer, []string{pic})
+	got, err := s.ResolveMedia(context.Background(), config.LocalServer, askedPaths(pic))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,15 +103,15 @@ func TestResolveMediaFollowsLinks(t *testing.T) {
 		t.Fatalf("resolved %+v, want %+v", got, want)
 	}
 
-	_, err = s.ResolveMedia(context.Background(), config.LocalServer, []string{key, pic, secret})
+	_, err = s.ResolveMedia(context.Background(), config.LocalServer, askedPaths(key, pic, secret))
 	bad := mediaProblems(t, err)
 	if len(bad) != 2 {
 		t.Fatalf("problems %+v, want those of the key and the dotfile", bad)
 	}
-	if want := agentapi.NotMedia(filepath.ToSlash(key)); bad[0] != want {
+	if want := agentapi.NotMedia(key, "x.png"); bad[0] != want {
 		t.Errorf("the key: %+v, want %+v", bad[0], want)
 	}
-	if b := bad[1]; b.Path != filepath.ToSlash(secret) || b.Code != report.AgentNotMedia || !strings.Contains(b.Why, "dot") {
+	if b := bad[1]; b.Path != secret || b.Code != report.AgentNotMedia || !strings.Contains(b.Why, "dot") {
 		t.Errorf("a link to a dotfile: %+v", b)
 	}
 }
@@ -127,7 +136,7 @@ func TestResolveMediaNamesEveryProblem(t *testing.T) {
 		{"gone.png", report.AgentMediaNotThere, "gone.png isn't there."},
 		{"a.png", report.AgentNotMedia, "a.png is a folder, not a file."},
 		{".secret.png", report.AgentNotMedia, ".secret.png is a dotfile, which Nearhost doesn't show."},
-		{"notes.txt", report.AgentNotMedia, agentapi.NotMedia("notes.txt").Why},
+		{"notes.txt", report.AgentNotMedia, agentapi.NotMedia("", "notes.txt").Why},
 		{"good.png/x.png", report.AgentMediaNotThere, "x.png isn't there."},
 	}
 	if runtime.GOOS != "windows" { // where a backslash separates folders
@@ -138,15 +147,60 @@ func TestResolveMediaNamesEveryProblem(t *testing.T) {
 	for _, w := range wants {
 		paths = append(paths, filepath.Join(dir, filepath.FromSlash(w.name)))
 	}
-	_, err := s.ResolveMedia(context.Background(), config.LocalServer, paths)
+	_, err := s.ResolveMedia(context.Background(), config.LocalServer, askedPaths(paths...))
 	bad := mediaProblems(t, err)
 	if len(bad) != len(wants) {
 		t.Fatalf("%d problems, want %d: %+v", len(bad), len(wants), bad)
 	}
 	for i, w := range wants {
-		if p := filepath.ToSlash(paths[i+1]); bad[i] != (agentapi.MediaProblem{Path: p, Code: w.code, Why: w.why}) {
+		if p := paths[i+1]; bad[i] != (agentapi.MediaProblem{Path: p, Code: w.code, Why: w.why}) {
 			t.Errorf("problem %d: %+v, want %s %s %q", i, bad[i], p, w.code, w.why)
 		}
+	}
+}
+
+// Files of one name in different folders are named by their whole paths, as
+// the agent gave them; the others by their names.
+func TestResolveMediaTellsFilesOfOneNameApart(t *testing.T) {
+	s := localShower(t)
+	server := &answerFS{files: fstest.MapFS{"srv/after/home.png": {}, "srv/after/x.png": {}, "C:/a/notes.txt": {}, "C:/b/notes.txt": {}}}
+	onServer(t, s, server)
+	asked := []agentapi.MediaPath{
+		{Path: "/srv/before/home.png", Given: "/srv/./before/home.png"},
+		{Path: "/srv/after/home.png", Given: "/srv/after/home.png"},
+		{Path: "/srv/gone.png", Given: "/srv/gone.png"},
+		{Path: "/C:/a/notes.txt", Given: `C:\a\notes.txt`},
+		{Path: "/C:/b/notes.txt", Given: `C:\b\notes.txt`},
+		{Path: "/srv/one/.x.png", Given: "/srv/one/.x.png"},
+		{Path: "/srv/two/.x.png", Given: "/srv/two/.x.png"},
+		// They read the same once made safe to print.
+		{Path: "/srv/one/y.png", Given: "/srv/one/y.png"},
+		{Path: "/srv/two/y\u200b.png", Given: "/srv/two/y\u200b.png"},
+	}
+	_, err := s.ResolveMedia(context.Background(), "mini", asked)
+	var got []string
+	for _, b := range mediaProblems(t, err) {
+		why, _, _ := strings.Cut(b.Why, " Images can be")
+		got = append(got, b.Path+": "+why)
+	}
+	want := []string{
+		"/srv/./before/home.png: /srv/./before/home.png isn't there.",
+		"/srv/gone.png: gone.png isn't there.",
+		`C:\a\notes.txt: C:\a\notes.txt isn't an image, video or audio file Nearhost shows.`,
+		`C:\b\notes.txt: C:\b\notes.txt isn't an image, video or audio file Nearhost shows.`,
+		"/srv/one/.x.png: /srv/one/.x.png is a dotfile, which Nearhost doesn't show.",
+		"/srv/two/.x.png: /srv/two/.x.png is a dotfile, which Nearhost doesn't show.",
+		"/srv/one/y.png: /srv/one/y.png isn't there.",
+		"/srv/two/y\u200b.png: /srv/two/y.png isn't there.",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems\n%q\nwant\n%q", got, want)
+	}
+
+	onServer(t, s, &answerFS{files: fstest.MapFS{"a/h.png": {}, "b/h.png": {}}, openAt: fs.ErrPermission})
+	_, err = s.ResolveMedia(context.Background(), "mini", askedPaths("/a/h.png", "/b/h.png"))
+	if want := "Nearhost isn't allowed to read /a/h.png. Nearhost isn't allowed to read /b/h.png."; err == nil || err.Error() != want {
+		t.Fatalf("unreadable: %v, want %s", err, want)
 	}
 }
 
@@ -160,7 +214,7 @@ func TestResolveMediaUnreadable(t *testing.T) {
 	if err := os.Chmod(p, 0); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.ResolveMedia(context.Background(), config.LocalServer, []string{p})
+	_, err := s.ResolveMedia(context.Background(), config.LocalServer, askedPaths(p))
 	if bad := mediaProblems(t, err); len(bad) != 1 || bad[0].Why != "Nearhost isn't allowed to read a.png." {
 		t.Fatalf("problems %+v", bad)
 	}
@@ -168,7 +222,7 @@ func TestResolveMediaUnreadable(t *testing.T) {
 
 func TestResolveMediaNotConnected(t *testing.T) {
 	s := localShower(t)
-	if _, err := s.ResolveMedia(context.Background(), "mini", []string{"/a.png"}); !errors.Is(err, agentapi.ErrNotConnected) {
+	if _, err := s.ResolveMedia(context.Background(), "mini", askedPaths("/a.png")); !errors.Is(err, agentapi.ErrNotConnected) {
 		t.Fatalf("no engine: %v", err)
 	}
 }
@@ -262,7 +316,7 @@ func TestResolveMediaOnAServer(t *testing.T) {
 		files: fstest.MapFS{"C:/Shots/a.png": {}, "srv/x/real.webm": {}, `srv/x/b\c.png`: {}, "srv/x/pipe.mp3": {Mode: fs.ModeNamedPipe}},
 		links: map[string]string{"/srv/x/link.png": "/srv/x/real.webm", "/srv/x/plain.png": `/srv/x/b\c.png`},
 	})
-	got, err := s.ResolveMedia(context.Background(), "mini", []string{"/C:/Shots/a.png", "/srv/x/link.png"})
+	got, err := s.ResolveMedia(context.Background(), "mini", askedPaths("/C:/Shots/a.png", "/srv/x/link.png"))
 	want := []documents.MediaFile{
 		{Name: "a.png", Kind: documents.KindImage, Path: "/C:/Shots/a.png"},
 		{Name: "real.webm", Kind: documents.KindVideo, Path: "/srv/x/real.webm"},
@@ -270,7 +324,7 @@ func TestResolveMediaOnAServer(t *testing.T) {
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("resolved %+v, %v, want %+v", got, err, want)
 	}
-	_, err = s.ResolveMedia(context.Background(), "mini", []string{`/srv/x/b\c.png`, "/srv/x/plain.png", "/srv/x/pipe.mp3"})
+	_, err = s.ResolveMedia(context.Background(), "mini", askedPaths(`/srv/x/b\c.png`, "/srv/x/plain.png", "/srv/x/pipe.mp3"))
 	bad := mediaProblems(t, err)
 	if len(bad) != 3 || !strings.Contains(bad[0].Why, "backslash") || !strings.Contains(bad[1].Why, "backslash") ||
 		bad[2].Why != "pipe.mp3 isn't a regular file, so Nearhost can't show it." {
@@ -291,7 +345,7 @@ func TestResolveMediaAtOnce(t *testing.T) {
 	}
 	onServer(t, s, slow)
 	started := time.Now()
-	got, err := s.ResolveMedia(context.Background(), "mini", paths)
+	got, err := s.ResolveMedia(context.Background(), "mini", askedPaths(paths...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,17 +373,17 @@ func TestResolveMediaFailsWhole(t *testing.T) {
 	s := localShower(t)
 	broken := errors.New("the ssh session died")
 	onServer(t, s, &answerFS{err: broken})
-	if _, err := s.ResolveMedia(context.Background(), "mini", paths); !errors.Is(err, broken) || errors.As(err, &bad) {
+	if _, err := s.ResolveMedia(context.Background(), "mini", askedPaths(paths...)); !errors.Is(err, broken) || errors.As(err, &bad) {
 		t.Errorf("a broken session: %v", err)
 	}
 	onServer(t, s, &answerFS{err: fmt.Errorf("%w: mini", documents.ErrNotConnected)})
-	if _, err := s.ResolveMedia(context.Background(), "mini", paths); !errors.Is(err, agentapi.ErrNotConnected) || errors.As(err, &bad) {
+	if _, err := s.ResolveMedia(context.Background(), "mini", askedPaths(paths...)); !errors.Is(err, agentapi.ErrNotConnected) || errors.As(err, &bad) {
 		t.Errorf("a server that went away: %v", err)
 	}
 	onServer(t, s, &answerFS{delay: time.Minute})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := s.ResolveMedia(ctx, "mini", paths); !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &bad) {
+	if _, err := s.ResolveMedia(ctx, "mini", askedPaths(paths...)); !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &bad) {
 		t.Errorf("a request that ended: %v", err)
 	}
 }
@@ -358,7 +412,7 @@ func TestResolveMediaRefusesWhatTheHandlerWould(t *testing.T) {
 		{"on a server, not the file at its path", &answerFS{files: there, openAt: gone}, false, agentapi.MediaProblem{Path: p, Code: report.AgentNotMedia, Why: "Nearhost couldn't read a.png."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := findMedia(context.Background(), tc.fsys, tc.local, []string{p})
+			_, err := findMedia(context.Background(), tc.fsys, tc.local, askedPaths(p))
 			if bad := mediaProblems(t, err); len(bad) != 1 || bad[0] != tc.want {
 				t.Fatalf("problems %+v, want %+v", bad, tc.want)
 			}
@@ -370,7 +424,7 @@ func TestResolveMediaRefusesWhatTheHandlerWould(t *testing.T) {
 // problem of the request.
 func TestResolveMediaStillBeingWritten(t *testing.T) {
 	fsys := &answerFS{files: fstest.MapFS{"a.mp4": {}}, openAt: &fs.PathError{Op: "open", Path: "/a.mp4", Err: documents.ErrChanging}}
-	if files, err := findMedia(context.Background(), fsys, false, []string{"/a.mp4"}); err != nil || len(files) != 1 {
+	if files, err := findMedia(context.Background(), fsys, false, askedPaths("/a.mp4")); err != nil || len(files) != 1 {
 		t.Fatalf("%v, %v", files, err)
 	}
 }
@@ -705,6 +759,51 @@ func TestRemoveMedia(t *testing.T) {
 	}
 	if _, err := none.answerMedia(context.Background(), "x", tui.AnswerYes); err == nil {
 		t.Error("answered without agents")
+	}
+}
+
+// An agent that writes its files again and shows them within the reopen
+// window has the clients fetch a collection that says it was opened anew, with
+// no second tab. However often it does, they are told once a second at most.
+func TestMediaShownAgainTellsTheClients(t *testing.T) {
+	a, o, hub := mediaAgents(t, &config.Config{})
+	var passed atomic.Int64 // on the table's clock
+	start := time.Now()
+	a.docs.media = documents.NewCollections(func() time.Time { return start.Add(time.Duration(passed.Load())) })
+	opened := 0
+	a.docs.open = func(string) error { opened++; return nil }
+	p := filepath.Join(realDir(t, t.TempDir()), "a.png")
+	writeFile(t, p, "png")
+	token, id := alwaysAllowed(t, a, o, p)
+	show := func() map[string]any {
+		t.Helper()
+		status, out := postMedia(t, a.sock, "claude-code", token, "", p)
+		if status != 201 {
+			t.Fatalf("shown with the grant: %d %v", status, out)
+		}
+		return out
+	}
+	first := show() // one opened by a Yes answers no repeat
+	before, _ := a.docs.media.Get(id)
+	tabs, published := opened, publishedTo(t, hub)
+	for i, want := range []int{0, 1, 2} {
+		for range 5 {
+			if again := show(); again["url"] != first["url"] {
+				t.Fatalf("again: %v, first %v", again, first)
+			}
+		}
+		after, ok := a.docs.media.Get(id)
+		if !ok || !after.Opened.Equal(before.Opened.Add(time.Duration(want)*time.Second)) || published() != want || opened != tabs {
+			t.Fatalf("second %d: opened %v, first %v; %d published, want %d; %d tabs, want %d", i, after.Opened, before.Opened, published(), want, opened, tabs)
+		}
+		passed.Add(int64(time.Second))
+	}
+
+	if err := o.RemoveMedia(id); err != nil {
+		t.Fatal(err)
+	}
+	if n := published(); a.docs.ReshowMedia(id) || published() != n || len(a.media("")) != 0 {
+		t.Fatal("a removed collection was shown again")
 	}
 }
 

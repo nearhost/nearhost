@@ -3,6 +3,7 @@ package documents
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/nearhost/nearhost/internal/testutil"
@@ -440,6 +442,38 @@ func TestMediaReplacedByAFolderBeforeTheOpenIsMissing(t *testing.T) {
 		t.Cleanup(func() { beforeOpen = nil })
 		isMissing(t, "a folder at hero.png", f.get(c.ID+"/1/hero.png"))
 	})
+}
+
+// brokenPathFS is a file system on which a folder of every path turns into a
+// file just before Stat or OpenAt, when it is that one's turn.
+type brokenPathFS struct {
+	FS
+	stat, openAt bool
+}
+
+func (f brokenPathFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
+	if f.stat {
+		return nil, &fs.PathError{Op: "stat", Path: p, Err: syscall.ENOTDIR}
+	}
+	return f.FS.Stat(ctx, p)
+}
+
+func (f brokenPathFS) OpenAt(ctx context.Context, p string) (File, error) {
+	if f.openAt {
+		return nil, &fs.PathError{Op: "open", Path: p, Err: syscall.ENOTDIR}
+	}
+	return f.FS.OpenAt(ctx, p)
+}
+
+// A folder on the way that turns into a file between two steps leaves the
+// file missing, as one that did before them.
+func TestMediaBelowAFolderReplacedByAFileMidwayIsMissing(t *testing.T) {
+	for _, broken := range []brokenPathFS{{LocalFS{}, true, false}, {LocalFS{}, false, true}} {
+		f := newFixture(t)
+		c := f.show(t, "shots/hero.png")
+		f.h = NewHandler(f.table, f.media, func(context.Context, string) (FS, error) { return broken, nil })
+		isMissing(t, fmt.Sprintf("stat %v, open %v", broken.stat, broken.openAt), f.get(c.ID+"/1/hero.png"))
+	}
 }
 
 // A folder made anew at the same path is the approved one: a build that
