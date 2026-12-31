@@ -810,6 +810,7 @@ func updateHTTP() *http.Client { return &http.Client{Timeout: 3 * time.Second} }
 
 // shouldCheckForUpdate reports whether this run of nearhost checks for a new
 // release in the background: not for the commands about versions and help,
+// not for `notify`, which scripts run,
 // not for bare `nearhost`, `up` and `daemon`, whose core says so through the
 // events they show, not elevated (as root, or an elevated Windows process),
 // which is the hosts helper running with administrator rights, not when stderr is
@@ -834,6 +835,13 @@ func shouldCheckForUpdate(root *cobra.Command, args []string, getenv func(string
 	switch cmd.Name() {
 	case "up", "daemon":
 		return false
+	}
+	// Scripts and cron jobs send notifications and make their tokens, and
+	// must not wait on a check.
+	for c := cmd; c != root; c = c.Parent() {
+		if c.Name() == "notify" {
+			return false
+		}
 	}
 	return true
 }

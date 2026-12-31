@@ -844,6 +844,15 @@ func TestShouldCheckForUpdate(t *testing.T) {
 	}
 }
 
+// Scripts and cron jobs send notifications, so they never wait on a check.
+func TestNotifyMakesNoUpdateCheck(t *testing.T) {
+	for _, args := range [][]string{{"notify", "Hi"}, {"notify", "token", "add", "ci"}, {"--verbose", "notify", "token", "list"}} {
+		if shouldCheckForUpdate(NewRoot(), args, func(string) string { return "" }, "0.5.0", false, true) {
+			t.Errorf("%v checks for an update", args)
+		}
+	}
+}
+
 func TestBackgroundCheckNotice(t *testing.T) {
 	c := startBackgroundCheck("0.5.0", func(context.Context) (string, error) { return "0.6.0", nil })
 	<-c.done

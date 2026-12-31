@@ -100,6 +100,7 @@ func NewRoot() *cobra.Command {
 		newPairCmd(dialPair),
 		newDevicesCmd(dialDevices),
 		newNetworkCmd(),
+		newNotifyCmd(),
 	)
 	bindUI(root, systemUI(lookup))
 	// Cobra adds completion, a group of its own, when the command runs.
