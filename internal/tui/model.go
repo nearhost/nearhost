@@ -405,9 +405,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.caTrusted, m.caExpires, m.hostsState = msg.caTrusted, msg.caExpires, msg.hostsState
 		m.offerFirstRun()
-	case firstRunSkippedMsg:
-		m.form = nil
-		m.selectRow(homeKey)
 	case caTrustedMsg:
 		m.caTrusted, m.caTrustedAt = true, time.Now()
 		m.form = nil

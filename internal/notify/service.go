@@ -59,9 +59,8 @@ type Options struct {
 	// Publish gives a notification to the apps that are open. It is called
 	// once for each new record, when it is in the history and before any push,
 	// so that a visible app can show it and call Shown. It is called once more
-	// for a record whose delivery was still pending when its sender was
-	// answered: when the first device has it, or when the delivery ends without
-	// one. A reader must take an ID it has seen as an update, not as a new
+	// for a record that was pending then: when the first device has it, or when
+	// the delivery ends without one, but not when Close ends it. A reader must take an ID it has seen as an update, not as a new
 	// notification. A record that a newer one with its key has replaced is not
 	// published again, as lists hide it, so an update always comes before the
 	// newer record.
@@ -445,20 +444,14 @@ func (s *Service) record(d *delivery, delivered int, reason Reason) {
 	_ = s.o.Store.Update(d.n.ID, func(n *Notification) { n.Delivered, n.Reason = delivered, reason })
 }
 
-// took notes that one more device has d. The first to have it after the senders
-// were told that it is pending is news for the clients too.
+// took notes that one more device has d. The first to have it is news for the
+// clients too, which were told that it is pending.
 func (s *Service) took(d *delivery) {
-	if d.n.Delivered > 0 || !d.toldPending() {
+	if d.n.Delivered > 0 {
 		s.record(d, d.n.Delivered+1, ReasonDelivered)
 		return
 	}
 	s.update(d, 1, ReasonDelivered)
-}
-
-// toldPending reports whether the senders were told that d is pending. Only the
-// goroutine that delivers d may ask.
-func (d *delivery) toldPending() bool {
-	return isClosed(d.answered) && d.result.Reason == ReasonPending
 }
 
 // update records how the delivery of d stands and publishes it, unless a newer
@@ -583,10 +576,8 @@ func (s *Service) deliver(d *delivery, targets []target) {
 		switch {
 		case stopped:
 			err = errStopping() // left pending, for the next core to settle
-		case d.toldPending():
-			s.update(d, 0, reason)
 		default:
-			s.record(d, 0, reason)
+			s.update(d, 0, reason)
 		}
 	}
 	d.answer(err)
