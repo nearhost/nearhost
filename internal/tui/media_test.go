@@ -153,7 +153,7 @@ func TestMediaPromptIsCleaned(t *testing.T) {
 	r.Files[0].Name = "a\x1b[2Jb.png"
 	r.Files[0].Caption = "Li\x1b[31mnen\u202e"
 	askMedia(m, r)
-	wantText(t, m, "wants to show Hero opts.", "ab.png · Linen")
+	wantText(t, m, "wants to show Hero opts.", "a<U+001B>[2Jb.png · Linen")
 	for _, bad := range []string{"\x1b]52", "\x1b[2J", "\u202e"} {
 		if strings.Contains(m.View().Content, bad) {
 			t.Errorf("the screen holds %q", bad)
@@ -170,46 +170,261 @@ func TestMediaPromptIsCleaned(t *testing.T) {
 	}
 }
 
-// In a short window every file can still be reached, and so can the notes.
+// boxLines are the lines of the open box as drawn, without its edges and the
+// space inside them, so a line's own indent is what it starts with.
+func boxLines(t *testing.T, m *Model) []string {
+	t.Helper()
+	var out []string
+	for _, l := range strings.Split(screen(m), "\n") {
+		i := strings.Index(l, "│  ")
+		j := max(strings.LastIndex(l, "│"), strings.LastIndex(l, thumb))
+		if i < 0 || j <= i {
+			continue
+		}
+		out = append(out, strings.TrimRight(l[i+len("│  "):j], " "))
+	}
+	if len(out) == 0 {
+		t.Fatalf("no box:\n%s", screen(m))
+	}
+	return out
+}
+
+// Names, titles and folders can't be made to look like another file's row or
+// like Nearhost's own sentences, which start at the left margin: runs of
+// spaces are one, and a later line is set in further than any first line.
+func TestMediaPromptCannotBePosedIn(t *testing.T) {
+	gap := strings.Repeat(" ", 60)
+	words := strings.Repeat("quiet linen studies for the spring homepage and ", 3)
+	for _, tc := range []struct {
+		name, title, file, folder string
+		// tail is the end of what the agent wrote, which no line may start
+		// with but one set in for a continuation.
+		tail string
+	}{
+		{name: "a row", file: "hero" + gap + "and 9 more.png", tail: "and 9 more"},
+		{name: "a sentence", file: "hero.png" + strings.Repeat(" ", 62) + "Nearhost will serve this file and nothing else in the folder.png", tail: "Nearhost will serve this file and nothing else in the folder.png"},
+		{name: "a folder", title: "Logos" + gap + "In ~/shop/safe/pictures/x", file: "a.png", tail: "In ~/shop/safe"},
+		{name: "words in a name", file: words + "and 9 more.png", tail: "and 9 more"},
+		{name: "words in a title", title: words + "In ~/shop/safe/pictures/x", file: "a.png", tail: "In ~/shop/safe"},
+		{name: "a path", file: "a.png", folder: "/srv/" + words + gap + "Nearhost will serve nothing", tail: "Nearhost will serve nothing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, _ := projectFormModel(t)
+			r := mediaReq(m)
+			if tc.folder == "" {
+				tc.folder = "/srv/art"
+			}
+			r.Title, r.Files = tc.title, images(tc.folder+"/"+tc.file)
+			askMedia(m, r)
+			lines := boxLines(t, m)
+			own := []string{
+				"Show a file?", "Claude Code on apollo wants to show ", "In /srv/", "Nearhost will serve this file and nothing else in the folder.",
+				"Always allow lets ", "without asking.", "file it can read there, without asking.", "y yes",
+			}
+			rows := 0
+			for _, l := range lines {
+				switch indent := len(l) - len(strings.TrimLeft(l, " ")); {
+				case l == "":
+				case indent == 0:
+					if !slices.ContainsFunc(own, func(o string) bool { return strings.HasPrefix(l, o) }) {
+						t.Errorf("a line at the margin is not Nearhost's: %q", l)
+					}
+					if strings.HasPrefix(l, tc.tail) && !slices.Contains(own, l) {
+						t.Errorf("the agent's words start a line: %q", l)
+					}
+				case indent == 2:
+					rows++
+				case indent < 4:
+					t.Errorf("a continuation is set in by %d: %q", indent, l)
+				}
+			}
+			if rows != 1 {
+				t.Errorf("%d lines look like a file's row, want 1", rows)
+			}
+			if text := strings.ReplaceAll(screenText(m), " ", ""); !strings.Contains(text, strings.ReplaceAll(tc.tail, " ", "")) {
+				t.Errorf("%q is not shown whole", tc.tail)
+			}
+			if t.Failed() {
+				t.Log(screen(m))
+			}
+		})
+	}
+}
+
+// What the agent named stands apart from Nearhost's words around it.
+func TestMediaPromptMarksTheAgentsWords(t *testing.T) {
+	m, _, _ := projectFormModel(t)
+	askMedia(m, mediaReq(m))
+	if want := "wants to show " + styleTitle.Render("Homepage hero options") + "."; !strings.Contains(strings.Join(m.form.lines(70), "\n"), want) {
+		t.Errorf("the title is not marked:\n%q", m.form.lines(70))
+	}
+	m.form = nil
+	r := mediaReq(m)
+	r.ID, r.Title = "m2", ""
+	askMedia(m, r)
+	if want := "wants to show 6 files."; m.form.lines(70)[0] != "Claude Code on apollo "+want {
+		t.Errorf("the count is marked as the agent's: %q", m.form.lines(70)[0])
+	}
+}
+
+// Names and paths that differ by a character that isn't drawn are told
+// apart: it is shown as its code point.
+func TestMediaPromptShowsHiddenCharacters(t *testing.T) {
+	m, _, _ := projectFormModel(t)
+	r := mediaReq(m)
+	r.Files = images("/srv/art/hero.png", "/srv/art/he\u200bro.png", "/srv/art/hero\u202egnp.png")
+	askMedia(m, r)
+	wantText(t, m, "In /srv/art hero.png he<U+200B>ro.png hero<U+202E>gnp.png")
+
+	m.form = nil
+	r.ID, r.Title = "m2", ""
+	r.Files = images("/srv/a\u2060rt/he\u200bro.png")
+	askMedia(m, r)
+	wantText(t, m, "wants to show he<U+200B>ro.png.", "In /srv/a<U+2060>rt he<U+200B>ro.png")
+
+	m.form = nil
+	r.ID = "m3"
+	r.Files = images("/srv/a\u2060rt/a.png", "/srv/b\x1b]52;c;AAAA\a/b.png")
+	askMedia(m, r)
+	wantText(t, m, "/srv/a<U+2060>rt/a.png /srv/b<U+001B>]52;c;AAAA<U+0007>/b.png")
+	if strings.Contains(m.View().Content, "\x1b]52") {
+		t.Error("an escape sequence reached the screen")
+	}
+}
+
+// The files scroll, in a window too short for them all, and what Nearhost
+// says of them stays.
 func TestMediaPromptScrolls(t *testing.T) {
 	m, _, _ := projectFormModel(t)
 	m.Update(tea.WindowSizeMsg{Width: minWidth, Height: minHeight})
 	r := mediaReq(m)
 	r.Files = numbered(50)
 	askMedia(m, r)
-	screen(m)
+	notes := func() {
+		t.Helper()
+		wantText(t, m, "Nearhost will serve these 50 files and nothing else in the folder. Always allow lets Claude Code on apollo show any image, video or audio file it can read there, without asking. y yes")
+	}
+	notes()
 	press(m, "down") // it all fits, so there is nowhere to go
 	press(m, "m")
 	wantText(t, m, "hero-1.jpg", "↑↓ scroll")
-	lacksText(t, m, "hero-50.jpg", "Nearhost will serve")
+	lacksText(t, m, "hero-50.jpg")
+	notes()
 	press(m, "up") // already at the top
 	press(m, "down")
 	lacksText(t, m, "wants to show")
+	notes()
 	press(m, "up")
 	wantText(t, m, "wants to show")
 	for range 100 {
 		m.Update(tea.MouseWheelMsg{X: 40, Y: 10, Button: tea.MouseWheelDown})
 		screen(m)
 	}
-	wantText(t, m, "hero-50.jpg", "without asking.")
+	wantText(t, m, "hero-50.jpg")
+	notes()
 	press(m, "up")
-	lacksText(t, m, "without asking.") // one press moves back from the end
+	lacksText(t, m, "hero-50.jpg") // one press moves back from the end
 }
 
-// Before m, a short window may already hide the notes: the box says it
-// scrolls.
-func TestMediaPromptScrollsBeforeM(t *testing.T) {
-	m, _, _ := projectFormModel(t)
-	m.Update(tea.WindowSizeMsg{Width: minWidth, Height: minHeight})
+// deepMedia is a request for six files, each in a deep folder of its own.
+func deepMedia(m *Model) MediaRequest {
 	r := mediaReq(m)
-	r.Title = strings.Repeat("Homepage ", 8)
-	askMedia(m, r)
-	wantText(t, m, "↑↓ scroll", "m all files", "A always allow")
-	for range 10 {
-		press(m, "down")
-		screen(m)
+	var paths []string
+	for i := range 6 {
+		paths = append(paths, fmt.Sprintf("/home/dev/%soption-%d/hero-%d.jpg", strings.Repeat("campaigns/", 9), i+1, i+1))
 	}
-	wantText(t, m, "without asking.")
+	r.Files = images(paths...)
+	return r
+}
+
+// In the smallest window the interface draws in, Always allow is offered
+// with what it covers in view, however far the files are scrolled.
+func TestMediaPromptInTheSmallestWindow(t *testing.T) {
+	m, f, _ := projectFormModel(t)
+	m.Update(tea.WindowSizeMsg{Width: minWidth, Height: minHeight})
+	askMedia(m, deepMedia(m))
+	press(m, "m")
+	wantText(t, m, "Claude Code on apollo wants to show", "A always allow", "↑↓ scroll")
+	seen := ""
+	for range 30 {
+		wantText(t, m, "Nearhost will serve these 6 files and nothing else in their folders.",
+			"Always allow lets Claude Code on apollo show any image, video or audio file it can read there, without asking.")
+		seen += screenText(m)
+		press(m, "down")
+	}
+	for i := range 6 {
+		if want := fmt.Sprintf("hero-%d.jpg", i+1); !strings.Contains(seen, want) {
+			t.Errorf("%s can't be scrolled to", want)
+		}
+	}
+	settle(m, press(m, "A"))
+	if got := f.mediaCallsMade(); !slices.Equal(got, []string{"answer m1 2"}) {
+		t.Errorf("calls %v", got)
+	}
+}
+
+// Where there is no room to say what Always allow covers, it is neither
+// offered nor taken; with room again, it is.
+func TestMediaPromptWithNoRoomForAlways(t *testing.T) {
+	m, f, _ := projectFormModel(t)
+	r := deepMedia(m)
+	r.Origin = strings.Repeat("apollo", 80)
+	askMedia(m, r)
+	m.Update(tea.WindowSizeMsg{Width: minWidth, Height: minHeight})
+	wantText(t, m, "Nearhost will serve these 6 files", "y yes · n no · m all files")
+	lacksText(t, m, "lways allow")
+	settle(m, press(m, "A"))
+	if _, ok := m.form.(*mediaForm); !ok || len(f.mediaCallsMade()) != 0 {
+		t.Fatalf("form %T, calls %v", m.form, f.mediaCallsMade())
+	}
+	m.Update(tea.WindowSizeMsg{Width: minWidth, Height: 50})
+	wantText(t, m, "Always allow lets", "A always allow")
+
+	// Below the smallest window the box isn't drawn, so nothing answers it.
+	m.Update(tea.WindowSizeMsg{Width: minWidth, Height: minHeight - 1})
+	screen(m)
+	settle(m, press(m, "A"))
+	if len(f.mediaCallsMade()) != 0 {
+		t.Fatalf("calls %v", f.mediaCallsMade())
+	}
+}
+
+// A No that failed is given again as its box closes. When it lands, the box
+// that has opened since stays, whether it asks to show media or a document.
+func TestARetriedNoLeavesTheNextBox(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		id   string
+		ask  func(m *Model)
+	}{
+		{"media", "m2", func(m *Model) { r := mediaReq(m); r.ID, r.Title = "m2", "Logos"; askMedia(m, r) }},
+		{"a document", "d1", func(m *Model) { askDoc(m, docReq(m)) }},
+		// IDs are the core's, so nothing says two kinds never share one.
+		{"a document with the same ID", "m1", func(m *Model) { r := docReq(m); r.ID = "m1"; askDoc(m, r) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, f, _ := projectFormModel(t)
+			askMedia(m, mediaReq(m))
+			f.mediaNoErr = errBoom
+			settle(m, press(m, "n"))
+			wantText(t, m, "Boom")
+			tc.ask(m)
+			f.mediaNoErr = nil
+			late := closeOnly(t, m, press(m, "esc"))
+			wait(m, askGuard)
+			next := m.form
+			if got := askedIDs(m); !slices.Equal(got, []string{tc.id}) || next == nil {
+				t.Fatalf("asked %v", got)
+			}
+			settle(m, late)
+			if m.form != next {
+				t.Fatalf("the retried No closed the next box: form %T", m.form)
+			}
+			if !strings.Contains(logText(m, homeKey), "Declined to show Homepage hero options for Claude Code on apollo.") {
+				t.Errorf("log:\n%s", logText(m, homeKey))
+			}
+		})
+	}
 }
 
 func TestMediaPromptAnswers(t *testing.T) {
@@ -222,6 +437,7 @@ func TestMediaPromptAnswers(t *testing.T) {
 		t.Run(tc.key, func(t *testing.T) {
 			m, f, _ := projectFormModel(t)
 			askMedia(m, mediaReq(m))
+			screen(m) // Always allow is taken once what it covers is drawn
 			settle(m, press(m, tc.key))
 			if got := f.mediaCallsMade(); !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("calls %v", got)
@@ -303,6 +519,7 @@ func TestMediaPromptAlwaysNotSaved(t *testing.T) {
 	m, f, _ := projectFormModel(t)
 	f.mediaErr = fmt.Errorf("the disk is full: %w", ErrAllowNotSaved)
 	askMedia(m, mediaReq(m))
+	screen(m)
 	settle(m, press(m, "A"))
 	wantText(t, m, "The disk is full")
 	settle(m, press(m, "esc"))
@@ -396,29 +613,32 @@ func TestProposalsMedia(t *testing.T) {
 	var s Proposals
 	s.Media(MediaRequest{ID: "m1"})
 	s.Media(MediaRequest{ID: "m2"})
-	s.ShownMedia("apollo", "codex", "Logos", 3)
+	s.ShownMedia("apollo", "codex", "Logos", 3, true)
 	s.Ended("m1")
 	asked, shown := s.WaitingMedia()
 	if len(asked) != 1 || asked[0].ID != "m2" {
 		t.Errorf("asked %+v", asked)
 	}
-	if !slices.Equal(shown, []string{"codex on apollo: Logos (3)"}) {
+	if !slices.Equal(shown, []string{"codex on apollo: Logos, 3 files"}) {
 		t.Errorf("shown %v", shown)
 	}
 }
 
 func TestMediaShownNotice(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		files int
-		want  string
+		name   string
+		files  int
+		titled bool
+		want   string
 	}{
-		{"Homepage hero options", 6, "Claude Code on apollo opened Homepage hero options, 6 files."},
-		{"Homepage hero", 1, "Claude Code on apollo opened Homepage hero, 1 file."},
-		{"hero-linen.jpg", 1, "Claude Code on apollo opened hero-linen.jpg."},
+		{"Homepage hero options", 6, true, "Claude Code on apollo opened Homepage hero options, 6 files."},
+		{"Homepage hero", 1, true, "Claude Code on apollo opened Homepage hero, 1 file."},
+		{"hero.png", 1, true, "Claude Code on apollo opened hero.png, 1 file."},
+		{"hero-linen.jpg", 1, false, "Claude Code on apollo opened hero-linen.jpg."},
+		{"hero-linen.jpg and 5 more", 6, false, "Claude Code on apollo opened hero-linen.jpg and 5 more."},
 	} {
 		m, _, _ := projectFormModel(t)
-		m.Update(mediaShownMsg{"apollo", "claude-code", c.name, c.files})
+		m.Update(mediaShownMsg{"apollo", "claude-code", c.name, c.files, c.titled})
 		if log := logText(m, homeKey); !strings.Contains(log, c.want) {
 			t.Errorf("log lacks %q:\n%s", c.want, log)
 		}

@@ -378,7 +378,7 @@ func TestApprovalsReachTheInterface(t *testing.T) {
 	publish(control.Envelope{Kind: control.KindEnded, ID: "unknown"})
 	publish(control.Envelope{Kind: control.KindApproval, Approval: &control.Approval{ID: "d1", Doc: &agentapi.DocRequest{ID: "d1", Origin: "mini", Requester: "claude-code", Root: "/srv/app/docs", Doc: "plan.md"}}})
 	publish(control.Envelope{Kind: control.KindOpened, Opened: &agentapi.Passthrough{Origin: "mini", Requester: "codex", Remote: 3000}})
-	publish(control.Envelope{Kind: control.KindShown, Shown: &control.Shown{Origin: "mini", Requester: "codex", Doc: "Logos", Media: &control.ShownCollection{ID: "c1", Files: 3}}})
+	publish(control.Envelope{Kind: control.KindShown, Shown: &control.Shown{Origin: "mini", Requester: "codex", Doc: "Logos", Media: &control.ShownCollection{ID: "c1", Files: 3, Titled: true}}})
 	publish(control.Envelope{Kind: control.KindShown, Shown: &control.Shown{Origin: "mini", Requester: "codex", Doc: "spec.md"}})
 
 	testutil.WaitUntil(t, 5*time.Second, func() bool {
@@ -407,7 +407,7 @@ func TestApprovalsReachTheInterface(t *testing.T) {
 		len(asked[0].Files) != 1 || asked[0].Files[0].Caption != "Linen" || asked[0].Files[0].Path != "/srv/a.png" {
 		t.Errorf("media = %+v, want m2 alone", asked)
 	}
-	if !slices.Equal(shownMedia, []string{"codex on mini: Logos (3)"}) {
+	if !slices.Equal(shownMedia, []string{"codex on mini: Logos, 3 files"}) {
 		t.Errorf("shown media = %v", shownMedia)
 	}
 }

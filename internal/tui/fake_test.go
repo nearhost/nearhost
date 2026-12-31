@@ -98,6 +98,7 @@ type fakeBackend struct {
 	media      []documents.Collection
 	mediaCalls []string
 	mediaErr   error
+	mediaNoErr error // what a No returns
 
 	// inbox is what Inbox gives. marks counts the calls to mark it all read,
 	// and markErr is the core's refusal of them.
@@ -297,7 +298,10 @@ func (f *fakeBackend) AnswerMedia(_ context.Context, id string, a Answer) error 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mediaCalls = append(f.mediaCalls, fmt.Sprintf("answer %s %d", id, a))
-	if a == AnswerNo || a == AnswerClose {
+	switch a {
+	case AnswerNo:
+		return f.mediaNoErr
+	case AnswerClose:
 		return nil
 	}
 	return f.mediaErr

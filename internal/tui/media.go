@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nearhost/nearhost/internal/documents"
@@ -17,19 +18,28 @@ const fewFiles = 4
 
 // showing is r as the box that answers it and the log need it.
 func (r MediaRequest) showing() showing {
-	return showing{r.ID, r.Origin, RequesterName(r.Requester) + " " + docWhere(r.Origin), r.what()}
+	return showing{showMedia, r.ID, r.Origin, RequesterName(r.Requester) + " " + docWhere(r.Origin), r.what()}
 }
 
-// what names the files in a sentence: their title or, without one, the
-// file's name, or how many there are.
+// what names the files in a sentence: as the agent did or, for several with
+// no title, by how many there are.
 func (r MediaRequest) what() string {
-	if t := oneLine(r.Title); t != "" {
+	if n := r.named(); n != "" {
+		return n
+	}
+	return plural(len(r.Files), "file")
+}
+
+// named is what the agent calls the files: their title or, without one, the
+// only file's name. It is "" for several files with no title.
+func (r MediaRequest) named() string {
+	if t := prose(r.Title); t != "" {
 		return t
 	}
 	if len(r.Files) == 1 {
-		return clean(r.Files[0].Name)
+		return visible(r.Files[0].Name)
 	}
-	return plural(len(r.Files), "file")
+	return ""
 }
 
 // oneFolder is the folder every file of r is in; ok is false when they are in
@@ -45,8 +55,15 @@ func (r MediaRequest) oneFolder() (dir string, ok bool) {
 	return dir, true
 }
 
+// fewLines is the least the title and the files get of a short box.
+const fewLines = 3
+
 // mediaForm asks whether to show media for an agent. It lists the files, the
-// first fewFiles until m, and scrolls when the window is too short for it.
+// first fewFiles until m. In a window too short for them the title and the
+// files scroll, and what Nearhost says an answer would do stays in view.
+//
+// What the agent wrote can't pass for another file or for Nearhost's words:
+// it never starts a line at the left margin (see hang).
 type mediaForm struct {
 	showForm
 	r MediaRequest
@@ -61,17 +78,17 @@ type mediaForm struct {
 	scrolls bool
 }
 
-// newMediaForm is the box that asks about r.
+// newMediaForm is the box that asks about r. Always allow waits for pinned.
 func (m *Model) newMediaForm(r MediaRequest) *mediaForm {
-	f := &mediaForm{showForm: showForm{w: m.work, s: r.showing(), give: m.b.AnswerMedia, canAlways: r.CanAlways}, r: r}
+	f := &mediaForm{showForm: showForm{w: m.work, s: r.showing(), give: m.b.AnswerMedia}, r: r}
 	dir, one := r.oneFolder()
 	if one {
-		f.folder = m.shortRoot(r.Origin, dir)
+		f.folder = visible(m.shortPath(r.Origin, dir))
 	}
 	for _, file := range r.Files {
-		name := clean(file.Name)
+		name := visible(file.Name)
 		if !one {
-			name = m.shortRoot(r.Origin, file.Path)
+			name = visible(m.shortPath(r.Origin, file.Path))
 		}
 		f.names = append(f.names, name)
 	}
@@ -112,9 +129,14 @@ func (f *mediaForm) answered(msg showAnsweredMsg) bool {
 func (f *mediaForm) lines(width int) []string {
 	n := len(f.r.Files)
 	f.scrolls = false // until viewFrom says so
-	lines := append(wrap(f.s.who+" wants to show "+f.s.what+".", width), "")
+	plain := lipgloss.NewStyle()
+	what := seg{styleTitle, f.r.named()}
+	if what.text == "" {
+		what = seg{plain, f.s.what}
+	}
+	lines := append(hang(0, width, seg{plain, f.s.who + " wants to show "}, what, seg{plain, "."}), "")
 	if f.folder != "" {
-		lines = append(lines, wrap("In "+f.folder, width)...)
+		lines = append(lines, hang(0, width, seg{plain, "In " + f.folder})...)
 	}
 	listed := n
 	if !f.all {
@@ -126,6 +148,28 @@ func (f *mediaForm) lines(width int) []string {
 	if listed < n {
 		lines = append(lines, "  "+styleDim.Render(fmt.Sprintf("and %d more", n-listed)))
 	}
+	return append(lines, f.outcome(width)...)
+}
+
+// fileLines draws file i: its name or path, whole, as the user approves it,
+// and as much of its caption as fits after it.
+func (f *mediaForm) fileLines(i, width int) []string {
+	lines := hang(2, width, seg{lipgloss.NewStyle(), f.names[i]})
+	if c := prose(f.r.Files[i].Caption); c != "" {
+		last := &lines[len(lines)-1]
+		room := width - ansi.StringWidth(*last)
+		if room > 6 { // or no letters of it would show
+			*last += styleDim.Render(ansi.Truncate(" · "+c, room, "…"))
+		}
+	}
+	return lines
+}
+
+// pinned are Nearhost's own sentences: what a Yes serves, and what Always
+// allow would. In a window too short for the latter, Always allow is neither
+// offered nor taken, as nothing then says what it covers.
+func (f *mediaForm) pinned(width, room int) []string {
+	n := len(f.r.Files)
 	these, their := fmt.Sprintf("these %d files", n), "their folders"
 	if n == 1 {
 		these = "this file"
@@ -133,28 +177,13 @@ func (f *mediaForm) lines(width int) []string {
 	if f.folder != "" {
 		their = "the folder"
 	}
-	lines = append(lines, "")
-	lines = append(lines, wrap("Nearhost will serve "+these+" and nothing else in "+their+".", width)...)
-	if f.canAlways {
-		lines = append(lines, wrap("Always allow lets "+f.s.who+" show any image, video or audio file it can read there, without asking.", width)...)
-	}
-	return append(lines, f.outcome(width)...)
-}
-
-// fileLines draws file i: its name or path, whole, as the user approves it,
-// and as much of its caption as fits after it.
-func (f *mediaForm) fileLines(i, width int) []string {
-	const indent = 2
-	lines := wrap(f.names[i], width-indent)
-	if c := oneLine(f.r.Files[i].Caption); c != "" {
-		last := &lines[len(lines)-1]
-		room := width - indent - ansi.StringWidth(*last)
-		if room > 6 { // or no letters of it would show
-			*last += styleDim.Render(ansi.Truncate(" · "+c, room, "…"))
+	lines := append([]string{""}, wrap("Nearhost will serve "+these+" and nothing else in "+their+".", width)...)
+	f.canAlways = false
+	if f.r.CanAlways {
+		always := wrap("Always allow lets "+f.s.who+" show any image, video or audio file it can read there, without asking.", width)
+		if f.canAlways = len(lines)+len(always)+fewLines <= room; f.canAlways {
+			lines = append(lines, always...)
 		}
-	}
-	for j := range lines {
-		lines[j] = strings.Repeat(" ", indent) + lines[j]
 	}
 	return lines
 }
@@ -189,13 +218,18 @@ func (f *mediaForm) keys() []footerItem {
 
 // mediaShown tells that media opened without asking, as docShown does.
 func (m *Model) mediaShown(msg mediaShownMsg) tea.Cmd {
-	text := fmt.Sprintf("%s %s opened %s", RequesterName(msg.requester), docWhere(msg.origin), clean(msg.name))
-	// One file with no title goes by its own name, which says it is a file.
-	if _, file := documents.MediaKindOf(msg.name); msg.files != 1 || !file {
-		text += ", " + plural(msg.files, "file")
-	}
+	text := fmt.Sprintf("%s %s opened %s", RequesterName(msg.requester), docWhere(msg.origin), msg.what())
 	m.logs.note(text + ".")
 	return m.showToast(text, false)
+}
+
+// what names the media in a sentence. A title is followed by how many files
+// it is for; a name made from the files' says it already.
+func (msg mediaShownMsg) what() string {
+	if msg.titled {
+		return clean(msg.name) + ", " + plural(msg.files, "file")
+	}
+	return clean(msg.name)
 }
 
 // collectionText is the line of a served collection, in width cells: what it

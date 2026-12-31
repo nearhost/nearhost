@@ -47,18 +47,21 @@ func (m *Model) shownRoot(r DocRequest) string { return m.shortRoot(r.Origin, r.
 // machine's home as ~ for a folder on this machine, and as it was sent for
 // one on a server, whose home is not this one, but with a Windows server's
 // /C:/x as C:\x.
-func (m *Model) shortRoot(origin, root string) string {
+func (m *Model) shortRoot(origin, root string) string { return clean(m.shortPath(origin, root)) }
+
+// shortPath is shortRoot before it is made safe to draw.
+func (m *Model) shortPath(origin, root string) string {
 	if origin != config.LocalServer {
-		return clean(remotepath.Display(root))
+		return remotepath.Display(root)
 	}
 	if m.homeDir == nil {
-		return clean(root)
+		return root
 	}
 	home, err := m.homeDir()
 	if err != nil || home == "" || home == "/" {
-		return clean(root)
+		return root
 	}
-	return clean(shortHome(root, home, runtime.GOOS == "windows"))
+	return shortHome(root, home, runtime.GOOS == "windows")
 }
 
 // shortHome is root with the home folder at its start as ~. On a Windows
@@ -91,7 +94,9 @@ func shortHome(root, home string, windowsLocal bool) string {
 }
 
 // showing is r as the box that answers it and the log need it.
-func (r DocRequest) showing() showing { return showing{r.ID, r.Origin, r.who(), clean(r.Doc)} }
+func (r DocRequest) showing() showing {
+	return showing{showDocument, r.ID, r.Origin, r.who(), clean(r.Doc)}
+}
 
 // docForm asks whether to show a document for an agent.
 type docForm struct {

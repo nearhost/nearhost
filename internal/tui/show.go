@@ -13,11 +13,20 @@ import (
 // showing is an agent's request to show something, a document or media, as
 // the box that answers it and the log need it.
 type showing struct {
+	kind   showKind
 	id     string
 	origin string
 	who    string // who asked and where: "Claude Code on apollo"
 	what   string // what would be shown, made safe to draw
 }
+
+// showKind is the kind of what a request asks to show.
+type showKind int
+
+const (
+	showDocument showKind = iota
+	showMedia
+)
 
 // showForm is what the boxes that ask to show something share: the answer,
 // yes, no, or always allow. It is given on the worker, since serving and
@@ -39,7 +48,6 @@ type showForm struct {
 	// opened is set when the failed answer still answered the request:
 	// what was asked for opened, and only Always allow was not saved.
 	opened bool
-	seq    int
 	// last is the answer given last, which decline gives again when it was
 	// No.
 	last Answer
@@ -53,7 +61,6 @@ type showBox interface {
 
 // showAnsweredMsg is the outcome of answering a request to show something.
 type showAnsweredMsg struct {
-	seq    int
 	s      showing
 	answer Answer
 	err    error
@@ -89,11 +96,10 @@ func (f *showForm) update(msg tea.Msg) tea.Cmd {
 
 // answer gives a to the backend on the worker.
 func (f *showForm) answer(a Answer) tea.Cmd {
-	f.seq, f.last = nextSeq(), a
-	f.busy, f.err = true, ""
-	seq, give, s := f.seq, f.give, f.s
+	f.last, f.busy, f.err = a, true, ""
+	give, s := f.give, f.s
 	return f.w.do(func(ctx context.Context) tea.Msg {
-		return showAnsweredMsg{seq, s, a, give(ctx, s.id, a)}
+		return showAnsweredMsg{s, a, give(ctx, s.id, a)}
 	})
 }
 
@@ -119,7 +125,7 @@ func (f *showForm) decline() tea.Cmd {
 // answered takes the outcome of an answer; it reports whether the box is
 // done.
 func (f *showForm) answered(msg showAnsweredMsg) bool {
-	if msg.seq != f.seq {
+	if !f.shows(msg) {
 		return false
 	}
 	f.busy = false
@@ -132,8 +138,11 @@ func (f *showForm) answered(msg showAnsweredMsg) bool {
 	return true
 }
 
-// shows reports whether the box is open on the answer msg is the outcome of.
-func (f *showForm) shows(msg showAnsweredMsg) bool { return msg.seq == f.seq }
+// shows reports whether the box asks about the request msg is the outcome of.
+// A No that decline gave again can land once another request's box is open.
+func (f *showForm) shows(msg showAnsweredMsg) bool {
+	return msg.s.kind == f.s.kind && msg.s.id == f.s.id
+}
 
 // outcome draws how the answer goes: that it runs, or why it failed.
 func (f *showForm) outcome(width int) []string {

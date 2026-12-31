@@ -106,7 +106,8 @@ func (q *approvals) Shown(origin, requester, doc, url string) {
 // ShownMedia tells the clients of media shown without asking.
 func (q *approvals) ShownMedia(m agentapi.ShownMedia) {
 	q.publish(control.Envelope{Kind: control.KindShown, Shown: &control.Shown{
-		Origin: m.Origin, Requester: m.Requester, Doc: m.Name, Media: &control.ShownCollection{ID: m.ID, Files: m.Files},
+		Origin: m.Origin, Requester: m.Requester, Doc: m.Name,
+		Media: &control.ShownCollection{ID: m.ID, Files: m.Files, Titled: m.Titled},
 	}})
 	if q.onShown != nil {
 		q.onShown(m.Requester, m.Name, m.URL)

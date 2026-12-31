@@ -334,7 +334,7 @@ func (b *clientBackend) take(e control.Envelope) {
 		switch s := e.Shown; {
 		case s == nil:
 		case s.Media != nil:
-			r.ShownMedia(agentapi.ShownMedia{Origin: s.Origin, Requester: s.Requester, ID: s.Media.ID, Name: s.Doc, Files: s.Media.Files})
+			r.ShownMedia(agentapi.ShownMedia{Origin: s.Origin, Requester: s.Requester, ID: s.Media.ID, Name: s.Doc, Files: s.Media.Files, Titled: s.Media.Titled})
 		default:
 			r.Shown(s.Origin, s.Requester, s.Doc, "")
 		}
@@ -792,7 +792,7 @@ func (r reviewer) ReviewMedia(m agentapi.MediaRequest) {
 
 // ShownMedia tells the interface of media shown without asking.
 func (r reviewer) ShownMedia(m agentapi.ShownMedia) {
-	r.to.ShownMedia(m.Origin, m.Requester, m.Name, m.Files)
+	r.to.ShownMedia(m.Origin, m.Requester, m.Name, m.Files, m.Titled)
 }
 
 // Notified tells the interface of a notification that has just arrived.

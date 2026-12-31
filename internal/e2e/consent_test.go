@@ -201,6 +201,8 @@ func TestAgentShowsMedia(t *testing.T) {
 	}
 	filesRow("1")
 
+	ctx, cancel = context.WithTimeout(context.Background(), coreWait)
+	defer cancel()
 	status, out, err = ag.call(ctx, http.MethodGet, "/v1/media/"+id, nil)
 	link, _ := out["url"].(string)
 	if err != nil || status != http.StatusOK || out["state"] != "open" || link == "" {

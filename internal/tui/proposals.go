@@ -134,9 +134,10 @@ func (s *Proposals) Shown(origin, requester, doc string) {
 func (s *Proposals) Media(r MediaRequest) { s.push(mediaMsg{r}) }
 
 // ShownMedia tells the interface that media called name, of so many files,
-// opened for requester on origin without asking. It never blocks.
-func (s *Proposals) ShownMedia(origin, requester, name string, files int) {
-	s.push(mediaShownMsg{origin, requester, name, files})
+// opened for requester on origin without asking. titled is set when name is
+// the agent's title for them. It never blocks.
+func (s *Proposals) ShownMedia(origin, requester, name string, files int, titled bool) {
+	s.push(mediaShownMsg{origin, requester, name, files, titled})
 }
 
 // Ended tells the interface that the request id, a proposal, a passthrough,
@@ -210,7 +211,7 @@ func (s *Proposals) WaitingMedia() (asked []MediaRequest, shown []string) {
 		case mediaMsg:
 			asked = append(asked, m.r)
 		case mediaShownMsg:
-			shown = append(shown, fmt.Sprintf("%s on %s: %s (%d)", m.requester, m.origin, m.name, m.files))
+			shown = append(shown, fmt.Sprintf("%s on %s: %s", m.requester, m.origin, m.what()))
 		}
 	}
 	return asked, shown
@@ -280,6 +281,7 @@ type mediaMsg struct{ r MediaRequest }
 type mediaShownMsg struct {
 	origin, requester, name string
 	files                   int
+	titled                  bool // name is the agent's title for the files
 }
 
 // requestEndedMsg says the request with the ID waits no longer.

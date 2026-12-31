@@ -159,7 +159,7 @@ func TestNoticesAreNotPending(t *testing.T) {
 	q.Shown("mini", "claude-code", "plan.md", "")
 	var told [3]string
 	q.onShown = func(requester, doc, url string) { told = [3]string{requester, doc, url} }
-	q.ShownMedia(agentapi.ShownMedia{Origin: "mini", Requester: "codex", ID: "c1", Name: "Heroes", Files: 6, URL: "https://localhost:6327/d/c1/"})
+	q.ShownMedia(agentapi.ShownMedia{Origin: "mini", Requester: "codex", ID: "c1", Name: "Heroes", Files: 6, Titled: true, URL: "https://localhost:6327/d/c1/"})
 	envs := pub.all()
 	if len(envs) != 3 {
 		t.Fatalf("published %+v", envs)
@@ -173,7 +173,7 @@ func TestNoticesAreNotPending(t *testing.T) {
 	}
 	// Shown media has its name where a document's path is, for clients that
 	// don't know media, and says what it is beside it.
-	set := control.Shown{Origin: "mini", Requester: "codex", Doc: "Heroes", Media: &control.ShownCollection{ID: "c1", Files: 6}}
+	set := control.Shown{Origin: "mini", Requester: "codex", Doc: "Heroes", Media: &control.ShownCollection{ID: "c1", Files: 6, Titled: true}}
 	if envs[2].Kind != control.KindShown || !reflect.DeepEqual(envs[2].Shown, &set) {
 		t.Errorf("shown media %+v", envs[2].Shown)
 	}
