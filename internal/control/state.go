@@ -20,7 +20,7 @@ const (
 	KindEnded = "ended"
 	// KindOpened tells of a passthrough opened without asking.
 	KindOpened = "opened"
-	// KindShown tells of a document shown without asking.
+	// KindShown tells of a document or media shown without asking.
 	KindShown = "shown"
 	// KindReset says the client missed envelopes: it fetches the state
 	// again, and goes on with the envelopes numbered after the reset's. What
@@ -56,21 +56,32 @@ type Envelope struct {
 	IDs          []string             `json:"ids,omitempty"` // kind read: those that were unread
 }
 
-// Shown is a document opened in the browser without asking. Doc is relative
-// to its tree's root.
+// Shown is a document or a collection of media shown without asking. Doc is
+// the document relative to its tree's root, or the collection's name, with
+// Media set, so that a client that doesn't know media still says what was
+// shown.
 type Shown struct {
-	Origin    string `json:"origin"`
-	Requester string `json:"requester"`
-	Doc       string `json:"doc"`
+	Origin    string           `json:"origin"`
+	Requester string           `json:"requester"`
+	Doc       string           `json:"doc"`
+	Media     *ShownCollection `json:"media,omitempty"`
+}
+
+// ShownCollection is a collection shown without asking: its ID and how many
+// files it has.
+type ShownCollection struct {
+	ID    string `json:"id"`
+	Files int    `json:"files"`
 }
 
 // Approval is a request from an agent that waits for the user's answer. One
-// of Proposal, Pass and Doc is set.
+// of Proposal, Pass, Doc and Media is set.
 type Approval struct {
-	ID       string                `json:"id"`
-	Proposal *agentapi.Proposal    `json:"proposal,omitempty"`
-	Pass     *agentapi.PassRequest `json:"pass,omitempty"`
-	Doc      *agentapi.DocRequest  `json:"doc,omitempty"`
+	ID       string                 `json:"id"`
+	Proposal *agentapi.Proposal     `json:"proposal,omitempty"`
+	Pass     *agentapi.PassRequest  `json:"pass,omitempty"`
+	Doc      *agentapi.DocRequest   `json:"doc,omitempty"`
+	Media    *agentapi.MediaRequest `json:"media,omitempty"`
 }
 
 // ServerState is a server's connection, as the interface shows it.

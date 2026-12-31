@@ -346,12 +346,14 @@ func TestResetRefetchesState(t *testing.T) {
 }
 
 // Approvals from the state and the stream reach the interface once each, in
-// order; notices of what opened without asking reach it too.
+// order; notices of what opened without asking reach it too. One the interface
+// doesn't know, as a request for media, is left out.
 func TestApprovalsReachTheInterface(t *testing.T) {
 	h := newMirrorHarness(t)
 	expires := time.Now().Add(time.Minute).Truncate(time.Second)
 	first := control.Approval{ID: "p1", Proposal: &agentapi.Proposal{ID: "p1", Origin: "local", Path: "/code/blog", Expires: expires}}
-	h.core.set(func(st *control.State) { st.Approvals = []control.Approval{first} })
+	media := control.Approval{ID: "m1", Media: &agentapi.MediaRequest{ID: "m1", Origin: "mini", Requester: "codex", Expires: expires}}
+	h.core.set(func(st *control.State) { st.Approvals = []control.Approval{media, first} })
 	props := &tui.Proposals{}
 	b := h.backend(t, h.state(t), nil, props)
 	_ = b
@@ -360,6 +362,8 @@ func TestApprovalsReachTheInterface(t *testing.T) {
 	publish(control.Envelope{Kind: control.KindApproval, Approval: &first}) // given already
 	publish(control.Envelope{Kind: control.KindApproval, Approval: &control.Approval{ID: "p2", Proposal: &agentapi.Proposal{ID: "p2", Origin: "mini", Path: "/srv/app"}}})
 	publish(control.Envelope{Kind: control.KindApproval, Approval: &control.Approval{ID: "x1", Pass: &agentapi.PassRequest{ID: "x1", Origin: "mini", Requester: "claude-code", Remote: 5173, CanAlways: true}}})
+	publish(control.Envelope{Kind: control.KindApproval, Approval: &media})
+	publish(control.Envelope{Kind: control.KindEnded, ID: "m1"})
 	publish(control.Envelope{Kind: control.KindEnded, ID: "unknown"})
 	publish(control.Envelope{Kind: control.KindApproval, Approval: &control.Approval{ID: "d1", Doc: &agentapi.DocRequest{ID: "d1", Origin: "mini", Requester: "claude-code", Root: "/srv/app/docs", Doc: "plan.md"}}})
 	publish(control.Envelope{Kind: control.KindOpened, Opened: &agentapi.Passthrough{Origin: "mini", Requester: "codex", Remote: 3000}})

@@ -232,6 +232,9 @@ const (
 	AgentNotADocument          Code = "agent.not-a-document"
 	AgentDocumentFailed        Code = "agent.document-failed"
 	AgentNoPage                Code = "agent.no-page"
+	AgentNotMedia              Code = "agent.not-media"
+	AgentMediaNotThere         Code = "agent.media-not-there"
+	AgentMediaTooMany          Code = "agent.media-too-many"
 	SSHHostKeyUnknown          Code = "ssh.host-key-unknown"
 	SSHHostKeyChanged          Code = "ssh.host-key-changed"
 	SSHPasswordRefused         Code = "ssh.password-refused"
@@ -514,7 +517,7 @@ var catalogRows = []catalogRow{
 	{AgentTooManyWaiting, Error, 429, "The agent's machine has reached its limit of requests waiting for the user."},
 	{AgentReloadFailed, Error, 502, "Nearhost could not read a project's .nearhostrc again for an agent."},
 	{AgentNearhostrcUnread, Error, 422, "Nearhost could not take a project's .nearhostrc into account when an agent asked it to reload."},
-	{AgentRequestGone, Error, 404, "The proposal, passthrough or document request an agent asked about is not known; it may have ended long ago."},
+	{AgentRequestGone, Error, 404, "The proposal, passthrough, document or media request an agent asked about is not known; it may have ended long ago."},
 	{AgentLocalPassthrough, Error, 400, "A passthrough of this machine's own port was asked for on a core that is not networked."},
 	{AgentGrantsFailed, Error, 500, "Nearhost could not read the grants that let an agent's requests open without asking."},
 	{AgentTokenRevoked, Error, 401, "The token an agent sent was revoked or never existed."},
@@ -525,8 +528,11 @@ var catalogRows = []catalogRow{
 	{AgentPortHeld, Error, 409, "Another agent or session already has the port passed through, or has a request for it waiting for approval."},
 	{AgentDocumentNotThere, Error, 404, "The document an agent asked to show is not there."},
 	{AgentNotADocument, Error, 400, "What an agent asked to show is not a document Nearhost can show."},
-	{AgentDocumentFailed, Error, 502, "Nearhost could not read or show the document an agent asked to show."},
-	{AgentNoPage, Error, 409, "Nearhost's page is not served, so it cannot show an agent's document."},
+	{AgentDocumentFailed, Error, 502, "Nearhost could not read or show the document or media an agent asked to show."},
+	{AgentNoPage, Error, 409, "Nearhost's page is not served, so it cannot show an agent's document or media."},
+	{AgentNotMedia, Error, 400, "A file an agent asked to show is not an image, video or audio file Nearhost can show."},
+	{AgentMediaNotThere, Error, 404, "The media files an agent asked to show are not there."},
+	{AgentMediaTooMany, Error, 400, "An agent asked to show more files at once than Nearhost shows together."},
 	{SSHHostKeyUnknown, Error, 409, "A server's host key is not in known_hosts yet, so ssh does not log in to it until you trust the key."},
 	{SSHHostKeyChanged, Error, 409, "A server shows a different host key from the one known_hosts holds for it, and Nearhost never replaces a known key."},
 	{SSHPasswordRefused, Error, 401, "A server refused the password given to sign in once and install the SSH key."},

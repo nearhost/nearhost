@@ -54,8 +54,11 @@ var goTypes = map[string]reflect.Type{
 	"Proposal":            reflect.TypeFor[agentapi.Proposal](),
 	"PassRequest":         reflect.TypeFor[agentapi.PassRequest](),
 	"DocRequest":          reflect.TypeFor[agentapi.DocRequest](),
+	"MediaRequest":        reflect.TypeFor[agentapi.MediaRequest](),
+	"MediaFile":           reflect.TypeFor[documents.MediaFile](),
 	"AgentapiPassthrough": reflect.TypeFor[agentapi.Passthrough](),
 	"Shown":               reflect.TypeFor[Shown](),
+	"ShownCollection":     reflect.TypeFor[ShownCollection](),
 	"Exchange":            reflect.TypeFor[proxy.Exchange](),
 	"PairInfo":            reflect.TypeFor[PairInfo](),
 	"PairState":           reflect.TypeFor[PairState](),
@@ -114,6 +117,7 @@ var goTypes = map[string]reflect.Type{
 // the app's types have no null for them. The tests' traffic holds them to it,
 // as the schema refuses a null there.
 var neverNull = map[string]bool{
+	"agentapi.MediaRequest.Files":            true,
 	"control.NotificationList.notifications": true,
 	"control.PushInfo.events":                true,
 	"notify.Settings.off":                    true,

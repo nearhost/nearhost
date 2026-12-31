@@ -31,6 +31,8 @@ type errEnv struct {
 	grants *fakeGrants
 	sh     *fakeShower
 	dg     *fakeDocGrants
+	ms     *fakeMediaShower
+	mg     *fakeGrants
 }
 
 func newErrEnv(t *testing.T, review bool) *errEnv {
@@ -44,10 +46,13 @@ func newErrEnv(t *testing.T, review bool) *errEnv {
 		grants: &fakeGrants{tokens: map[[2]string]string{}},
 		sh:     &fakeShower{served: map[[2]string]string{}},
 		dg:     newFakeDocGrants(),
+		mg:     &fakeGrants{tokens: map[[2]string]string{}},
 	}
+	e.ms = newFakeMediaShower(e.c)
 	e.s = New(Options{
 		ID: "laptop-id", Laptop: "dev@laptop", Machine: "devbox", Source: fakeSource{"mini": mini, "apollo": apollo},
 		Doctor: e.doc, Reload: e.rel, Passer: e.pass, Grants: e.grants, Shower: e.sh, DocGrants: e.dg, Now: e.c.Now,
+		Media: e.ms, MediaGrants: e.mg,
 	})
 	if review {
 		e.s.SetReviewer(e.rev)
@@ -373,6 +378,62 @@ func errorCases() []errCase {
 		}, status: 502, text: "the tunnel dropped"},
 		{name: "no such document request", run: get("apollo", "/v1/documents/abc"), status: 404,
 			text: "no such document request; it may have ended over 10 minutes ago"},
+
+		// media_handlers.go
+		{name: "media without files", run: post("apollo", "/v1/media", `{"files": [], "requester": "claude-code"}`), status: 400,
+			text: "files must name at least one file"},
+		{name: "media path relative", run: post("apollo", "/v1/media", mediaBody("claude-code", "", "/srv/a.png", "b.png")), status: 400,
+			text: `files[1].path must be absolute, not "b.png"`},
+		{name: "media title", run: post("apollo", "/v1/media", mediaBody("claude-code", `, "title": "a\nb"`, "/srv/a.png")), status: 400,
+			text: "title must be at most 80 printable characters on one line"},
+		{name: "media caption", run: post("apollo", "/v1/media", `{"files": [{"path": "/srv/a.png", "caption": "a\nb"}], "requester": "claude-code"}`), status: 400,
+			text: "files[0].caption must be at most 120 printable characters on one line"},
+		{name: "media requester", run: post("apollo", "/v1/media", mediaBody("Bad", "", "/srv/a.png")), status: 400,
+			text: `requester must be 1 to 32 lowercase letters, digits and -, such as claude-code, not "Bad"`},
+		{name: "media session", run: post("apollo", "/v1/media", mediaBody("claude-code", `, "session": "a\nb"`, "/srv/a.png")), status: 400,
+			text: "session must be at most 128 printable characters"},
+		{name: "media body too big", run: post("apollo", "/v1/media", mediaBody("claude-code", strings.Repeat(" ", 65<<10), "/srv/a.png")), status: 400,
+			text: "the request is over 64 KiB"},
+		{name: "media too many", run: post("apollo", "/v1/media", mediaBody("claude-code", "", manyPaths(51)...)), status: 400,
+			text: "a request can show at most 50 files, not 51; show them in more than one"},
+		{name: "media not connected", run: func(_ *testing.T, e *errEnv) *httptest.ResponseRecorder {
+			e.ms.resolveErr = fmt.Errorf("resolve: %w", ErrNotConnected)
+			return e.do("apollo", "POST", "/v1/media", mediaBody("claude-code", "", "/srv/a.png"))
+		}, status: 409, text: "Nearhost isn't connected to apollo. On dev@laptop, select apollo in Nearhost and press c, then ask again"},
+		{name: "media not there", run: func(_ *testing.T, e *errEnv) *httptest.ResponseRecorder {
+			e.ms.missing["/srv/a.png"] = true
+			return e.do("apollo", "POST", "/v1/media", mediaBody("claude-code", "", "/srv/a.png"))
+		}, status: 404, text: "a.png isn't there."},
+		{name: "not media", run: post("apollo", "/v1/media", mediaBody("claude-code", "", "/srv/notes.txt")), status: 400, text: notMediaText},
+		{name: "media resolve failed", run: func(_ *testing.T, e *errEnv) *httptest.ResponseRecorder {
+			e.ms.resolveErr = errors.New("sftp: broken pipe")
+			return e.do("apollo", "POST", "/v1/media", mediaBody("claude-code", "", "/srv/a.png"))
+		}, status: 502, text: "sftp: broken pipe"},
+		{name: "media grants", run: func(_ *testing.T, e *errEnv) *httptest.ResponseRecorder {
+			e.mg.err = errors.New("the grants file is unreadable")
+			return e.do("apollo", "POST", "/v1/media", mediaBody("claude-code", `, "token": "tok"`, "/srv/a.png"))
+		}, status: 500, text: "the grants file is unreadable"},
+		{name: "media token revoked", run: post("apollo", "/v1/media", mediaBody("claude-code", `, "token": "bad"`, "/srv/a.png")), status: 401,
+			text: "the token for claude-code on apollo was revoked or never existed; drop it and ask again without it"},
+		{name: "media without reviewer", run: post("apollo", "/v1/media", mediaBody("claude-code", "", "/srv/a.png")), status: 409, text: noReviewerText},
+		{name: "media waiting", review: true, run: func(_ *testing.T, e *errEnv) *httptest.ResponseRecorder {
+			for _, p := range manyPaths(3) {
+				e.do("apollo", "POST", "/v1/media", mediaBody("claude-code", "", p))
+			}
+			return e.do("apollo", "POST", "/v1/media", mediaBody("claude-code", "", "/srv/a.png"))
+		}, status: 429, text: "3 media requests are already waiting for approval; wait for them first"},
+		{name: "media without page", run: func(_ *testing.T, e *errEnv) *httptest.ResponseRecorder {
+			e.mg.tokens[[2]string{"apollo", "claude-code"}] = "tok"
+			e.ms.showErr = fmt.Errorf("%w: --web-port is 0", ErrNoPage)
+			return e.do("apollo", "POST", "/v1/media", mediaBody("claude-code", `, "token": "tok"`, "/srv/a.png"))
+		}, status: 409, text: "nearhost's page isn't served: --web-port is 0"},
+		{name: "media show failed", run: func(_ *testing.T, e *errEnv) *httptest.ResponseRecorder {
+			e.mg.tokens[[2]string{"apollo", "claude-code"}] = "tok"
+			e.ms.showErr = errors.New("the tunnel dropped")
+			return e.do("apollo", "POST", "/v1/media", mediaBody("claude-code", `, "token": "tok"`, "/srv/a.png"))
+		}, status: 502, text: "the tunnel dropped"},
+		{name: "no such media request", run: get("apollo", "/v1/media/abc"), status: 404,
+			text: "no such media request; it may have ended over 10 minutes ago"},
 	}
 	return cases
 }

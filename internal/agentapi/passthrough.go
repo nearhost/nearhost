@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/nearhost/nearhost/internal/documents"
 )
 
 // Passthrough is one of a server's ports forwarded to the laptop for a
@@ -88,22 +90,24 @@ const (
 // closedReason is the reason a request AnswerClose ended has.
 const closedReason = "its answer failed in Nearhost, and the user closed it"
 
-// kindPassthrough and kindDocument are the kinds of request a No holds
-// back: see backoff.
+// kindPassthrough, kindDocument and kindMedia are the kinds of request a No
+// holds back: see backoff. A No to a document or to media holds back both,
+// recorded under kindDocument: see refuseShowsLocked.
 const (
 	kindPassthrough = "passthrough"
 	kindDocument    = "document"
+	kindMedia       = "media"
 )
 
-// heldReason is the reason of a request of kind that a No to another of
-// the same kind ended.
+// heldReason is the reason of a request that a No to another, of kind,
+// ended.
 func heldReason(kind string) string {
 	return "the user refused another " + kind + " request from this machine moments ago"
 }
 
 // RequesterUnknown is the requester a tool that can't tell what it is
 // sends. It is never offered Always allow.
-const RequesterUnknown = "agent"
+const RequesterUnknown = documents.RequesterUnknown
 
 const (
 	// StateOpen is a passthrough that is open.
@@ -312,8 +316,8 @@ var closeTimeout = 10 * time.Second
 // OpenTimeout bounds opening a forward for a request with a token, which
 // runs detached from the agent's hang-up so a forward is never left half
 // applied; the agent finds the result by asking again. Callers of
-// AnswerPassthrough and AnswerDocument that should not cancel an open
-// midway bound it by the same time.
+// AnswerPassthrough, AnswerDocument and AnswerMedia that should not cancel
+// an open midway bound it by the same time.
 const OpenTimeout = 45 * time.Second
 
 // detached is ctx's values without its cancellation, bounded by d.

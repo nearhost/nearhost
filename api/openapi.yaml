@@ -2602,7 +2602,7 @@ components:
       description: |
         What an envelope carries: an engine event; a request that waits for
         the user's answer; that an approval waits no longer; a passthrough
-        opened without asking; a document shown without asking; a reset,
+        opened without asking; a document or media shown without asking; a reset,
         after which the client fetches again what `GET /v1/events` says; a
         config, sent after a new config was applied, after which it fetches
         the state again; a notification, new or updated; or that
@@ -2644,7 +2644,7 @@ components:
             - {type: "null"}
 
     Approval:
-      description: A request from an agent that waits for the user's answer. One of proposal, pass and doc is set.
+      description: A request from an agent that waits for the user's answer. One of proposal, pass, doc and media is set.
       type: object
       additionalProperties: false
       required: [id]
@@ -2653,6 +2653,7 @@ components:
         proposal: {$ref: "#/components/schemas/Proposal"}
         pass: {$ref: "#/components/schemas/PassRequest"}
         doc: {$ref: "#/components/schemas/DocRequest"}
+        media: {$ref: "#/components/schemas/MediaRequest"}
 
     Proposal:
       description: An agent's proposal to serve a project, with the Go field names.
@@ -2700,6 +2701,48 @@ components:
         NewRoot: {type: boolean}
         Expires: {type: string, format: date-time}
 
+    MediaRequest:
+      description: An agent's request to show a set of media files, with the Go field names.
+      type: object
+      additionalProperties: false
+      required: [ID, Origin, Requester, Session, Title, Files, CanAlways, Expires]
+      properties:
+        ID: {type: string}
+        Origin: {type: string}
+        Requester: {type: string}
+        Session: {type: string}
+        Title:
+          type: string
+          description: What the agent calls the files; empty when it gave no title.
+        Files:
+          type: array
+          description: The files, 1 to 50, in the agent's order.
+          items: {$ref: "#/components/schemas/MediaFile"}
+        CanAlways: {type: boolean}
+        Expires: {type: string, format: date-time}
+
+    MediaFile:
+      description: An image, video or audio file, with the Go field names.
+      type: object
+      additionalProperties: false
+      required: [Name, Caption, Kind, Path]
+      properties:
+        Name:
+          type: string
+          description: The file's own name, the last part of Path.
+        Caption:
+          type: string
+          description: What the agent says of the file; empty when it says nothing.
+        Kind: {$ref: "#/components/schemas/MediaKind"}
+        Path:
+          type: string
+          description: The file's absolute path on its server, with its symlinks resolved, in slash form.
+
+    MediaKind:
+      description: How a media file is shown.
+      type: string
+      enum: [image, video, audio]
+
     AgentapiPassthrough:
       description: A passthrough opened without asking, with the Go field names.
       type: object
@@ -2719,7 +2762,10 @@ components:
           description: The passthrough's address on the network; empty when the core is not networked or no name was free.
 
     Shown:
-      description: A document opened in the browser without asking. Doc is relative to its tree's root.
+      description: |
+        A document or a collection of media shown without asking. `doc` is the
+        document relative to its tree's root, or, with `media` set, the
+        collection's name.
       type: object
       additionalProperties: false
       required: [origin, requester, doc]
@@ -2727,6 +2773,18 @@ components:
         origin: {type: string}
         requester: {type: string}
         doc: {type: string}
+        media: {$ref: "#/components/schemas/ShownCollection"}
+
+    ShownCollection:
+      description: A collection of media shown without asking.
+      type: object
+      additionalProperties: false
+      required: [id, files]
+      properties:
+        id: {type: string}
+        files:
+          type: integer
+          description: How many files it has.
 
     # ------------------------------------------------------------- capture
     Exchange:

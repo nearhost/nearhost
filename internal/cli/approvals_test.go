@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/nearhost/nearhost/internal/agentapi"
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
+	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/testutil"
 	"github.com/nearhost/nearhost/internal/transport"
@@ -81,8 +83,11 @@ func TestApprovalsQueueAndStream(t *testing.T) {
 	q.Review(agentapi.Proposal{ID: "a1", Origin: "mini", Path: "/srv/app", Expires: clock.now().Add(time.Minute)})
 	q.ReviewDocument(agentapi.DocRequest{ID: "d1", Origin: "mini", Root: "/srv/app", Doc: "plan.md", Expires: clock.now().Add(time.Minute)})
 
+	media := agentapi.MediaRequest{ID: "m1", Origin: "mini", Title: "Heroes", Files: []documents.MediaFile{{Name: "a.png", Kind: documents.KindImage, Path: "/srv/a.png"}}, Expires: clock.now().Add(time.Minute)}
+	q.ReviewMedia(media)
+
 	envs := pub.all()
-	if len(envs) != 3 || hub.Seq() != 3 {
+	if len(envs) != 4 || hub.Seq() != 4 {
 		t.Fatalf("published %+v, hub at %d", envs, hub.Seq())
 	}
 	first := envs[0]
@@ -95,17 +100,20 @@ func TestApprovalsQueueAndStream(t *testing.T) {
 	if a := envs[2].Approval; a == nil || a.ID != "d1" || a.Doc == nil || a.Doc.Doc != "plan.md" {
 		t.Errorf("third envelope %+v", envs[2])
 	}
+	if a := envs[3].Approval; a == nil || a.ID != "m1" || a.Media == nil || !reflect.DeepEqual(*a.Media, media) {
+		t.Errorf("fourth envelope %+v", envs[3])
+	}
 	var ids []string
 	for _, a := range q.Pending() {
 		ids = append(ids, a.ID)
 	}
-	if want := []string{"p1", "a1", "d1"}; !slices.Equal(ids, want) {
+	if want := []string{"p1", "a1", "d1", "m1"}; !slices.Equal(ids, want) {
 		t.Errorf("pending %v, want %v", ids, want)
 	}
 	if !q.take("a1") || q.take("a1") {
 		t.Error("take did not take a1 once")
 	}
-	if !pub.ended("a1") || len(q.Pending()) != 2 {
+	if !pub.ended("a1") || len(q.Pending()) != 3 {
 		t.Errorf("after take: published %+v, pending %+v", pub.all(), q.Pending())
 	}
 }
@@ -149,8 +157,11 @@ func TestNoticesAreNotPending(t *testing.T) {
 	p := agentapi.Passthrough{ID: "o1", Origin: "mini", Requester: "claude-code", Remote: 5173, Local: 5173}
 	q.Opened(p)
 	q.Shown("mini", "claude-code", "plan.md", "")
+	var told [3]string
+	q.onShown = func(requester, doc, url string) { told = [3]string{requester, doc, url} }
+	q.ShownMedia(agentapi.ShownMedia{Origin: "mini", Requester: "codex", ID: "c1", Name: "Heroes", Files: 6, URL: "https://localhost:6327/d/c1/"})
 	envs := pub.all()
-	if len(envs) != 2 {
+	if len(envs) != 3 {
 		t.Fatalf("published %+v", envs)
 	}
 	if envs[0].Kind != control.KindOpened || envs[0].Opened == nil || *envs[0].Opened != p {
@@ -159,6 +170,15 @@ func TestNoticesAreNotPending(t *testing.T) {
 	want := control.Shown{Origin: "mini", Requester: "claude-code", Doc: "plan.md"}
 	if envs[1].Kind != control.KindShown || envs[1].Shown == nil || *envs[1].Shown != want {
 		t.Errorf("shown %+v", envs[1])
+	}
+	// Shown media has its name where a document's path is, for clients that
+	// don't know media, and says what it is beside it.
+	set := control.Shown{Origin: "mini", Requester: "codex", Doc: "Heroes", Media: &control.ShownCollection{ID: "c1", Files: 6}}
+	if envs[2].Kind != control.KindShown || !reflect.DeepEqual(envs[2].Shown, &set) {
+		t.Errorf("shown media %+v", envs[2].Shown)
+	}
+	if want := [3]string{"codex", "Heroes", "https://localhost:6327/d/c1/"}; told != want {
+		t.Errorf("onShown told %v, want %v", told, want)
 	}
 	if got := q.Pending(); len(got) != 0 {
 		t.Errorf("pending %+v", got)
@@ -459,6 +479,13 @@ func TestApprovalLine(t *testing.T) {
 	prop := control.Approval{ID: "a1", Proposal: &agentapi.Proposal{Origin: "mini", Path: "/srv/app"}}
 	odd := control.Approval{ID: "p2", Pass: &agentapi.PassRequest{Origin: "mi\x1b[2Jni", Requester: "my-tool", Remote: 80}}
 	local := control.Approval{ID: "d2", Doc: &agentapi.DocRequest{Origin: config.LocalServer, Requester: "agent", Doc: "plan.md"}}
+	media := func(title string, names ...string) control.Approval {
+		r := &agentapi.MediaRequest{Origin: "mini", Requester: "claude-code", Title: title}
+		for _, n := range names {
+			r.Files = append(r.Files, documents.MediaFile{Name: n})
+		}
+		return control.Approval{ID: "m1", Media: r}
+	}
 	page := "https://nearhost.localhost:6327"
 	for _, tc := range []struct {
 		a          control.Approval
@@ -470,6 +497,13 @@ func TestApprovalLine(t *testing.T) {
 		{pass, "", "Claude Code on mini asks to open port 5173. Open nearhost to answer."},
 		{doc, "", "Codex on mini asks to show docs/plan.md. Open nearhost to answer."},
 		{prop, "", "A coding agent on mini proposes adding /srv/app. Open nearhost to answer."},
+		{media("Homepage hero options", "a.png", "b.png"), page, "Claude Code on mini asks to show Homepage hero options (2 files). Answer at https://nearhost.localhost:6327/approve/m1"},
+		{media("Homepage hero options", "a.png"), "", "Claude Code on mini asks to show Homepage hero options (1 file). Open nearhost to answer."},
+		{media("", "hero-linen.jpg"), "", "Claude Code on mini asks to show hero-linen.jpg. Open nearhost to answer."},
+		{media("", "a.png", "b.png"), "", "Claude Code on mini asks to show 2 files. Open nearhost to answer."},
+		{media("", "a\x1b[2J\n.png"), "", "Claude Code on mini asks to show a[2J .png. Open nearhost to answer."},
+		{media("Hi\x1b[2J", "a.png"), "", "Claude Code on mini asks to show Hi[2J (1 file). Open nearhost to answer."},
+		{media("  ", "a.png"), "", "Claude Code on mini asks to show a.png. Open nearhost to answer."},
 		{local, "", "An agent on this machine asks to show plan.md. Open nearhost to answer."},
 	} {
 		if got := approvalLine(tc.a, tc.page); got != tc.want {

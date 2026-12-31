@@ -167,8 +167,8 @@ func (e *coreEvents) opened(p agentapi.Passthrough) {
 	})
 }
 
-// shown tells of a document shown without asking, at address on Nearhost's
-// page.
+// shown tells of a document or media shown without asking, at address on
+// Nearhost's page.
 func (e *coreEvents) shown(requester, doc, address string) {
 	e.later(func() {
 		// The page's host is this machine's own name for it, but its path is
@@ -345,6 +345,8 @@ func approvalExpires(a control.Approval) time.Time {
 		return a.Pass.Expires
 	case a.Doc != nil:
 		return a.Doc.Expires
+	case a.Media != nil:
+		return a.Media.Expires
 	case a.Proposal != nil:
 		return a.Proposal.Expires
 	}

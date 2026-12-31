@@ -1882,7 +1882,7 @@ export interface components {
         /**
          * @description What an envelope carries: an engine event; a request that waits for
          *     the user's answer; that an approval waits no longer; a passthrough
-         *     opened without asking; a document shown without asking; a reset,
+         *     opened without asking; a document or media shown without asking; a reset,
          *     after which the client fetches again what `GET /v1/events` says; a
          *     config, sent after a new config was applied, after which it fetches
          *     the state again; a notification, new or updated; or that
@@ -1909,12 +1909,13 @@ export interface components {
             /** @description The warning or error the event carries. */
             Report?: components["schemas"]["Message"] | null;
         };
-        /** @description A request from an agent that waits for the user's answer. One of proposal, pass and doc is set. */
+        /** @description A request from an agent that waits for the user's answer. One of proposal, pass, doc and media is set. */
         Approval: {
             id: string;
             proposal?: components["schemas"]["Proposal"];
             pass?: components["schemas"]["PassRequest"];
             doc?: components["schemas"]["DocRequest"];
+            media?: components["schemas"]["MediaRequest"];
         };
         /** @description An agent's proposal to serve a project, with the Go field names. */
         Proposal: {
@@ -1953,6 +1954,35 @@ export interface components {
             /** Format: date-time */
             Expires: string;
         };
+        /** @description An agent's request to show a set of media files, with the Go field names. */
+        MediaRequest: {
+            ID: string;
+            Origin: string;
+            Requester: string;
+            Session: string;
+            /** @description What the agent calls the files; empty when it gave no title. */
+            Title: string;
+            /** @description The files, 1 to 50, in the agent's order. */
+            Files: components["schemas"]["MediaFile"][];
+            CanAlways: boolean;
+            /** Format: date-time */
+            Expires: string;
+        };
+        /** @description An image, video or audio file, with the Go field names. */
+        MediaFile: {
+            /** @description The file's own name, the last part of Path. */
+            Name: string;
+            /** @description What the agent says of the file; empty when it says nothing. */
+            Caption: string;
+            Kind: components["schemas"]["MediaKind"];
+            /** @description The file's absolute path on its server, with its symlinks resolved, in slash form. */
+            Path: string;
+        };
+        /**
+         * @description How a media file is shown.
+         * @enum {string}
+         */
+        MediaKind: "image" | "video" | "audio";
         /** @description A passthrough opened without asking, with the Go field names. */
         AgentapiPassthrough: {
             ID: string;
@@ -1967,11 +1997,22 @@ export interface components {
             /** @description The passthrough's address on the network; empty when the core is not networked or no name was free. */
             NetworkURL: string;
         };
-        /** @description A document opened in the browser without asking. Doc is relative to its tree's root. */
+        /**
+         * @description A document or a collection of media shown without asking. `doc` is the
+         *     document relative to its tree's root, or, with `media` set, the
+         *     collection's name.
+         */
         Shown: {
             origin: string;
             requester: string;
             doc: string;
+            media?: components["schemas"]["ShownCollection"];
+        };
+        /** @description A collection of media shown without asking. */
+        ShownCollection: {
+            id: string;
+            /** @description How many files it has. */
+            files: number;
         };
         /**
          * @description A request the proxy passed on and the response it got, as far as they

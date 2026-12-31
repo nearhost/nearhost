@@ -760,6 +760,13 @@ func (r reviewer) ReviewDocument(d agentapi.DocRequest) {
 // Shown tells the interface of a document opened without asking.
 func (r reviewer) Shown(origin, requester, doc, _ string) { r.to.Shown(origin, requester, doc) }
 
+// ReviewMedia leaves out a request to show media, which the interface doesn't
+// know yet.
+func (r reviewer) ReviewMedia(agentapi.MediaRequest) {}
+
+// ShownMedia tells the interface of media shown without asking, by name.
+func (r reviewer) ShownMedia(m agentapi.ShownMedia) { r.to.Shown(m.Origin, m.Requester, m.Name) }
+
 // Notified tells the interface of a notification that has just arrived.
 func (r reviewer) Notified(n notify.Notification) { r.to.Notified(n) }
 

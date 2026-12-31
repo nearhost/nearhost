@@ -104,6 +104,25 @@ func TestCollectionsAddReusesTheSameSet(t *testing.T) {
 	}
 }
 
+// Any tool can call itself RequesterUnknown, so what one shows never takes
+// the place of what another did.
+func TestCollectionsNeverReuseTheUnknownRequesters(t *testing.T) {
+	tbl := newTestCollections()
+	c := Collection{Server: "leto", Requester: RequesterUnknown, Title: "One", Files: mediaFiles("/a/1.png")}
+	one := tbl.Add(c)
+	c.Title = "Two"
+	two := tbl.Add(c)
+	if one.ID == two.ID {
+		t.Fatalf("both have the ID %q", one.ID)
+	}
+	if got, ok := tbl.Get(one.ID); !ok || got.Title != "One" {
+		t.Errorf("the first is now %+v, %v", got, ok)
+	}
+	if got, ok := tbl.Find("leto", RequesterUnknown, []string{"/a/1.png"}); ok {
+		t.Errorf("Find = %+v, want none", got)
+	}
+}
+
 func TestCollectionsFind(t *testing.T) {
 	tbl := newTestCollections()
 	c := tbl.Add(Collection{Server: "leto", Requester: "claude", Files: mediaFiles("/a/1.png", "/a/2.png")})

@@ -38,6 +38,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/documents", s.docRequest)
 	mux.HandleFunc("GET /v1/documents", s.docList)
 	mux.HandleFunc("GET /v1/documents/{id}", s.docGet)
+	mux.HandleFunc("POST /v1/media", s.mediaRequest)
+	mux.HandleFunc("GET /v1/media", s.mediaList)
+	mux.HandleFunc("GET /v1/media/{id}", s.mediaGet)
 	mux.HandleFunc("POST /v1/notifications", s.notify)
 	mux.HandleFunc("/", noSuchCall)
 	return collecting(mux)
@@ -63,7 +66,7 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 		"attached":  s.opts.Attached != nil && s.opts.Attached(),
 		"networked": s.opts.Networked != nil && s.opts.Networked(),
 	}
-	if s.passing() || s.documenting() {
+	if s.passing() || s.documenting() || s.showingMedia() {
 		out["id"] = s.opts.ID
 	}
 	if s.opts.Notifier != nil {
@@ -88,6 +91,9 @@ func (s *Server) capabilities() []string {
 	}
 	if s.documenting() {
 		caps = append(caps, "documents")
+	}
+	if s.showingMedia() {
+		caps = append(caps, "media")
 	}
 	if s.opts.Notifier != nil {
 		caps = append(caps, "notifications")
@@ -519,11 +525,15 @@ func (s *Server) hostName() string {
 
 // plainName reports whether a proposed name could be shown in the form: at
 // most 64 printable characters on one line. The form checks the rest.
-func plainName(name string) bool {
-	if len([]rune(name)) > 64 {
+func plainName(name string) bool { return plainText(name, 64) }
+
+// plainText reports whether v is at most limit printable characters on one
+// line.
+func plainText(v string, limit int) bool {
+	if len([]rune(v)) > limit {
 		return false
 	}
-	for _, c := range name {
+	for _, c := range v {
 		if !unicode.IsPrint(c) {
 			return false
 		}

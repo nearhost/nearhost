@@ -1042,7 +1042,7 @@
       "code": "agent.request-gone",
       "level": "error",
       "status": 404,
-      "summary": "The proposal, passthrough or document request an agent asked about is not known; it may have ended long ago."
+      "summary": "The proposal, passthrough, document or media request an agent asked about is not known; it may have ended long ago."
     },
     {
       "code": "agent.local-passthrough",
@@ -1108,13 +1108,31 @@
       "code": "agent.document-failed",
       "level": "error",
       "status": 502,
-      "summary": "Nearhost could not read or show the document an agent asked to show."
+      "summary": "Nearhost could not read or show the document or media an agent asked to show."
     },
     {
       "code": "agent.no-page",
       "level": "error",
       "status": 409,
-      "summary": "Nearhost's page is not served, so it cannot show an agent's document."
+      "summary": "Nearhost's page is not served, so it cannot show an agent's document or media."
+    },
+    {
+      "code": "agent.not-media",
+      "level": "error",
+      "status": 400,
+      "summary": "A file an agent asked to show is not an image, video or audio file Nearhost can show."
+    },
+    {
+      "code": "agent.media-not-there",
+      "level": "error",
+      "status": 404,
+      "summary": "The media files an agent asked to show are not there."
+    },
+    {
+      "code": "agent.media-too-many",
+      "level": "error",
+      "status": 400,
+      "summary": "An agent asked to show more files at once than Nearhost shows together."
     },
     {
       "code": "ssh.host-key-unknown",

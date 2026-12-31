@@ -12,6 +12,7 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 
+	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
@@ -224,6 +225,8 @@ func TestEnumsMatchGoConstants(t *testing.T) {
 			string(transport.StatusReconnecting), string(transport.StatusAuthFailed)},
 		// Add a new State constant (engine/engine.go) here.
 		"EngineState": {string(engine.StateStopped), string(engine.StateStarting), string(engine.StateRunning), string(engine.StateError), string(engine.StateDegraded)},
+		// Add a new MediaKind constant (documents/media.go) here.
+		"MediaKind": {string(documents.KindImage), string(documents.KindVideo), string(documents.KindAudio)},
 		// Levels are counted from report.Info while a level marshals.
 		"Level": levels,
 	} {

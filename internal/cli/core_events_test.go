@@ -22,6 +22,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/devices"
+	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/firewall"
 	"github.com/nearhost/nearhost/internal/hostname"
@@ -291,6 +292,8 @@ func TestEventsRequests(t *testing.T) {
 	w.want("Codex on this machine asks to show docs/plan.md")
 	w.queue.Review(agentapi.Proposal{ID: "a1", Origin: "mini", Path: "/home/me/code/shop", Expires: expires})
 	w.want("A coding agent on mini proposes adding ~/code/shop")
+	w.queue.ReviewMedia(agentapi.MediaRequest{ID: "m1", Origin: "mini", Requester: "codex", Title: "Heroes", Files: make([]documents.MediaFile, 2), Expires: expires})
+	w.want("Codex on mini asks to show Heroes (2 files)")
 	// One that waits no longer, answered or expired, is pushed no more.
 	w.wantEnded()
 	w.queue.Ended("d1")
@@ -305,7 +308,7 @@ func TestEventsRequests(t *testing.T) {
 	w.mu.Lock()
 	slices.Sort(w.ended)
 	w.mu.Unlock()
-	w.wantEnded("request:a1", "request:p1", "request:p2")
+	w.wantEnded("request:a1", "request:m1", "request:p1", "request:p2")
 }
 
 // A request answered, withdrawn or expired before the goroutine gets to it is

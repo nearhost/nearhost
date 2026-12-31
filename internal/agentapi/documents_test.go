@@ -185,6 +185,12 @@ type docEnv struct {
 // and apollo's sockets.
 func newDocServer(t *testing.T, review bool) *docEnv {
 	t.Helper()
+	return newDocServerWith(t, review, func(*Options) {})
+}
+
+// newDocServerWith is newDocServer with its options changed by change.
+func newDocServerWith(t *testing.T, review bool, change func(*Options)) *docEnv {
+	t.Helper()
 	e := &docEnv{
 		r:  &fakeReviewer{},
 		sh: &fakeShower{served: map[[2]string]string{}},
@@ -192,11 +198,13 @@ func newDocServer(t *testing.T, review bool) *docEnv {
 		pg: &fakeGrants{tokens: map[[2]string]string{}},
 		c:  &clock{now: time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)},
 	}
-	e.s = New(Options{
+	opts := Options{
 		ID: "laptop-id", Laptop: "dev@laptop", Source: fakeSource{"apollo": apollo},
 		Passer: &fakePasser{live: map[string]Passthrough{}, taken: map[int]bool{}}, Grants: e.pg,
 		Shower: e.sh, DocGrants: e.g, Now: e.c.Now,
-	})
+	}
+	change(&opts)
+	e.s = New(opts)
 	if review {
 		e.s.SetReviewer(e.r)
 	}
@@ -757,6 +765,27 @@ func TestDocumentOpenWaitingOnAFailedShowShowsAgain(t *testing.T) {
 	}
 	if n := len(e.sh.showed()); n != 2 {
 		t.Fatalf("%d shows, want 2", n)
+	}
+}
+
+// An open that waited for another is checked again before it shows the
+// document itself: a grant revoked meanwhile has it ask.
+func TestDocumentOpenWaitingAsksOnceItsGrantIsRevoked(t *testing.T) {
+	e := newDocServer(t, true)
+	first, second, gate := openingTwice(t, e)
+	e.sh.mu.Lock()
+	e.sh.showErr = errors.New("the tunnel dropped")
+	e.sh.mu.Unlock()
+	e.g.mu.Lock()
+	clear(e.g.tokens)
+	e.g.mu.Unlock()
+	close(gate)
+	a, b := <-first, <-second
+	if a.err != nil || b.err != nil || a.st != http.StatusBadGateway || b.st != http.StatusAccepted {
+		t.Fatalf("answers %+v and %+v", a, b)
+	}
+	if ps := e.r.docPrompts(); len(ps) != 1 || ps[0].NewRoot || len(e.sh.showed()) != 1 {
+		t.Fatalf("prompts %+v, %d shows", ps, len(e.sh.showed()))
 	}
 }
 

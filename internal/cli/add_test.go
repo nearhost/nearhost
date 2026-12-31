@@ -1449,6 +1449,8 @@ func (nopReviewer) ReviewPassthrough(agentapi.PassRequest) {}
 func (nopReviewer) Opened(agentapi.Passthrough)            {}
 func (nopReviewer) ReviewDocument(agentapi.DocRequest)     {}
 func (nopReviewer) Shown(string, string, string, string)   {}
+func (nopReviewer) ReviewMedia(agentapi.MediaRequest)      {}
+func (nopReviewer) ShownMedia(agentapi.ShownMedia)         {}
 func (nopReviewer) Ended(string)                           {}
 
 func TestAddWhenNothingRunsSaysToStartIt(t *testing.T) {

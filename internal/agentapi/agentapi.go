@@ -43,9 +43,11 @@ const Version = 1
 var tooManyPasses = fmt.Sprintf("%d passthroughs are open for this server; close one first", maxPassthroughs)
 
 const (
-	// maxBody bounds a request body.
+	// maxBody bounds a request body, but for a media request's.
 	maxBody = 4 << 10
-	// maxPending is how many proposals one origin may have waiting.
+	// maxPending is how many proposals one origin may have waiting, how
+	// many passthrough requests, and how many document and media requests
+	// together.
 	maxPending = 3
 	// maxPassthroughs is how many passthroughs one origin may have open or
 	// opening. Each holds a listener and file descriptors in the process
@@ -68,14 +70,14 @@ const (
 	// origin, as each starts an ssh login from the laptop. Its 429 differs
 	// from a refusal's, which says "refused; ask again in N s".
 	doctorBusy = "a doctor run is already going for this server"
-	// reopenWindow is how long a document opened without a prompt answers a
-	// request to open it again, from the same origin and requester, with
-	// the same reply, so a loop can't open tab after tab.
+	// reopenWindow is how long a document or media opened without a prompt
+	// answers a request to open it again, from the same origin and
+	// requester, with the same reply, so a loop can't open tab after tab.
 	reopenWindow = 5 * time.Second
-	// maxFreeOpens is how many documents one origin may open without a
-	// prompt in any freeOpenWindow; past it the user is asked. A repeat
-	// answered under reopenWindow, and an open the user approved, don't
-	// count.
+	// maxFreeOpens is how many documents and media one origin may open
+	// without a prompt in any freeOpenWindow; past it the user is asked. A
+	// repeat answered under reopenWindow, and an open the user approved,
+	// don't count.
 	maxFreeOpens   = 5
 	freeOpenWindow = time.Minute
 	// doctorGap is the least time between the starts of two doctor runs
@@ -84,10 +86,10 @@ const (
 	doctorGap = 5 * time.Second
 	// idleTimeout closes a connection left idle between requests.
 	idleTimeout = 2 * time.Minute
-	// backoff is how long, after the user says No to a passthrough or a
-	// document, that origin's next request of the same kind is refused
-	// without a prompt, so an agent can't wear the user down with one
-	// prompt after another.
+	// backoff is how long, after the user says No to a passthrough, a
+	// document or media, that origin's next request of the same kind is
+	// refused without a prompt, so an agent can't wear the user down with
+	// one prompt after another. Documents and media are one kind here.
 	backoff = 30 * time.Second
 )
 
@@ -158,10 +160,10 @@ type Proposal struct {
 	Expires time.Time
 }
 
-// Reviewer is shown each proposal, passthrough request and document request
-// as it arrives. None of its methods may block. Server calls them with its
-// lock held, so that a request's Ended never reaches the reviewer before the
-// request does; they must not call back into Server.
+// Reviewer is shown each proposal, passthrough request, document request and
+// media request as it arrives. None of its methods may block. Server calls
+// them with its lock held, so that a request's Ended never reaches the
+// reviewer before the request does; they must not call back into Server.
 type Reviewer interface {
 	Review(p Proposal)
 	// ReviewPassthrough asks the user about a passthrough, answered with
@@ -178,7 +180,13 @@ type Reviewer interface {
 	// its requester. doc is relative to its tree's root, and url its address
 	// on Nearhost's page.
 	Shown(origin, requester, doc, url string)
-	// Ended is told once for every proposal, passthrough request and document
+	// ReviewMedia asks the user about showing media, answered with
+	// Server.AnswerMedia.
+	ReviewMedia(r MediaRequest)
+	// ShownMedia tells the user of media shown without asking: with an
+	// Always allow token, or files already served for their requester.
+	ShownMedia(m ShownMedia)
+	// Ended is told once for every proposal, passthrough, document and media
 	// request the reviewer was shown, when it stops waiting, however it ended:
 	// answered, withdrawn, held, expired or the server closing.
 	Ended(id string)
@@ -222,8 +230,8 @@ type Options struct {
 	Reload Reloader
 	// Notifier answers POST /v1/notifications; nil means no notifications.
 	Notifier Notifier
-	// ID is this install's id, reported by GET /v1 with passthroughs or
-	// documents so a tool keeps its tokens for each laptop apart.
+	// ID is this install's id, reported by GET /v1 with passthroughs,
+	// documents or media so a tool keeps its tokens for each laptop apart.
 	ID string
 	// Networked reports whether the core is on a network, where a passthrough
 	// of this machine's own port is served at a name of its own; without it,
@@ -240,6 +248,12 @@ type Options struct {
 	// DocGrants keeps the documents grants given with Always allow, apart
 	// from the passthrough grants in Grants.
 	DocGrants DocGrants
+	// Media serves the media agents ask to show. Media needs it and
+	// MediaGrants; without both there is none.
+	Media MediaShower
+	// MediaGrants keeps the media grants given with Always allow, apart from
+	// the others.
+	MediaGrants MediaGrants
 	// PageURL is the address of Nearhost's page, such as
 	// https://nearhost.localhost:6327, or "" while it is not served.
 	PageURL func() string
@@ -261,21 +275,22 @@ type Server struct {
 
 	mu        sync.Mutex
 	reviewer  Reviewer
-	listeners map[string]*listener   // by origin
-	proposals map[string]*proposal   // by ID
-	accepting map[change]int         // changes being accepted, by holds on each
-	passes    map[string]*passRecord // passthrough requests, by ID
-	passGen   uint64                 // counts opens: see syncLocked
-	passSeq   uint64                 // counts requests, for their order
-	docs      map[string]*docRecord  // document requests, by ID
-	docSeq    uint64                 // counts document requests, for their order
-	docOpens  uint64                 // counts document requests that opened
-	refused   map[refusal]time.Time  // when the user last said No, by origin and kind
-	doctoring map[string]bool        // origins with a doctor run going
-	doctored  map[string]time.Time   // when each origin's last doctor run started
-	freeOpens map[string][]time.Time // when each origin's recent opens without a prompt began
-	// reopenWaiting, when set, is called as a document request starts
-	// waiting for another's Show to end. Tests set it.
+	listeners map[string]*listener    // by origin
+	proposals map[string]*proposal    // by ID
+	accepting map[change]int          // changes being accepted, by holds on each
+	passes    map[string]*passRecord  // passthrough requests, by ID
+	passGen   uint64                  // counts opens: see syncLocked
+	passSeq   uint64                  // counts requests, for their order
+	docs      map[string]*docRecord   // document requests, by ID
+	media     map[string]*mediaRecord // media requests, by ID
+	showSeq   uint64                  // counts document and media requests, for their order
+	showOpens uint64                  // counts document and media requests that opened
+	refused   map[refusal]time.Time   // when the user last said No, by origin and kind
+	doctoring map[string]bool         // origins with a doctor run going
+	doctored  map[string]time.Time    // when each origin's last doctor run started
+	freeOpens map[string][]time.Time  // when each origin's recent opens without a prompt began
+	// reopenWaiting, when set, is called as a document or media request
+	// starts waiting for another to be shown. Tests set it.
 	reopenWaiting func()
 	closed        bool
 }
@@ -321,7 +336,7 @@ type proposal struct {
 }
 
 // refusal is an origin and the kind of request the user said No to:
-// kindPassthrough or kindDocument.
+// kindPassthrough, or kindDocument for a document or media.
 type refusal struct{ origin, kind string }
 
 // refuseLocked records that the user said No to origin's request of kind
@@ -373,7 +388,7 @@ func New(opts Options) *Server {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	s := &Server{opts: opts, listeners: map[string]*listener{}, proposals: map[string]*proposal{}, passes: map[string]*passRecord{}, docs: map[string]*docRecord{}, refused: map[refusal]time.Time{}, doctoring: map[string]bool{}, doctored: map[string]time.Time{}, freeOpens: map[string][]time.Time{}}
+	s := &Server{opts: opts, listeners: map[string]*listener{}, proposals: map[string]*proposal{}, passes: map[string]*passRecord{}, docs: map[string]*docRecord{}, media: map[string]*mediaRecord{}, refused: map[refusal]time.Time{}, doctoring: map[string]bool{}, doctored: map[string]time.Time{}, freeOpens: map[string][]time.Time{}}
 	s.handler = s.routes()
 	return s
 }
@@ -393,6 +408,9 @@ func (s *Server) SetReviewer(r Reviewer) {
 	}
 	for _, d := range s.docs {
 		d.shown = false
+	}
+	for _, m := range s.media {
+		m.shown = false
 	}
 }
 
@@ -466,9 +484,9 @@ func preferNetwork(out map[string]any) map[string]any {
 	return out
 }
 
-// networkURL is the document address u, on the page, at the page's network
-// address network instead: the same path and query on another origin. It
-// is "" when either is.
+// networkURL is u, the address of a document or collection on the page, at
+// the page's network address network instead: the same path and query on
+// another origin. It is "" when either is.
 func networkURL(u, network string) string {
 	if u == "" || network == "" {
 		return ""
@@ -661,6 +679,9 @@ func (s *Server) Close() {
 	}
 	for _, d := range s.docs {
 		s.endedLocked(&d.shown, d.ID)
+	}
+	for _, m := range s.media {
+		s.endedLocked(&m.shown, m.ID)
 	}
 	ls := s.listeners
 	s.listeners = map[string]*listener{}
