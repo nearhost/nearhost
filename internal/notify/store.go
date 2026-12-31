@@ -53,7 +53,10 @@ func OpenStore(path string, now func() time.Time) *Store {
 
 // load reads the file into the history, beside any records made since it was
 // last tried, and sets blocked while the file holds something that writing
-// would lose. The caller holds s.mu, or has the only reference to s.
+// would lose. The file's records are from a core that has stopped, as this one
+// writes only what it has read, so a delivery pending there has ended: one that
+// reached no device failed. The caller holds s.mu, or has the only reference to
+// s.
 func (s *Store) load() {
 	s.blocked = nil
 	data, err := os.ReadFile(s.path)
@@ -75,6 +78,12 @@ func (s *Store) load() {
 		return
 	}
 	for _, n := range d.Notifications {
+		if n.Reason == ReasonPending {
+			n.Reason = ReasonPushFailed
+			if n.Delivered > 0 {
+				n.Reason = ReasonDelivered
+			}
+		}
 		if !slices.ContainsFunc(s.records, func(held Notification) bool { return held.ID == n.ID }) {
 			s.records = append(s.records, n)
 		}

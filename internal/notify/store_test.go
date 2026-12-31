@@ -516,3 +516,30 @@ func openedInfo(t *testing.T, path string) os.FileInfo {
 	}
 	return info
 }
+
+// TestStoreSettlesPendingItReadsLate is a history from a core that stopped
+// during its retries, readable only after this one has a delivery under way.
+func TestStoreSettlesPendingItReadsLate(t *testing.T) {
+	c := newClock()
+	s, path, restore := unreadable(t, c)
+	if err := s.Add(Notification{ID: "ours", Created: c.t, Reason: ReasonPending}); err == nil {
+		t.Fatal("Add succeeded with the file unreadable")
+	}
+	restore()
+	data, err := json.Marshal(fileData{Notifications: []Notification{
+		{ID: "failed", Created: c.t, Reason: ReasonPending},
+		{ID: "arrived", Created: c.t, Reason: ReasonPending, Delivered: 1},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, string(data))
+	if _, err := s.MarkRead(nil); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]Reason{"ours": ReasonPending, "failed": ReasonPushFailed, "arrived": ReasonDelivered} {
+		if n, ok := s.Get(id); !ok || n.Reason != want {
+			t.Errorf("%s = %+v (there: %t), want reason %q", id, n, ok, want)
+		}
+	}
+}
