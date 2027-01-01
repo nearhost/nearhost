@@ -51,6 +51,13 @@ func newFakeMediaShower(c *clock) *fakeMediaShower {
 	return &fakeMediaShower{table: documents.NewCollections(c.Now), missing: map[string]bool{}, links: map[string]string{}}
 }
 
+// set changes f as change does, while a request may be reading it.
+func (f *fakeMediaShower) set(change func(f *fakeMediaShower)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(f)
+}
+
 func (f *fakeMediaShower) ResolveMedia(_ context.Context, _ string, asked []MediaPath) ([]documents.MediaFile, error) {
 	if f.onResolve != nil {
 		f.onResolve()

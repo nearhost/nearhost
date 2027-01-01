@@ -5312,7 +5312,7 @@ func TestScriptShowSendsHostileNames(t *testing.T) {
 			p := docFile(t, dir, n)
 			want = append(want, p)
 			if !strings.HasSuffix(n, ".png") {
-				e.ms.links[p] = p + ".png"
+				e.ms.set(func(f *fakeMediaShower) { f.links[p] = p + ".png" })
 				want[len(want)-1] += ".png"
 			}
 			args = append(args, n)
@@ -5696,9 +5696,7 @@ func TestScriptShowWaitEndings(t *testing.T) {
 			return shell.run(t, home, claudeEnv, "show-wait", id)
 		}
 		id := e.ask(t, shell, home, "a.png")
-		e.ms.mu.Lock()
-		e.ms.showErr = errors.New("the disk is gone")
-		e.ms.mu.Unlock()
+		e.ms.set(func(f *fakeMediaShower) { f.showErr = errors.New("the disk is gone") })
 		if _, err := e.s.AnswerMedia(context.Background(), id, AnswerYes); err == nil {
 			t.Fatal("it was shown")
 		}
@@ -5786,9 +5784,9 @@ func TestScriptShowRefusedGivesThePaths(t *testing.T) {
 		}
 		refused("not media", 1, "isn't an image, video or audio file Nearhost shows", "", []string{a, b}, "a.png", "my notes.txt")
 		refused("a long title", 1, "title must be at most 80 printable characters", "", []string{a}, "a.png", "--title", strings.Repeat("x", 81))
-		e.ms.missing[a] = true
+		e.ms.set(func(f *fakeMediaShower) { f.missing[a] = true })
 		refused("gone since", 1, `"agent.media-not-there"`, "", []string{a}, "a.png")
-		e.ms.missing = map[string]bool{}
+		e.ms.set(func(f *fakeMediaShower) { f.missing = map[string]bool{} })
 		var many, paths []string
 		for i := range 101 {
 			many = append(many, fmt.Sprintf("m%d.png", i))
@@ -5796,9 +5794,9 @@ func TestScriptShowRefusedGivesThePaths(t *testing.T) {
 		}
 		refused("51 files", 1, "at most 50 files, not 51", "", paths[:51], many[:51]...)
 		refused("101 paths", 1, "at most 50 files, not 101", "", paths, many...)
-		e.ms.resolveErr = errors.New("sftp: the connection dropped")
+		e.ms.set(func(f *fakeMediaShower) { f.resolveErr = errors.New("sftp: the connection dropped") })
 		refused("unread", 1, "the connection dropped", "", []string{a}, "a.png")
-		e.ms.resolveErr = ErrNotConnected
+		e.ms.set(func(f *fakeMediaShower) { f.resolveErr = ErrNotConnected })
 		r := shell.run(t, home, claudeEnv, "show", "a.png")
 		if r.code != 2 || !strings.HasPrefix(r.stderr, "Nearhost isn't connected to ") || !strings.HasSuffix(r.stderr, "\n"+nothingShown(a)) || r.stdout != "" {
 			t.Errorf("not connected: %+v", r)
