@@ -5396,7 +5396,7 @@ func TestScriptShowAndOpenTakeALinkThenUp(t *testing.T) {
 			t.Errorf("show: %+v, prompts %+v", r, got)
 		}
 		r = shell.run(t, home, append([]string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)}, claudeEnv...), "open", "here/link/../a.md")
-		if got := e.rv.docPrompts(); r.code != 0 || len(got) != 1 || got[0].Root != filepath.Join(dir, want) || got[0].Doc != "a.md" {
+		if got := e.rv.docPrompts(); r.code != 0 || len(got) != 1 || got[0].Root != filepath.ToSlash(filepath.Join(dir, want)) || got[0].Doc != "a.md" {
 			t.Errorf("open: %+v, prompts %+v", r, got)
 		}
 		// A file only one of the two has: it is there, or it is not.
