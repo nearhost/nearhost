@@ -217,6 +217,15 @@ func (s *Store) own(id string) (Notification, bool) {
 	return Notification{}, false
 }
 
+// Saved reports whether this core's own record with id is on disk. It first
+// tries again to save what an earlier save could not.
+func (s *Store) Saved(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retry()
+	return s.index(id) >= 0 && s.flush() == nil && !s.unsaved
+}
+
 // withID returns the record of each core that is kept by id, this one's first.
 func (s *Store) withID(id string) []Notification {
 	s.mu.Lock()

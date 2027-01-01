@@ -32,8 +32,8 @@ type Peer struct {
 	// reached. Each core has its own.
 	Unwatched bool  `json:"unwatched,omitempty"`
 	Watch     Watch `json:"watch,omitzero"`
-	// Tell is the ID of what has yet to tell the user that the other core joined
-	// this one, or "" once it has.
+	// Tell is the ID of the notification that the other core joined this one,
+	// until the history is known to have it. Then it is "".
 	Tell string `json:"tell,omitempty"`
 
 	// The rest is from that State, and saved with its digest: names translate

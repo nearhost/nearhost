@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -14,13 +15,15 @@ import (
 )
 
 // joined are the machines that k has said have joined it, and the IDs it gave
-// with them.
+// with them. One said again with its ID is left out, as by the notifications.
 func (k *testCore) joined() (machines, ids []string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for _, j := range k.joins {
 		machine, id, _ := strings.Cut(j, " ")
-		machines, ids = append(machines, machine), append(ids, id)
+		if !slices.Contains(ids, id) {
+			machines, ids = append(machines, machine), append(ids, id)
+		}
 	}
 	return machines, ids
 }
@@ -151,31 +154,233 @@ func TestJoinedIsNotToldOfAJoinThatFails(t *testing.T) {
 	mini.wantJoined("after the joins that failed")
 }
 
-// When it can't be saved that it was told, it is told again with the ID it had, by
-// which it is known for the same.
-func TestJoinedIsToldWithOneID(t *testing.T) {
-	c := newCores(t)
-	leto, mini := c.add("leto", "ca"), c.add("mini", "acme")
+// joinOf links mini with leto, which tells as a core does. No loop runs on
+// either, so only the calls of the test are made.
+func joinOf(t *testing.T) (c *testCores, leto, mini *testCore) {
+	t.Helper()
+	c = newCores(t)
+	leto, mini = c.add("leto", "ca"), c.add("mini", "acme")
+	leto.tells = true
 	if err := mini.join(leto.code()); err != nil {
 		t.Fatal(err)
 	}
-	write := leto.s.o.File.write
-	leto.s.o.File.write = func(string, []byte) error { return errors.New("the disk is full") }
-	for range 2 {
-		if code, _ := leto.call(mini, "POST", "/hello", `{}`); code != http.StatusOK {
-			t.Fatalf("POST /hello = %d", code)
+	return c, leto, mini
+}
+
+// kept is how many records of k's history on disk have the ID that it gave with
+// the one join there was.
+func (k *testCore) kept() int {
+	k.t.Helper()
+	_, ids := k.joined()
+	if len(ids) != 1 {
+		k.t.Fatalf("%s said that %d joined, want one", k.self.Machine, len(ids))
+	}
+	data, err := os.ReadFile(k.historyPath())
+	if err != nil {
+		return 0
+	}
+	return strings.Count(string(data), `"id":"`+ids[0]+`"`)
+}
+
+// breakHistory has every save of k's history fail until mend is called.
+func (k *testCore) breakHistory() (mend func()) {
+	k.t.Helper()
+	if err := os.RemoveAll(k.historyPath()); err != nil {
+		k.t.Fatal(err)
+	}
+	if err := os.Mkdir(k.historyPath(), 0o700); err != nil {
+		k.t.Fatal(err)
+	}
+	return func() {
+		if err := os.Remove(k.historyPath()); err != nil {
+			k.t.Error(err)
 		}
 	}
-	leto.s.o.File.write = write
-	if code, _ := leto.call(mini, "POST", "/hello", `{}`); code != http.StatusOK {
-		t.Fatalf("POST /hello = %d", code)
+}
+
+func (k *testCore) hello(from *testCore) {
+	k.t.Helper()
+	if code, body := k.call(from, "POST", "/hello", `{}`); code != http.StatusOK {
+		k.t.Fatalf("POST /hello = %d %s", code, body)
 	}
-	got, ids := leto.joined()
-	if len(got) != 3 || ids[0] == "" || ids[1] != ids[0] || ids[2] != ids[0] {
-		t.Errorf("leto said that %q joined, with the IDs %q, want one ID", got, ids)
+}
+
+// Whoever joined with a code they shouldn't have can't send alerts and leave
+// before the first check without the user hearing of the link.
+func TestJoinedIsToldOfOneThatSendsAndLeaves(t *testing.T) {
+	_, leto, mini := joinOf(t)
+	token := mini.peer().Token
+	if code, body := leto.call(mini, "POST", "/send", `{"machine":"mini","input":{"id":"s","title":"x"}}`); code != http.StatusOK {
+		t.Fatalf("POST /send = %d %s", code, body)
 	}
-	leto.call(mini, "POST", "/hello", `{}`)
-	if got, _ := leto.joined(); len(got) != 3 {
-		t.Errorf("leto said it %d times, want no more once that is saved", len(got))
+	if code, body := leto.unlinkWith(token); code != http.StatusNoContent {
+		t.Fatalf("POST /unlink = %d %s", code, body)
 	}
+	leto.wantJoined("after a send and an unlink", "mini")
+	if n := leto.kept(); n != 1 {
+		t.Errorf("leto's history has it %d times, want once", n)
+	}
+}
+
+// One that only unlinks may be an honest core that couldn't save its half.
+func TestJoinedIsNotToldOfOneThatOnlyLeaves(t *testing.T) {
+	_, leto, mini := joinOf(t)
+	if code, body := leto.unlinkWith(mini.peer().Token); code != http.StatusNoContent {
+		t.Fatalf("POST /unlink = %d %s", code, body)
+	}
+	leto.wantJoined("after an unlink alone")
+}
+
+// Until the history has it, a core that starts again tells again, with the same
+// ID. Once it has, that is the end of it.
+func TestJoinedIsToldAgainUntilItIsKept(t *testing.T) {
+	c, leto, mini := joinOf(t)
+	mend := leto.breakHistory()
+	leto.hello(mini)
+	eventually(t, "leto lists it", func() bool { return len(leto.ids()) == 1 })
+	leto.hello(mini)
+	if leto.peer().Tell == "" {
+		t.Fatal("leto takes it for told, and its history has no record of it")
+	}
+	leto.close()
+	mend()
+	leto.open(c, "leto")
+	if got := leto.ids(); len(got) != 0 {
+		t.Fatalf("leto lists %q after a restart, want what couldn't be saved gone", got)
+	}
+	leto.hello(mini)
+	leto.wantJoined("after a restart", "mini")
+	eventually(t, "leto takes it for told", func() bool {
+		leto.hello(mini)
+		return leto.peer().Tell == ""
+	})
+	if n := leto.kept(); n != 1 {
+		t.Errorf("leto's history has it %d times, want once", n)
+	}
+	said := func() int {
+		leto.mu.Lock()
+		defer leto.mu.Unlock()
+		return len(leto.joins)
+	}
+	was := said()
+	leto.hello(mini)
+	leto.close()
+	leto.open(c, "leto")
+	leto.hello(mini)
+	if said() != was || was != 2 {
+		t.Errorf("leto said it %d times, then %d, want 2: once in each run until it was kept", was, said())
+	}
+}
+
+// A later check saves what a full disk kept from the history.
+func TestJoinedIsKeptOnceTheHistoryCanBe(t *testing.T) {
+	_, leto, mini := joinOf(t)
+	mend := leto.breakHistory()
+	leto.hello(mini)
+	eventually(t, "leto lists it", func() bool { return len(leto.ids()) == 1 })
+	mend()
+	leto.hello(mini)
+	if n := leto.kept(); n != 1 || leto.peer().Tell != "" {
+		t.Errorf("leto's history has it %d times, and it has yet to tell %q, want once and nothing", n, leto.peer().Tell)
+	}
+}
+
+// When it can't be saved that it was told, a core that starts again finds the
+// record and tells nothing.
+func TestJoinedIsToldOnceWhenTheLinkCannotBeSaved(t *testing.T) {
+	c, leto, mini := joinOf(t)
+	leto.s.o.File.write = func(string, []byte) error { return errors.New("the disk is full") }
+	leto.hello(mini)
+	eventually(t, "leto keeps it", func() bool { return leto.kept() == 1 })
+	leto.hello(mini)
+	leto.close()
+	leto.open(c, "leto")
+	leto.hello(mini)
+	leto.wantJoined("after a restart", "mini")
+	if leto.peer().Tell != "" || len(leto.ids()) != 1 {
+		t.Errorf("leto has yet to tell %q and lists %q, want nothing and one", leto.peer().Tell, leto.ids())
+	}
+}
+
+// The link goes only once the history has what was told of it, whoever ends it.
+func TestJoinedOutlivesTheLink(t *testing.T) {
+	for _, tc := range []struct {
+		by  string
+		end func(leto *testCore, token string) error
+	}{
+		{"the other core", func(leto *testCore, token string) error {
+			if code, body := leto.unlinkWith(token); code != http.StatusNoContent {
+				return errors.New(body)
+			}
+			return nil
+		}},
+		{"this one", func(leto *testCore, _ string) error {
+			_, err := leto.s.Unlink()
+			return err
+		}},
+	} {
+		t.Run(tc.by, func(t *testing.T) {
+			_, leto, mini := joinOf(t)
+			token := mini.peer().Token
+			mend := leto.breakHistory()
+			leto.hello(mini)
+			eventually(t, "leto lists it", func() bool { return len(leto.ids()) == 1 })
+			mend() // and nothing has saved it since
+			if err := tc.end(leto, token); err != nil {
+				t.Fatal(err)
+			}
+			if _, linked, err := leto.s.o.File.Peer(); linked || err != nil {
+				t.Errorf("leto is linked %v, %v", linked, err)
+			}
+			if n := leto.kept(); n != 1 {
+				t.Errorf("leto's history has it %d times, want once", n)
+			}
+		})
+	}
+	t.Run("on its way to the history", func(t *testing.T) {
+		_, leto, mini := joinOf(t)
+		token := mini.peer().Token
+		unlinking := make(chan struct{})
+		leto.slow = unlinking
+		leto.setBefore(func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == Prefix+"/unlink" {
+				time.AfterFunc(50*time.Millisecond, func() { close(unlinking) })
+			}
+			return false
+		})
+		leto.hello(mini)
+		if code, body := leto.unlinkWith(token); code != http.StatusNoContent {
+			t.Fatalf("POST /unlink = %d %s", code, body)
+		}
+		if n := leto.kept(); n != 1 {
+			t.Errorf("leto's history has it %d times, want once", n)
+		}
+	})
+	t.Run("after a restart", func(t *testing.T) {
+		c, leto, mini := joinOf(t)
+		token := mini.peer().Token
+		mend := leto.breakHistory()
+		leto.hello(mini)
+		leto.close()
+		mend()
+		leto.open(c, "leto")
+		if code, body := leto.unlinkWith(token); code != http.StatusNoContent {
+			t.Fatalf("POST /unlink = %d %s", code, body)
+		}
+		if n := leto.kept(); n != 1 {
+			t.Errorf("leto's history has it %d times, want once", n)
+		}
+	})
+	t.Run("but not for ever", func(t *testing.T) {
+		was := keptWithin
+		keptWithin = 50 * time.Millisecond
+		defer func() { keptWithin = was }()
+		_, leto, mini := joinOf(t)
+		leto.breakHistory()
+		leto.hello(mini)
+		token := mini.peer().Token
+		if code, body := leto.unlinkWith(token); code == http.StatusNoContent || leto.peer().Tell == "" {
+			t.Errorf("POST /unlink = %d %s, and leto takes it for told, want the link kept with what it has yet to tell", code, body)
+		}
+	})
 }
