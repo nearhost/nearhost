@@ -264,7 +264,7 @@ func (s *Service) serveSend(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
 		return
 	}
-	result, err := s.o.Notes.Send(r.Context(), s.senderOf(p, in.Machine), in.Input)
+	result, err := s.o.Notes.Send(r.Context(), s.senderOf(r.Context(), p, in.Machine), in.Input)
 	if err != nil {
 		s.refuseSend(w, err)
 		return
@@ -275,15 +275,21 @@ func (s *Service) serveSend(w http.ResponseWriter, r *http.Request, p Peer) {
 
 // senderOf is the source for what the machine called machine on p sends, as this
 // core calls it. One that p doesn't list, as its name may have changed since, is
-// taken for p's own machine, so that no name can be made up.
-func (s *Service) senderOf(p Peer, machine string) notify.Source {
+// taken for p's own machine, so that no name can be made up. While this core's
+// machines aren't listed, it is as p calls it.
+func (s *Service) senderOf(ctx context.Context, p Peer, machine string) notify.Source {
+	machine = listedName(machine)
 	if !slices.ContainsFunc(p.Machines, func(m Machine) bool { return m.Name == machine }) {
 		machine = p.Machine
 		if len(p.Machines) > 0 {
 			machine = p.Machines[0].Name
 		}
 	}
-	return s.names(s.running, p).ToOwn(notify.Source{Kind: notify.FromMachine, Name: machine})
+	src := notify.Source{Kind: notify.FromMachine, Name: machine}
+	if names, ok := s.namesSoon(ctx, p); ok {
+		src = names.ToOwn(src)
+	}
+	return src
 }
 
 // refuseSend is refuse for what the notifications' service refused, which says

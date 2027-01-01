@@ -513,7 +513,11 @@ func TestHowWhyItIsBehind(t *testing.T) {
 	// Without its notifications too it is more than an answer holds.
 	tooMuch := func(k *testCore) {
 		k.mu.Lock()
-		k.shared.machines = append(slices.Clone(k.shared.machines), Machine{Name: "apollo", Keys: []string{strings.Repeat("k", maxAnswer)}})
+		keys := slices.Repeat([]string{strings.Repeat("€", maxListed)}, maxHostKeys) // as long as they may be
+		k.shared.machines = slices.Clone(k.shared.machines)
+		for i := range maxAnswer/(maxHostKeys*maxListed*len("€")) + 1 {
+			k.shared.machines = append(k.shared.machines, Machine{Name: fmt.Sprint("apollo", i), Keys: keys})
+		}
 		k.mu.Unlock()
 		k.s.ConfigChanged()
 	}

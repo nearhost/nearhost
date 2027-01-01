@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -516,6 +517,114 @@ func TestEncodeStateDropsTheOldest(t *testing.T) {
 	if _, err := encodeState(State{PushKey: strings.Repeat("k", limit)}, limit); err == nil {
 		t.Error("a state that can't fit was made")
 	}
+}
+
+// What a core has beyond the limits that the other one refuses a State for is
+// left out as it is sent, the same each time.
+func TestStateWithinTheLimits(t *testing.T) {
+	made := time.Now().UTC()
+	record := func(change func(*notify.Notification)) notify.Shared {
+		n := notify.Notification{ID: "a", Title: "a", Core: "core-leto", Created: made, Priority: notify.Normal, Source: notify.Source{Kind: notify.FromMachine, Name: "leto"}}
+		change(&n)
+		return notify.Shared{Notification: n}
+	}
+	sub := browserSub(t)
+	device := notify.PushDevice{Sub: &sub}
+	mute := notify.Mute{Source: notify.Source{Kind: notify.FromMachine, Name: "hera"}, All: true}
+	over := func() State {
+		st := State{
+			PushKey: "k", Devices: map[string]notify.PushDevice{
+				"": device, strings.Repeat("d", maxListed+1): device, "no-subscription": {},
+				"many-mutes": {Sub: &sub, Settings: notify.Settings{Muted: slices.Repeat([]notify.Mute{mute}, 101)}},
+			},
+			Machines: []Machine{{Name: "\x07", Keys: []string{"ssh-ed25519 L"}}, {Name: "\x07"}, {Name: strings.Repeat("é", maxListed-1) + " mini"}},
+			Tokens:   []notify.TokenHash{{Name: "no hash"}},
+			Records: []notify.Shared{
+				record(func(*notify.Notification) {}), record(func(n *notify.Notification) { n.ID = "no such ID" }),
+				record(func(n *notify.Notification) { n.Title = " " }), record(func(n *notify.Notification) { n.Created = time.Time{} }),
+			},
+		}
+		hera := Machine{Name: "hera", Keys: []string{strings.Repeat("k", maxListed+1)}}
+		for i := range maxHostKeys + 1 {
+			hera.Keys = append(hera.Keys, fmt.Sprintf("ssh-ed25519 %02d", i))
+		}
+		st.Machines = append(st.Machines, hera)
+		for i := range maxMachines {
+			st.Machines = append(st.Machines, Machine{Name: fmt.Sprintf("m%04d", i)})
+		}
+		for i := range maxDevices + 1 {
+			st.Devices[fmt.Sprintf("phone%04d", i)] = device
+		}
+		for i := range maxTokens + 1 {
+			st.Tokens = append(st.Tokens, notify.TokenHash{Name: fmt.Sprintf("t%04d", i), Hash: hashToken("t")})
+		}
+		return st
+	}
+	given := over()
+	body, err := encodeState(withinLimits(given), maxAnswer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(given, over()) {
+		t.Error("what was given is changed, which may be what the core goes by itself")
+	}
+	if again, err := encodeState(withinLimits(over()), maxAnswer); err != nil || digestOf(again) != digestOf(body) {
+		t.Errorf("another time it has another digest, %v", err)
+	}
+	st, err := decodeState(Peer{Core: "core-leto"}, body)
+	if err != nil {
+		t.Fatalf("it is refused: %v", err)
+	}
+	if len(st.Machines) != maxMachines || len(st.Devices) != maxDevices || len(st.Tokens) != maxTokens || len(st.Records) != 1 {
+		t.Errorf("it has %d machines, %d devices, %d tokens and %d records", len(st.Machines), len(st.Devices), len(st.Tokens), len(st.Records))
+	}
+	// This machine stays the first. A name is cut as a record's source is.
+	n, err := notify.CleanCopy(record(func(n *notify.Notification) { n.Source.Name = given.Machines[2].Name }).Notification)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := st.Machines; m[0].Name != unnamed || len(m[0].Keys) != 1 || m[1].Name != n.Source.Name ||
+		m[2].Name != "hera" || len(m[2].Keys) != maxHostKeys || m[2].Keys[0] != "ssh-ed25519 00" || m[3].Name != "m0000" {
+		t.Errorf("the first machines are %+v", m[:4])
+	}
+	for i, id := range []string{"phone0000", "phone0999"} {
+		if _, ok := st.Devices[id]; !ok || st.Tokens[i*999].Name != fmt.Sprintf("t%04d", i*999) {
+			t.Errorf("%s is left out, or a token before one that isn't", id)
+		}
+	}
+}
+
+// A core that holds all that the other has lacks nothing of it, so what it once
+// asked for in vain is asked for at once when the other core has that again.
+func TestHoldingAllForgetsWhatFailed(t *testing.T) {
+	_, leto, mini := linkedCores(t, time.Hour)
+	leto.s.mu.Lock()
+	leto.s.failedOn = offer{run: mini.s.runName, digest: "had for a while"}
+	leto.s.mu.Unlock()
+	leto.s.wake(func(w *work) { w.ask = true })
+	eventually(t, "leto lacks nothing", func() bool {
+		leto.s.mu.Lock()
+		defer leto.s.mu.Unlock()
+		return leto.s.failedOn == offer{}
+	})
+}
+
+// Two cores stay in step though one has more than the other takes.
+func TestSyncPastTheLimits(t *testing.T) {
+	_, leto, mini := linkedCores(t, 5*time.Millisecond)
+	hera := Machine{Name: "hera"}
+	for i := range maxHostKeys + 1 {
+		hera.Keys = append(hera.Keys, fmt.Sprintf("ssh-ed25519 %02d", i))
+	}
+	leto.mu.Lock()
+	leto.shared.machines = append(leto.shared.machines[:2:2], hera)
+	leto.mu.Unlock()
+	leto.s.ConfigChanged()
+	eventually(t, "mini has hera's keys", func() bool {
+		m := mini.peer().Machines
+		return len(m) == 3 && len(m[2].Keys) == maxHostKeys
+	})
+	inStep(t, leto, mini)
 }
 
 // restart ends k's services and opens them again over the same files.
