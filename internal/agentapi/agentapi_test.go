@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/nearhost/nearhost/internal/doctor"
+	"github.com/nearhost/nearhost/internal/remotepath"
+	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
 
@@ -1538,6 +1540,108 @@ func TestProjectCallsNameNetworkAndDevicePaths(t *testing.T) {
 	}
 	if msg := badPath("mini", "path", "srv/app"); msg != `path must be absolute, not "srv/app"` {
 		t.Errorf("badPath(mini, srv/app) = %q", msg)
+	}
+}
+
+// projectCalls makes each call that takes a project's path on sock, as path or
+// as real beside an honest one, and gives the answers to check.
+func projectCalls(t *testing.T, sock, v, honest string, check func(call string, status int, out map[string]any)) {
+	t.Helper()
+	for field, c := range map[string][2]string{"path": {v, ""}, "real": {honest, v}} {
+		query := "?" + url.Values{"path": {c[0]}, "real": {c[1]}}.Encode()
+		body := fmt.Sprintf(`{"path": %q, "real": %q}`, c[0], c[1])
+		for _, r := range [][3]string{
+			{"GET", "/v1/projects" + query, ""}, {"GET", "/v1/doctor" + query, ""},
+			{"POST", "/v1/proposals", body}, {"POST", "/v1/projects/reload", body},
+		} {
+			st, out := call(t, sock, r[0], r[1], r[2])
+			check(field+" of "+r[0]+" "+strings.TrimSuffix(r[1], query), st, out)
+		}
+	}
+}
+
+// A network or device path in any spelling is refused by every call for
+// projects on a Windows laptop, before anything is opened or proposed.
+func TestProjectCallsNeverTakeANetworkPath(t *testing.T) {
+	d, rl, r := &fakeDoctor{}, &fakeReloader{}, &fakeReviewer{}
+	s := New(Options{Laptop: "dev@hera", Source: fakeSource{"local": {{Name: "app", Path: "/"}}, "mini": mini}, Doctor: d, Reload: rl})
+	s.SetReviewer(r)
+	s.windows = true
+	dir := shortDir(t)
+	local, remote := filepath.Join(dir, "local.sock"), filepath.Join(dir, "mini.sock")
+	for origin, sock := range map[string]string{"local": local, "mini": remote} {
+		if err := s.Listen(origin, sock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(s.Close)
+	for want, forms := range map[string][]string{" is a network path: ": networkForms, " is a Windows device path ": deviceForms} {
+		for _, v := range forms {
+			projectCalls(t, local, v, "/srv/app", func(call string, st int, out map[string]any) {
+				field, _, _ := strings.Cut(call, " ")
+				if st != 400 || out["code"] != string(report.AgentBadPath) || !strings.HasPrefix(fmt.Sprint(out["error"]), field+want) {
+					t.Errorf("%s %s: %d %v, want it refused", call, v, st, out)
+				}
+			})
+		}
+	}
+	// As before, neither the long form of a drive path nor one with no drive
+	// and a backslash first is taken.
+	for v, want := range map[string]string{`\\?\C:\x`: " is a Windows device path ", `\srv\app`: ` must be absolute, not "\\srv\\app"`, `C:x`: ` must be absolute, not "C:x"`} {
+		projectCalls(t, local, v, "/srv/app", func(call string, st int, out map[string]any) {
+			if st != 400 || !strings.Contains(fmt.Sprint(out["error"]), want) {
+				t.Errorf("%s %s: %d %v, want %q", call, v, st, out, want)
+			}
+		})
+	}
+	if len(d.all()) != 0 || len(rl.calls) != 0 || len(r.all()) != 0 {
+		t.Fatalf("doctor ran for %v, reloaded %v, proposed %v", d.all(), rl.calls, r.all())
+	}
+	// On a server two slashes are one, and a backslash is part of a name.
+	for v, want := range map[string]string{"//srv/app": "/srv/app", `/srv/./a\b`: `/srv/a\b`, `/srv/` + strings.Repeat("d", 1100): "/srv/" + strings.Repeat("d", 1100)} {
+		if st, out := call(t, remote, "POST", "/v1/proposals", fmt.Sprintf(`{"path": %q}`, v)); st != 202 {
+			t.Errorf("a server's %.40s: %d %v", v, st, out)
+		}
+		if seen := r.all(); len(seen) == 0 || seen[len(seen)-1].Path != want {
+			t.Errorf("a server's %.40s: proposed %+v", v, seen)
+		}
+	}
+}
+
+// What is honest is taken as before on a Windows laptop: in Windows' form, by
+// every call, and however long.
+func TestProjectCallsKeepHonestDrivePathsOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("C:\\ paths are absolute only on Windows")
+	}
+	long := `C:\new\` + strings.Repeat(`d\`, 600) + "x"
+	for v, want := range map[string]string{
+		`C:\new\src`: `C:\new\src`, `c:/new//src/`: `c:\new\src`, `C:\\new\\src`: `C:\new\src`, `C:\new\..\src`: `C:\src`,
+		`C:/new/../..//src`: `C:\src`, `C:\`: `C:\`, "/srv/app": "/srv/app", "/srv/../app/": "/app", long: long,
+	} {
+		c := &clock{now: time.Now()}
+		d, r := &fakeDoctor{}, &fakeReviewer{}
+		s := New(Options{Laptop: "dev@hera", Source: fakeSource{"local": {{Name: "app", Path: `C:\proj`}}}, Doctor: d, Reload: &fakeReloader{}, Now: c.Now})
+		s.SetReviewer(r)
+		local := filepath.Join(shortDir(t), "local.sock")
+		if err := s.Listen("local", local); err != nil {
+			t.Fatal(err)
+		}
+		query := "?path=" + url.QueryEscape(v)
+		if st, out := call(t, local, "GET", "/v1/projects"+query, ""); st != 404 || out["error"] != "no project holds "+remotepath.Display(want) || fmt.Sprint(out["data"]) != fmt.Sprint(map[string]any{"path": want}) {
+			t.Errorf("status of %.40s: %d %v", v, st, out)
+		}
+		body := fmt.Sprintf(`{"path": %q, "real": ""}`, v)
+		if st, out := call(t, local, "POST", "/v1/projects/reload", body); st != 404 || out["error"] != "no project holds "+remotepath.Display(want)+"; add it first" {
+			t.Errorf("reload of %.40s: %d %v", v, st, out)
+		}
+		if st, out := call(t, local, "GET", "/v1/doctor"+query, ""); st != 200 || !slices.Equal(d.all(), []string{"local||" + want}) {
+			t.Errorf("doctor of %.40s: %d %v, called with %.80q", v, st, out, d.all())
+		}
+		if st, out := call(t, local, "POST", "/v1/proposals", body); st != 202 || len(r.all()) != 1 || r.all()[0].Path != want {
+			t.Errorf("propose %.40s: %d %v, proposed %+v", v, st, out, r.all())
+		}
+		s.Close()
 	}
 }
 

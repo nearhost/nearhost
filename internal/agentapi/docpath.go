@@ -35,12 +35,21 @@ func docPath(windows bool, name, v string) (p, problem string) {
 	if problem := badDocText(name, v); problem != "" {
 		return "", problem
 	}
+	return windowsPath(name, v)
+}
+
+// windowsPath returns v, the absolute path called name, cleaned and in slash
+// form, or why this Windows machine must not open it. What it returns is the
+// path to open, as it is or with its slashes turned again.
+func windowsPath(name, v string) (p, problem string) {
 	rest := strings.ReplaceAll(v, `\`, "/")
 	drive := ""
 	if len(rest) > 2 && rest[1] == ':' && rest[2] == '/' && isLetter(rest[0]) {
 		drive, rest = rest[:2], rest[2:]
 	}
-	if problem := hiddenNetworkPath(drive != "", rest); problem != "" {
+	// After a drive, whatever follows is on that drive, and cleaned it can't
+	// climb above it.
+	if problem := hiddenNetworkPath(rest); drive == "" && problem != "" {
 		return "", name + problem
 	}
 	if !strings.HasPrefix(rest, "/") {
@@ -62,14 +71,33 @@ func docPath(windows bool, name, v string) (p, problem string) {
 	return p, ""
 }
 
-// hiddenNetworkPath is why rest, the slash form of a path after its drive, is
+// projectPath is the path v, the field called name of a request from origin
+// about a project, or why it can't be one. On a Windows laptop it is judged as
+// shownPath's is, as the doctor opens the folder with nobody asked. What was
+// refused before that still is: the long form of a drive path, and a path with
+// no drive that starts with one backslash.
+//
+// Any other path keeps the form it came in, and has no limit to its length.
+// //srv/app from a server is a slash path there, not a share of this laptop's.
+func (s *Server) projectPath(origin, name, v string) (p, problem string) {
+	v = serverPath(origin, v)
+	if !s.windows || origin != config.LocalServer {
+		return v, badPath(origin, name, v)
+	}
+	p, problem = windowsPath(name, v)
+	if problem == "" && strings.HasPrefix(p, "/") && !strings.HasPrefix(v, "/") {
+		return "", notAbsolute(name, v)
+	}
+	return p, problem
+}
+
+// hiddenNetworkPath is why rest, the slash form of a path with no drive, is
 // refused: two slashes at its start, or after folders that cancel out, as in
 // /x/..//host/share. Cleaned by other rules than these, such a path names a
-// host or a device. Slashes doubled straight after a drive, C:\\x, are only
-// that.
-func hiddenNetworkPath(onDrive bool, rest string) string {
+// host or a device.
+func hiddenNetworkPath(rest string) string {
 	for i := range rest {
-		if !strings.HasPrefix(rest[i:], "//") || path.Clean("/"+rest[:i]) != "/" || (onDrive && strings.Trim(rest[:i], "/") == "") {
+		if !strings.HasPrefix(rest[i:], "//") || path.Clean("/"+rest[:i]) != "/" {
 			continue
 		}
 		switch tail := strings.TrimLeft(rest[i:], "/") + "/"; {
