@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +43,10 @@ type testCore struct {
 
 	mu   sync.Mutex
 	self Self
-	got  []string // the requests to its page host: method, path and body
+	// selfErr, when set, is why self can't be had.
+	selfErr error
+	logged  []*report.Message
+	got     []string // the requests to its page host: method, path and body
 	// before, when set, is given each request first, and returns true when
 	// it has answered it.
 	before func(w http.ResponseWriter, r *http.Request) bool
@@ -117,7 +121,12 @@ func (c *testCores) add(machine, certs string) *testCore {
 		Self: func() (Self, error) {
 			k.mu.Lock()
 			defer k.mu.Unlock()
-			return k.self, nil
+			return k.self, k.selfErr
+		},
+		Log: func(m *report.Message) {
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			k.logged = append(k.logged, m)
 		},
 	})
 	t.Cleanup(k.s.Close)
@@ -137,6 +146,17 @@ func (k *testCore) setSelf(f func(*Self)) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	f(&k.self)
+}
+
+// logs is what k has logged.
+func (k *testCore) logs() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var b strings.Builder
+	for _, m := range k.logged {
+		b.WriteString(report.LogText(m) + "\n")
+	}
+	return b.String()
 }
 
 func (k *testCore) requests() []string {
@@ -228,7 +248,7 @@ func TestLinkTwoCores(t *testing.T) {
 			if rest, ok := strings.CutPrefix(link, leto.url+"/link#"); !ok || strings.Contains(rest, ".") != (tc.first == "ca") {
 				t.Errorf("link = %q, want it at %s, with a fingerprint only for ca", link, leto.url)
 			}
-			if linked, _, expired := leto.s.CodeState(CodeIn(link)); linked || expired {
+			if st := leto.s.CodeState(CodeIn(link)); st.Linked || st.Expired {
 				t.Error("the code is used or expired at first")
 			}
 			if err := mini.join(link); err != nil {
@@ -255,8 +275,8 @@ func TestLinkTwoCores(t *testing.T) {
 					t.Errorf("%s has not seen the other", k.self.Machine)
 				}
 			}
-			if linked, machine, _ := leto.s.CodeState(CodeIn(link)); !linked || machine != "mini" {
-				t.Errorf("CodeState = %v, %q, want linked with mini", linked, machine)
+			if st := leto.s.CodeState(CodeIn(link)); !st.Linked || st.Machine != "mini" {
+				t.Errorf("CodeState = %+v, want linked with mini", st)
 			}
 			// The clients that are made from what was kept work both ways.
 			for _, p := range []Peer{a, b} {
@@ -364,8 +384,42 @@ func TestLinkCodeWorksOnce(t *testing.T) {
 	link = leto.code()
 	c.ahead.Add(int64(10*time.Minute + time.Second))
 	wantCode(t, hera.join(link), report.LinkCodeInvalid)
-	if linked, _, expired := leto.s.CodeState(CodeIn(link)); linked || !expired {
+	if st := leto.s.CodeState(CodeIn(link)); st.Linked || !st.Expired {
 		t.Error("the code has not expired")
+	}
+	// A core that has started again knows none of its codes.
+	if st := leto.s.CodeState("K7Q2MFXD"); !st.Expired {
+		t.Error("an unknown code has not expired")
+	}
+}
+
+// A code that runs out while the first core calls back still links, and isn't
+// said to have expired meanwhile. When that join fails it has.
+func TestLinkCodeExpiresDuringTheJoin(t *testing.T) {
+	c := newCores(t)
+	leto, mini := c.add("leto", "acme"), c.add("mini", "acme")
+	link := leto.code()
+	works := false
+	mini.setBefore(func(w http.ResponseWriter, _ *http.Request) bool {
+		c.ahead.Add(int64(11 * time.Minute))
+		if st := leto.s.CodeState(CodeIn(link)); st.Linked || st.Expired {
+			t.Errorf("during the join the code is %+v", st)
+		}
+		if !works {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return !works
+	})
+	wantCode(t, mini.join(link), report.LinkRefused)
+	if st := leto.s.CodeState(CodeIn(link)); st.Linked || !st.Expired {
+		t.Errorf("after a join that failed the code is %+v, want it expired", st)
+	}
+	link, works = leto.code(), true
+	if err := mini.join(link); err != nil {
+		t.Fatal(err)
+	}
+	if st := leto.s.CodeState(CodeIn(link)); !st.Linked || st.Expired || st.Failed {
+		t.Errorf("after the join the code is %+v, want it linked", st)
 	}
 }
 
@@ -632,6 +686,12 @@ func TestLinkFirstCoreCannotSave(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "leto could not save the link") {
 		t.Fatalf("Join = %v", err)
 	}
+	if strings.Contains(err.Error(), filepath.Dir(leto.linkPath)) {
+		t.Errorf("mini was told of leto's files: %v", err)
+	}
+	if !strings.Contains(leto.logs(), leto.linkPath) {
+		t.Errorf("leto did not log why: %q", leto.logs())
+	}
 	mini.wantUnlinked("mini")
 	if now, _ := mini.keys(); now != own {
 		t.Error("mini's push key changed")
@@ -664,9 +724,13 @@ func TestLinkJoiningCoreCannotSave(t *testing.T) {
 		json.NewEncoder(w).Encode(out)
 		return true
 	})
-	err := mini.join(leto.code())
+	link := leto.code()
+	err := mini.join(link)
 	if err == nil || strings.Contains(err.Error(), "s3cret-key") {
 		t.Fatalf("Join = %v", err)
+	}
+	if st := leto.s.CodeState(CodeIn(link)); st.Linked || !st.Failed || st.Machine != "mini" {
+		t.Errorf("leto's code is %+v, want it to have failed on mini", st)
 	}
 	mini.wantUnlinked("mini")
 	leto.wantUnlinked("leto")
@@ -718,7 +782,11 @@ func TestLinkNeedsThePushKeys(t *testing.T) {
 		t.Error("mini asked leto all the same")
 	}
 	// leto's file broke after it gave the code.
-	wantCode(t, hera.join(link), report.NotifyPushFile)
+	err = hera.join(link)
+	wantCode(t, err, report.NotifyPushFile)
+	if strings.Contains(err.Error(), filepath.Dir(leto.pushPath)) || !strings.Contains(leto.logs(), leto.pushPath) {
+		t.Errorf("hera was told %v, and leto logged %q", err, leto.logs())
+	}
 	if got := hera.requests(); len(got) != 0 {
 		t.Errorf("hera was called back: %q", got)
 	}
@@ -1001,5 +1069,183 @@ func TestCloseEndsAJoin(t *testing.T) {
 	mini.wantUnlinked("mini")
 	if err := mini.join(link); err == nil {
 		t.Error("a closed core joined")
+	}
+}
+
+// A first core that stops during its call back links nothing.
+func TestCloseDuringTheCallBack(t *testing.T) {
+	c := newCores(t)
+	leto, mini := c.add("leto", "acme"), c.add("mini", "acme")
+	own, _ := mini.keys()
+	closed := make(chan struct{})
+	mini.setBefore(func(_ http.ResponseWriter, r *http.Request) bool {
+		go func() {
+			leto.s.Close()
+			close(closed)
+		}()
+		<-r.Context().Done()
+		return true
+	})
+	if err := mini.join(leto.code()); err == nil {
+		t.Error("linked")
+	}
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not end")
+	}
+	leto.wantUnlinked("leto")
+	mini.wantUnlinked("mini")
+	if now, _ := mini.keys(); now != own {
+		t.Error("mini's push key changed")
+	}
+}
+
+// A link that can't be deleted is still there, and so is what it means for
+// the devices: those of a core that joined get nothing from it until then.
+func TestUnlinkCannotDeleteTheLink(t *testing.T) {
+	for _, by := range []string{"leto", "mini"} {
+		t.Run("by "+by, func(t *testing.T) {
+			c := newCores(t)
+			leto, mini := c.add("leto", "acme"), c.add("mini", "acme")
+			if err := mini.join(leto.code()); err != nil {
+				t.Fatal(err)
+			}
+			runs := leto
+			if by == "mini" {
+				runs = mini
+			}
+			remove := removeFile
+			removeFile = func(string) error { return errors.New("in use") }
+			defer func() { removeFile = remove }()
+			_, err := runs.s.Unlink()
+			wantCode(t, err, report.LinkFile)
+			wantStep(t, err, "nearhost unlink")
+			again := runs.s.Subscribe("ipad", browserSub(t), false) == nil
+			if says := strings.Contains(err.Error(), "get notifications again once"); says != again {
+				t.Errorf("devices can subscribe: %v, but the error is %v", again, err)
+			}
+			if by == "mini" && !strings.Contains(err.Error(), "get none from this") {
+				t.Errorf("the error doesn't say that devices get nothing: %v", err)
+			}
+			removeFile = remove
+			if told, err := runs.s.Unlink(); err != nil || !told {
+				t.Errorf("once it can: %v, %v", told, err)
+			}
+		})
+	}
+}
+
+// unlinkWith sends k's /unlink the token, or none for "".
+func (k *testCore) unlinkWith(token string) (int, string) {
+	k.t.Helper()
+	r, err := http.NewRequest(http.MethodPost, k.url+Prefix+"/unlink", strings.NewReader("{}"))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: insecureTLS(), DisableKeepAlives: true}}
+	resp, err := client.Do(r)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+// While a core is being linked it can't say that it has no such link, as it
+// may save one yet.
+func TestUnlinkWhileTheOtherIsLinking(t *testing.T) {
+	c := newCores(t)
+	leto, mini, hera := c.add("leto", "acme"), c.add("mini", "acme"), c.add("hera", "acme")
+	if err := mini.s.o.File.Save(Peer{Core: "core-leto", Machine: "leto", URL: leto.url, Token: "s3cret", Joined: true}); err != nil {
+		t.Fatal(err)
+	}
+	hera.setBefore(func(http.ResponseWriter, *http.Request) bool {
+		if told, err := mini.s.Unlink(); err != nil || told {
+			t.Errorf("Unlink = %v, %v, want leto not told", told, err)
+		}
+		status, body := leto.unlinkWith("another")
+		if status != http.StatusConflict || strings.Contains(body, "leto") || strings.Contains(body, "hera") {
+			t.Errorf("/unlink with a wrong token = %d %s", status, body)
+		}
+		if status, body := leto.unlinkWith(""); status != http.StatusUnauthorized {
+			t.Errorf("/unlink with no token = %d %s, want 401", status, body)
+		}
+		return false
+	})
+	if err := hera.join(leto.code()); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := leto.unlinkWith("another"); status != http.StatusUnauthorized {
+		t.Errorf("/unlink with a wrong token, once linked = %d %s, want 401", status, body)
+	}
+	leto.peer()
+}
+
+// A core that can't read its link can't say that it has none either.
+func TestUnlinkWithTheOthersFileDamaged(t *testing.T) {
+	c := newCores(t)
+	leto, mini := c.add("leto", "acme"), c.add("mini", "acme")
+	if err := mini.join(leto.code()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leto.linkPath, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, body := leto.unlinkWith("another")
+	if status != http.StatusInternalServerError || !strings.Contains(body, string(report.LinkFile)) {
+		t.Errorf("/unlink = %d %s, want %s", status, body, report.LinkFile)
+	}
+	for _, s := range []string{filepath.Dir(leto.linkPath), "link.json", "broken", "mini", "leto"} {
+		if strings.Contains(body, s) {
+			t.Errorf("the answer holds %q: %s", s, body)
+		}
+	}
+	if status, body := leto.unlinkWith(""); status != http.StatusUnauthorized {
+		t.Errorf("/unlink with no token = %d %s, want 401", status, body)
+	}
+	if told, err := mini.s.Unlink(); err != nil || told {
+		t.Errorf("Unlink = %v, %v, want leto not told", told, err)
+	}
+	if data, err := os.ReadFile(leto.linkPath); err != nil || string(data) != "{broken" {
+		t.Errorf("leto's file is now %q, %v", data, err)
+	}
+}
+
+// Why a core can't answer for its root is for its own log: anyone may ask.
+func TestRootErrorIsNotSent(t *testing.T) {
+	c := newCores(t)
+	leto := c.add("leto", "ca")
+	leto.mu.Lock()
+	leto.selfErr = report.Errorf(report.CAUnreadable, "Nearhost could not read its root certificate.").Because("open /home/someone/root.crt: denied")
+	leto.mu.Unlock()
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: insecureTLS(), DisableKeepAlives: true}}
+	for range 3 {
+		resp, err := client.Get(leto.url + Prefix + "/root")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(string(body), string(report.CAUnreadable)) || strings.Contains(string(body), "someone") {
+			t.Errorf("GET /root = %d %s", resp.StatusCode, body)
+		}
+	}
+	if n := strings.Count(leto.logs(), "/home/someone/root.crt"); n != 1 {
+		t.Errorf("the cause was logged %d times, want once: %q", n, leto.logs())
+	}
+}
+
+// A wrong code is told nothing of the core, its machine's name included.
+func TestWrongCodeIsToldNothing(t *testing.T) {
+	c := newCores(t)
+	leto := c.add("leto", "acme")
+	if status, body := leto.postJoin("application/json", `{"code": "WRONG"}`); status != http.StatusBadRequest || strings.Contains(body, "leto") {
+		t.Errorf("a wrong code = %d %s", status, body)
 	}
 }

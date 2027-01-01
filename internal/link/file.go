@@ -107,11 +107,14 @@ func (f *File) Save(p Peer) error {
 	return config.WritePrivate(f.path, append(data, '\n'))
 }
 
+// removeFile is os.Remove; tests stand in one that fails.
+var removeFile = os.Remove
+
 // Clear forgets the other core, whether or not its file can be understood.
 func (f *File) Clear() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := os.Remove(f.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := removeFile(f.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil

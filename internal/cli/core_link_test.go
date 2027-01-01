@@ -112,6 +112,58 @@ func TestPushOnACoreThatJoined(t *testing.T) {
 	}
 }
 
+// A link file that is damaged keeps an app from its settings no more than it
+// must: only subscribing waits for it.
+func TestDamagedLinkFile(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	t.Setenv("XDG_CONFIG_HOME", testutil.TempDir(t, "nh"))
+	path, err := config.LinkPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notes, _, err := openNotifications(true, new(atomic.Pointer[engine.Engine]), new(atomic.Pointer[devices.Store]), control.NewHub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(notes.Close)
+	o := &coreOps{notes: notes}
+	if info, err := o.PushInfo("ipad"); err != nil || info.PublicKey == "" || info.Through != "" {
+		t.Errorf("PushInfo = %+v, %v", info, err)
+	}
+	info, err := o.LinkInfo()
+	if err != nil || info.Linked || !strings.Contains(info.Problem, "nearhost unlink") || strings.Contains(info.Problem, "broken") {
+		t.Errorf("LinkInfo = %+v, %v, want a problem", info, err)
+	}
+	err = o.SubscribePush("ipad", testSubscription(t, "https://web.push.apple.com/secret"), false)
+	if m, ok := report.As(err); !ok || m.Code != report.LinkFile {
+		t.Errorf("SubscribePush = %v, want %s", err, report.LinkFile)
+	}
+}
+
+// What the link logs goes where the core's other messages do.
+func TestLinkLogsToTheCore(t *testing.T) {
+	eng := engine.New(&config.Config{}, engine.Options{})
+	events, stop := eng.Events().Subscribe(4)
+	defer stop()
+	at := new(atomic.Pointer[engine.Engine])
+	at.Store(eng)
+	linkLog(at)(report.Errorf(report.CAUnreadable, "No root."))
+	select {
+	case e := <-events:
+		if e.Report == nil || e.Report.Code != report.CAUnreadable || e.Message != "No root." {
+			t.Errorf("the event is %+v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("nothing was logged")
+	}
+}
+
 // A running core links with another, as the first one and as the one that
 // joins, and says nothing secret of it.
 func TestCoreLinks(t *testing.T) {

@@ -429,14 +429,15 @@ func (d *PushDevice) unsubscribe() {
 }
 
 // Unsubscribe stops pushes to deviceID, keeping its settings. It forgets why
-// the last push failed, which no longer matters.
+// the last push failed, which no longer matters, and that the device's user
+// wanted pushes here anyway, as turning them off takes that back.
 func (s *PushStore) Unsubscribe(deviceID string) error {
 	return s.change(deviceID, func(d *PushDevice) bool {
-		if d.Sub == nil && d.LastError == "" {
+		if d.Sub == nil && d.LastError == "" && !d.Anyway {
 			return false
 		}
 		d.unsubscribe()
-		d.LastError = ""
+		d.LastError, d.Anyway = "", false
 		return true
 	})
 }

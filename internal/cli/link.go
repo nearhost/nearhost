@@ -91,8 +91,13 @@ func waitLink(cmd *cobra.Command, c linkAPI) error {
 		case st.Linked:
 			_, err := fmt.Fprintf(out, "Linked with %s.\n", printable(st.Machine))
 			return err
-		case st.Expired || !time.Now().Before(code.Expires):
-			// As for a pairing code, the core forgets it in the end.
+		case st.Failed:
+			other := printable(st.Machine)
+			return report.Errorf(report.LinkRefused, "Linking failed on %s, which ended the link again.", other).
+				Because("What the command printed on %s says why.", other).
+				Step("Once that is put right, get a new link:", "nearhost link")
+		case st.Expired:
+			// The core says when: a join that began in time may end later.
 			return report.Errorf(report.LinkCodeInvalid, "The link expired before the other machine used it.").
 				Step("Get a new one:", "nearhost link")
 		}
@@ -156,7 +161,7 @@ func newUnlinkCmd(dial func() (linkAPI, error)) *cobra.Command {
 				return err
 			}
 			if !told {
-				report.To(cmd.Context(), report.Warnf(report.LinkUnreachable, "Nearhost couldn't tell %s, which still has its half of the link.", other).
+				report.To(cmd.Context(), report.Warnf(report.LinkUnreachable, "Nearhost couldn't end the link on %s, which may still have its half.", other).
 					Step("End it there too, on "+other+":", "nearhost unlink"))
 			}
 			return nil

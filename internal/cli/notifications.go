@@ -216,7 +216,9 @@ func (o *coreOps) PushInfo(device string) (control.PushInfo, error) {
 	if d.Sub != nil {
 		info.Endpoint = d.Sub.Endpoint
 	}
-	if info.Through, err = o.notes.link.Through(device); err != nil {
+	// A link file that can't be used doesn't keep the app from the rest.
+	// LinkInfo says what is wrong with it, and SubscribePush refuses.
+	if info.Through, err = o.notes.link.Through(device); err != nil && !linkFileBad(err) {
 		return control.PushInfo{}, err
 	}
 	return info, nil

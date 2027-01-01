@@ -75,15 +75,27 @@ func TestLinkCommandWaits(t *testing.T) {
 }
 
 func TestLinkCommandExpires(t *testing.T) {
-	for name, f := range map[string]*fakeLink{
-		"said by the core": {code: control.LinkCode{URL: testLink, Expires: time.Now().Add(time.Minute)}, states: []control.LinkCodeState{{Expired: true}}},
-		"by its deadline":  {code: control.LinkCode{URL: testLink, Expires: time.Now()}, states: []control.LinkCodeState{{}}},
-	} {
-		_, err := runLink(t, f, "link")
-		m, ok := report.As(err)
-		if !ok || m.Code != report.LinkCodeInvalid || strings.Contains(report.LogText(m), "K7Q2MFXD") {
-			t.Errorf("%s: %v", name, err)
-		}
+	f := &fakeLink{code: control.LinkCode{URL: testLink, Expires: time.Now().Add(time.Minute)}, states: []control.LinkCodeState{{Expired: true}}}
+	_, err := runLink(t, f, "link")
+	m, ok := report.As(err)
+	if !ok || m.Code != report.LinkCodeInvalid || strings.Contains(report.LogText(m), "K7Q2MFXD") {
+		t.Errorf("link = %v", err)
+	}
+}
+
+// A join may end after its code's time, which the core alone knows of.
+func TestLinkCommandLeavesExpiryToTheCore(t *testing.T) {
+	f := &fakeLink{code: control.LinkCode{URL: testLink, Expires: time.Now().Add(-time.Second)}, states: []control.LinkCodeState{{}, {Linked: true, Machine: "mini"}}}
+	if out, err := runLink(t, f, "link"); err != nil || !strings.HasSuffix(out, "Linked with mini.\n") {
+		t.Errorf("output %q, %v", out, err)
+	}
+}
+
+func TestLinkCommandSaysThatTheOtherMachineFailed(t *testing.T) {
+	f := &fakeLink{code: control.LinkCode{URL: testLink, Expires: time.Now().Add(time.Minute)}, states: []control.LinkCodeState{{}, {Failed: true, Machine: "mini"}}}
+	out, err := runLink(t, f, "link")
+	if err == nil || !strings.Contains(err.Error(), "failed on mini") || strings.Contains(out, "Linked with") {
+		t.Errorf("output %q, %v", out, err)
 	}
 }
 

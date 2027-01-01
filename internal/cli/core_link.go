@@ -29,7 +29,20 @@ func openLink(core string, eng *atomic.Pointer[engine.Engine], push *notify.Push
 	return link.New(link.Options{
 		File: link.OpenFile(path), Core: core, Push: push, Now: time.Now,
 		Self: func() (link.Self, error) { return linkSelf(core, eng.Load()) },
+		Log:  linkLog(eng),
 	}), nil
+}
+
+// linkLog returns what takes the link's messages to where the core's others
+// go: its log, and the clients that watch it.
+func linkLog(eng *atomic.Pointer[engine.Engine]) func(*report.Message) {
+	return func(m *report.Message) {
+		if e := eng.Load(); e != nil {
+			e.Events().Publish(engine.Event{Message: m.Title, Report: m})
+			return
+		}
+		report.To(context.Background(), m) // starting
+	}
 }
 
 // linkSelf is this core as the other one is told of it, or why it can't be
@@ -72,8 +85,7 @@ func (o *coreOps) NewLinkCode() (control.LinkCode, error) {
 
 // LinkCodeState says what became of the code in such a link.
 func (o *coreOps) LinkCodeState(code string) (control.LinkCodeState, error) {
-	linked, machine, expired := o.notes.link.CodeState(code)
-	return control.LinkCodeState{Linked: linked, Machine: machine, Expired: expired}, nil
+	return control.LinkCodeState(o.notes.link.CodeState(code)), nil
 }
 
 // JoinLink links this core with the one that gave url.
@@ -84,13 +96,24 @@ func (o *coreOps) JoinLink(ctx context.Context, url string) (control.LinkInfo, e
 	return o.LinkInfo()
 }
 
-// LinkInfo is the link there is, without its secrets.
+// LinkInfo is the link there is, without its secrets. A link file that can't
+// be used is its problem, not an error.
 func (o *coreOps) LinkInfo() (control.LinkInfo, error) {
 	p, seen, linked, err := o.notes.link.Other()
+	if linkFileBad(err) {
+		return control.LinkInfo{Problem: "Nearhost can't read or understand the file that holds the link to another core. " +
+			"Run `nearhost unlink`, then link the two cores again."}, nil
+	}
 	if err != nil || !linked {
 		return control.LinkInfo{}, err
 	}
 	return control.LinkInfo{Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen}, nil
+}
+
+// linkFileBad reports whether err is that the link file can't be used.
+func linkFileBad(err error) bool {
+	m, ok := report.As(err)
+	return ok && m.Code == report.LinkFile
 }
 
 // Unlink ends the link, and says whether the other core ended it too.

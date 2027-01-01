@@ -739,6 +739,29 @@ func TestUnsubscribeForgetsTheLastError(t *testing.T) {
 	}
 }
 
+// A device that turns notifications off takes back that it wanted them here
+// anyway. One whose push service ended the subscription hasn't.
+func TestUnsubscribeForgetsAnyway(t *testing.T) {
+	s, _, _ := tempPush(t)
+	must(t, s.SubscribeAnyway("phone", browserSub(t, oldEndpoint)))
+	must(t, s.Gone("phone", oldEndpoint))
+	if !held(t, s, "phone").Anyway {
+		t.Error("Gone forgot it")
+	}
+	must(t, s.Subscribe("phone", browserSub(t, oldEndpoint)))
+	must(t, s.Unsubscribe("phone"))
+	if held(t, s, "phone").Anyway {
+		t.Error("Unsubscribe kept it")
+	}
+	// With nothing else left to forget.
+	must(t, s.SubscribeAnyway("tablet", browserSub(t, oldEndpoint)))
+	must(t, s.change("tablet", func(d *PushDevice) bool { d.unsubscribe(); return true }))
+	must(t, s.Unsubscribe("tablet"))
+	if held(t, s, "tablet").Anyway {
+		t.Error("Unsubscribe kept it without a subscription")
+	}
+}
+
 // errorIs reports whether err is a message with code.
 func errorIs(err error, code report.Code) bool {
 	m, ok := report.As(err)

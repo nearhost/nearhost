@@ -19,6 +19,9 @@ type LinkCodeState struct {
 	// Machine is the one that joined with it.
 	Machine string `json:"machine"`
 	Expired bool   `json:"expired"`
+	// Failed is whether the machine that joined then ended the link at once,
+	// as one does that couldn't save its half.
+	Failed bool `json:"failed,omitempty"`
 }
 
 // LinkBody is the link to join with.

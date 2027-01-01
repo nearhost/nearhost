@@ -73,16 +73,19 @@ func (s *Service) NewCode() (link string, expires time.Time, err error) {
 	return link, expires, nil
 }
 
-// CodeState reports whether a core joined with code, and its machine, or
-// whether the code has expired unused.
-func (s *Service) CodeState(code string) (linked bool, machine string, expired bool) {
+// CodeState says what became of code.
+func (s *Service) CodeState(code string) CodeStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, ok := s.codes[devices.NormaliseCode(code)]
 	if !ok {
-		return false, "", false
+		return CodeStatus{Expired: true}
 	}
-	return st.linked, st.machine, !st.linked && s.o.Now().After(st.expires)
+	return CodeStatus{
+		Linked: st.linked && !st.failed, Machine: st.machine, Failed: st.failed,
+		// A join that began in time may yet link.
+		Expired: !st.linked && !st.joining && s.o.Now().After(st.expires),
+	}
 }
 
 // CodeIn returns the code in a link from NewCode, and "" when there is none.
@@ -242,7 +245,7 @@ func (s *Service) adopt(p Peer, out joinAnswer) error {
 			Step("Put that right, then end what is left of the link here:", "nearhost unlink")
 	}
 	if !s.tell(p) {
-		m.Because("%s couldn't be told, so it is still linked.", p.Machine).
+		m.Because("%s couldn't be told, so it may still be linked.", p.Machine).
 			Step("End the link there, on "+p.Machine+":", "nearhost unlink")
 	}
 	return m

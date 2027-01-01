@@ -2252,14 +2252,23 @@ export interface components {
             linked: boolean;
             /** @description The machine that joined with it; empty until one has. */
             machine: string;
+            /**
+             * @description Whether it can no longer be used, though no machine joined with it.
+             *     False while one is joining. An unknown code has expired.
+             */
             expired: boolean;
+            /**
+             * @description Whether the machine that joined then ended the link, as one does that
+             *     couldn't save its half. `linked` is false then. Absent when it didn't.
+             */
+            failed?: boolean;
         };
         /** @description The link to join with. */
         LinkBody: {
             /** @description The link, as `POST /v1/link/code` gave it on the other core. */
             url: string;
         };
-        /** @description The link to another core. All but `linked` is empty when there is none. */
+        /** @description The link to another core. All but `linked` and `problem` is empty when there is none. */
         LinkInfo: {
             linked: boolean;
             /** @description The other core's machine. */
@@ -2273,7 +2282,7 @@ export interface components {
              * @description When the other core last called or answered this one; absent when it hasn't since this one started.
              */
             last_seen?: string;
-            /** @description What is wrong with the link; absent when nothing is known to be. */
+            /** @description What is wrong with the link, in words for the user; absent when nothing is known to be. It is set with `linked` false when the file that holds the link can't be read. */
             problem?: string;
         };
         /** @description How a link ended. */

@@ -50,6 +50,8 @@ type Options struct {
 	// Self returns this core, or why it can't be linked now: it isn't
 	// reachable on the network.
 	Self func() (Self, error)
+	// Log takes what is wrong on this core that the other one isn't told.
+	Log func(*report.Message)
 }
 
 // Service is a core's link: it makes and ends it, and answers the other core.
@@ -68,14 +70,31 @@ type Service struct {
 	mu      sync.Mutex
 	joining bool // one core is joining another: this one, or one this one gave a code
 	codes   map[string]*codeState
-	seen    time.Time // when the other core last called or answered
+	seen    time.Time  // when the other core last called or answered
+	usedFor *codeState // the code that the link was made with, if this core gave it
+
+	logMu    sync.Mutex // may be taken with mu held
+	logged   string     // what log logged last
+	loggedAt time.Time
+}
+
+// CodeStatus is what became of a code NewCode gave.
+type CodeStatus struct {
+	Linked  bool   // a core joined with it
+	Machine string // that core's
+	Expired bool   // nobody did in time, or this core doesn't know the code
+	// Failed is whether the core that joined with it then ended the link, as
+	// one does that couldn't save its half.
+	Failed bool
 }
 
 // codeState is a code NewCode gave.
 type codeState struct {
 	expires time.Time
+	joining bool   // a core is joining with it just now
 	linked  bool   // it was used
 	machine string // by this one
+	failed  bool   // which then ended the link
 }
 
 // New returns the service. Nothing is read until it is used.
@@ -178,20 +197,28 @@ func (s *Service) end() (Peer, error) {
 	if err == nil && !linked {
 		return Peer{}, report.Errorf(report.LinkNone, "This Nearhost is not linked with another.")
 	}
+	damaged := err != nil
 	if err := s.o.Push.RenewKeys(); err != nil {
 		return Peer{}, err
 	}
 	if err := s.forget(); err != nil {
-		return Peer{}, report.Errorf(report.LinkFile, "Nearhost could not delete the link, so the two cores are still linked.").
-			Because("%s", err).
-			Because("This one has a new push key already, so its devices get notifications again once its app is next opened on them.").
-			Step("Put that right, then try again:", "nearhost unlink").Wrap(err)
+		m := report.Errorf(report.LinkFile, "Nearhost could not delete the link, so the two cores are still linked.").
+			Because("%s", err)
+		switch {
+		case damaged:
+			m.Because("This one has a new push key already, so its devices get no notifications from it until this succeeds.")
+		case p.Joined:
+			m.Because("This one has a new push key already, so its devices get none from this machine until the link has ended.")
+		default:
+			m.Because("This one has a new push key already, so its devices get notifications again once its app is next opened on them.")
+		}
+		return Peer{}, m.Step("Put that right, then try again:", "nearhost unlink").Wrap(err)
 	}
 	return p, nil
 }
 
-// tell tells p that this core has unlinked, and reports whether it holds no
-// link any more.
+// tell tells p that this core has unlinked, and reports whether p is known to
+// hold no link to this one any more.
 func (s *Service) tell(p Peer) bool {
 	c, err := NewClient(p)
 	if err != nil {
@@ -208,8 +235,11 @@ func (s *Service) tell(p Peer) bool {
 // core unlinks. What else a core comes to hold of the other must go here. The
 // caller holds s.mu.
 func (s *Service) forget() error {
-	s.seen = time.Time{}
-	return s.o.File.Clear()
+	if err := s.o.File.Clear(); err != nil {
+		return err
+	}
+	s.seen, s.usedFor = time.Time{}, nil
+	return nil
 }
 
 // begin marks a join as under way, unless this core is linked or another join
@@ -269,22 +299,25 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "POST /join":
 		if !isJSON() {
-			refuse(w, report.Errorf(report.ProxyAPIWriteRefused, "The link was refused: it must be asked for as JSON."))
+			s.refuse(w, report.Errorf(report.ProxyAPIWriteRefused, "The link was refused: it must be asked for as JSON."))
 			return
 		}
 		s.serveJoin(w, r)
 		return
-	}
-	if !s.called(r) {
-		refuse(w, report.Errorf(report.ProxyAPISignIn, "Only the core linked with this one can ask for this."))
-		return
-	}
-	switch route {
 	case "POST /unlink":
 		s.serveUnlink(w, r)
-	default:
-		refuse(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path))
+		return
 	}
+	if !s.called(r) {
+		s.refuse(w, notLinked())
+		return
+	}
+	s.refuse(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path))
+}
+
+// notLinked is the error for a caller without the link token.
+func notLinked() error {
+	return report.Errorf(report.ProxyAPISignIn, "Only the core linked with this one can ask for this.")
 }
 
 // called reports whether r has the token the other core calls with, and notes
@@ -292,27 +325,36 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Service) called(r *http.Request) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.accepts(r) {
+	if ok, _ := s.accepts(r); !ok {
 		return false
 	}
 	s.seen = s.o.Now()
 	return true
 }
 
-// accepts reports whether r has the token the other core calls with, as its
-// one Authorization header. A link file that can't be used accepts none. The
-// caller holds s.mu.
-func (s *Service) accepts(r *http.Request) bool {
-	auth := r.Header.Values("Authorization")
-	if len(auth) != 1 {
-		return false
-	}
-	token, ok := strings.CutPrefix(auth[0], "Bearer ")
-	if !ok || token == "" {
-		return false
+// accepts reports whether r has the token the other core calls with. A link
+// file that can't be used accepts none, and is the error. The caller holds
+// s.mu.
+func (s *Service) accepts(r *http.Request) (bool, error) {
+	token := bearer(r)
+	if token == "" {
+		return false, nil
 	}
 	p, linked, err := s.o.File.Peer()
-	return err == nil && linked && subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(p.Accepts)) == 1
+	return err == nil && linked && subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(p.Accepts)) == 1, err
+}
+
+// bearer is the token in r's one Authorization header, or "".
+func bearer(r *http.Request) string {
+	auth := r.Header.Values("Authorization")
+	if len(auth) != 1 {
+		return ""
+	}
+	token, ok := strings.CutPrefix(auth[0], "Bearer ")
+	if !ok {
+		return ""
+	}
+	return token
 }
 
 // hashToken is a token as Peer.Accepts holds it.
@@ -328,7 +370,7 @@ func (s *Service) serveRoot(w http.ResponseWriter) {
 	self, err := s.o.Self()
 	switch {
 	case err != nil:
-		refuse(w, err)
+		s.refuse(w, err)
 	case self.RootPEM == "":
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -339,21 +381,36 @@ func (s *Service) serveRoot(w http.ResponseWriter) {
 
 // serveUnlink drops the link that the other core has ended. This core keeps
 // its push key: the one that ended it has a new one.
+//
+// A token that isn't the link's gets 401, which tells the caller that there is
+// no such link here. While this core can't know that, as a link is being made
+// or its file can't be read, it says so instead, and nothing else.
 func (s *Service) serveUnlink(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// The link may be another by now.
-	if !s.accepts(r) {
-		refuse(w, report.Errorf(report.ProxyAPISignIn, "The link has ended already."))
+	ok, err := s.accepts(r)
+	switch {
+	case err != nil:
+		s.refuse(w, err)
+		return
+	case !ok && s.joining && bearer(r) != "":
+		s.refuse(w, report.Errorf(report.LinkExists, "The other core is being linked just now.").Then("Try again in a moment."))
+		return
+	case !ok:
+		s.refuse(w, notLinked())
 		return
 	}
 	if err := s.stopping(); err != nil {
-		refuse(w, err)
+		s.refuse(w, err)
 		return
 	}
+	code := s.usedFor
 	if err := s.forget(); err != nil {
-		refuse(w, report.Errorf(report.LinkFile, "%s could not delete the link.", s.name()).Because("%s", err).Wrap(err))
+		s.refuse(w, report.Errorf(report.LinkFile, "Nearhost could not delete the link, which the other core has ended.").Because("%s", err).Wrap(err))
 		return
+	}
+	if code != nil {
+		code.failed = true
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -390,42 +447,42 @@ func (s *Service) serveJoin(w http.ResponseWriter, r *http.Request) {
 		client = a.Addr().Unmap().WithZone("").String()
 	}
 	if !s.tries.Allow(client) {
-		refuse(w, report.Errorf(report.PairTooManyTries, "Too many wrong link codes came from this machine.").
+		s.refuse(w, report.Errorf(report.PairTooManyTries, "Too many wrong link codes came from this machine.").
 			Because("Wait ten minutes and try again."))
 		return
 	}
 	var in joinRequest
 	// Why it can't be decoded is left out: that may quote it.
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
-		refuse(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
+		s.refuse(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
 		return
 	}
 	code, done, err := s.take(in, client)
 	if err != nil {
-		refuse(w, err)
+		s.refuse(w, err)
 		return
 	}
 	defer done()
 	self, err := s.o.Self()
 	if err != nil {
-		refuse(w, err)
+		s.refuse(w, err)
 		return
 	}
 	p := Peer{Core: in.Core, Machine: machineName(in.Machine, in.URL), URL: strings.TrimSuffix(in.URL, "/"), RootPEM: in.Root, Token: in.Token}
 	if !p.whole() {
-		refuse(w, report.Errorf(report.ControlBadRequest, "the body lacks the core, its url or its token"))
+		s.refuse(w, report.Errorf(report.ControlBadRequest, "the body lacks the core, its url or its token"))
 		return
 	}
 	if p.RootPEM != "" {
 		if _, err := parseRoot([]byte(p.RootPEM)); err != nil {
-			refuse(w, report.Errorf(report.ControlBadRequest, "the root in the body can't be used: %s", err))
+			s.refuse(w, report.Errorf(report.ControlBadRequest, "the root in the body can't be used: %s", err))
 			return
 		}
 	}
 	var out joinAnswer
 	out.Core, out.Machine, out.Token = s.o.Core, self.Machine, rand.Text()
 	if out.VAPID.Public, out.VAPID.Private, err = s.o.Push.Keys(); err != nil {
-		refuse(w, err)
+		s.refuse(w, err)
 		return
 	}
 	// The call ends when the joining core gives up, or this one stops.
@@ -433,12 +490,12 @@ func (s *Service) serveJoin(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	defer context.AfterFunc(s.running, cancel)()
 	if err := callBack(ctx, self, p); err != nil {
-		refuse(w, err)
+		s.refuse(w, err)
 		return
 	}
 	p.Accepts, p.Linked = hashToken(out.Token), s.o.Now()
 	if err := s.keep(ctx, code, p); err != nil {
-		refuse(w, err)
+		s.refuse(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -449,7 +506,7 @@ func (s *Service) serveJoin(w http.ResponseWriter, r *http.Request) {
 
 // take accepts the code in a join from client for the time until done is
 // called, or says why not. A wrong code counts against the client, and is
-// told nothing else.
+// told nothing else, this core's name included.
 func (s *Service) take(in joinRequest, client string) (code *codeState, done func(), err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -457,14 +514,23 @@ func (s *Service) take(in joinRequest, client string) (code *codeState, done fun
 	if !ok || code.linked || s.o.Now().After(code.expires) {
 		s.tries.Fail(client)
 		return nil, nil, report.Errorf(report.LinkCodeInvalid, "That link is wrong, has been used or has expired.").
-			Step("Get a new one on "+s.name()+":", "nearhost link")
+			Step("Get a new one on the other machine:", "nearhost link")
 	}
 	if in.Core == s.o.Core {
 		return nil, nil, report.Errorf(report.LinkSameCore, "The link is from this same core: there is no other to link with.").
 			Then("Run the command on the other machine.")
 	}
-	done, err = s.begin()
-	return code, done, err
+	end, err := s.begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	code.joining = true
+	return code, func() {
+		s.mu.Lock()
+		code.joining = false
+		s.mu.Unlock()
+		end()
+	}, nil
 }
 
 // keep saves p as the core that joined this one with code, unless ctx has
@@ -482,7 +548,7 @@ func (s *Service) keep(ctx context.Context, code *codeState, p Peer) error {
 		return report.Errorf(report.Unexpected, "%s could not save the link, so the two cores aren't linked.", s.name()).
 			Because("%s", err).Wrap(err)
 	}
-	code.linked, code.machine, s.seen = true, p.Machine, p.Linked
+	code.linked, code.machine, s.usedFor, s.seen = true, p.Machine, code, p.Linked
 	return nil
 }
 
@@ -528,10 +594,51 @@ func callBack(ctx context.Context, self Self, p Peer) error {
 	return nil
 }
 
-// refuse answers with err as problem details.
-func refuse(w http.ResponseWriter, err error) {
+// refuse answers with err as problem details. What only this core's user can
+// put right is logged here, and the other core is told no more than that: the
+// reason may name this machine's files.
+func (s *Service) refuse(w http.ResponseWriter, err error) {
 	if errors.Is(err, context.Canceled) {
 		err = report.Errorf(report.Interrupted, "The join was given up.")
 	}
-	report.WriteProblem(w, report.From(err), nil)
+	m, ok := report.As(err)
+	code, says := report.Unexpected, "The other core could not do that."
+	if ok {
+		code = m.Code
+	}
+	switch code {
+	case report.CAUnreadable:
+		says = "The other core can't read its root certificate."
+	case report.LinkFile:
+		says = "The other core can't use the file that holds its link."
+	case report.NotifyPushFile:
+		says = "The other core can't use the file that holds its push keys."
+	case report.Unexpected:
+		if ok {
+			says = m.Title // one that this package's caller or keep wrote
+		}
+	default:
+		report.WriteProblem(w, m, nil)
+		return
+	}
+	s.log(report.From(err))
+	report.WriteProblem(w, report.Errorf(code, "%s", says).Then("Its log, on that machine, says why."), nil)
+}
+
+// logAgain is how long the same message isn't logged again for: anyone on the
+// network can have a core refuse.
+const logAgain = 10 * time.Minute
+
+// log logs m, unless it is the one logged last.
+func (s *Service) log(m *report.Message) {
+	text, now := report.LogText(m), s.o.Now()
+	s.logMu.Lock()
+	again := text == s.logged && now.Sub(s.loggedAt) < logAgain
+	if !again {
+		s.logged, s.loggedAt = text, now
+	}
+	s.logMu.Unlock()
+	if !again {
+		s.o.Log(m)
+	}
 }
