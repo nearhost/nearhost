@@ -38,7 +38,24 @@ func openLink(core string, eng *atomic.Pointer[engine.Engine], notes *notificati
 		// Released apps know this kind. The terminal's client asks every second
 		// anyway, and takes no notice of it.
 		Changed: func() { hub.Publish(control.Envelope{Kind: control.KindConfig}) },
+		Joined: func(machine, id string) {
+			name := "" // a core is joined only once it runs
+			if e := eng.Load(); e != nil {
+				name = e.MachineName()
+			}
+			notes.SendOwn(joinedNotification(cmp.Or(name, "this machine"), machine, id))
+		},
 	}), nil
+}
+
+// joinedNotification tells the user of this core, on the machine own, that the
+// one on machine used a code from it, which someone else may have had. Of the two
+// only this core tells, as they share a list.
+func joinedNotification(own, machine, id string) notify.Notification {
+	return notify.Notification{
+		ID: id, Event: notify.EventDevices, Title: cmp.Or(machine, "Another Nearhost") + " was linked", Link: "/machine",
+		Source: notify.Source{Name: own},
+	}
 }
 
 // linkMachines lists the machines this core knows, for the other core to tell

@@ -372,6 +372,9 @@ func (s *Service) loop(ctx context.Context, delay time.Duration) {
 		w.ask = w.ask || due
 		s.mu.Lock()
 		s.look() // a call may end a sleep before a check is due
+		if p, linked, err := s.o.File.Peer(); due && err == nil && linked && s.running.Err() == nil {
+			s.tellJoined(p)
+		}
 		s.mu.Unlock()
 		s.tellOfLink() // someone may have changed the file
 		var err error

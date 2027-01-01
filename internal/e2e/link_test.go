@@ -337,6 +337,9 @@ func TestTwoLinkedCores(t *testing.T) {
 	leto.linkWith(mini)
 	letoTold("linked", true)
 	miniTold("linked", true)
+	// leto, whose code was used, tells of the link once, to its own devices. It has
+	// none until that is decided, so none of the pushes below is for it.
+	wantLinkTold(t, leto, mini)
 	const endpoint = "web.push.apple.com/the-phone"
 	token := leto.pairDevice("iPhone", "https://"+endpoint)
 	const fine = `^Link: \S+ \(answered (just now|\d+ seconds? ago), notifications in step\)$`
@@ -386,6 +389,8 @@ func TestTwoLinkedCores(t *testing.T) {
 		t.Errorf("the pushes are %q, want one for each alert: %q\nleto lists:\n%smini lists:\n%s", got, want, leto.listed(), mini.listed())
 	}
 
+	wantLinkTold(t, leto, mini) // and no other, with leto away and back
+
 	letoTold = leto.followLink() // it has started again since
 	secrets := append(leto.secrets(), mini.secrets()...)
 	if out, code := mini.run("unlink"); code != 0 || !strings.HasPrefix(out, "Unlinked from ") || strings.Contains(out, "Warning") {
@@ -403,6 +408,28 @@ func TestTwoLinkedCores(t *testing.T) {
 				t.Errorf("%s printed or logged a secret", n.host)
 			}
 		}
+	}
+}
+
+// wantLinkTold waits until both cores list what first told of their link, which
+// mini does as leto's, and checks that there is one.
+func wantLinkTold(t *testing.T, leto, mini *networked) {
+	t.Helper()
+	told := func(n *networked) (of []notify.Seen) {
+		for _, l := range n.notifications() {
+			if l.Event == notify.EventDevices && strings.HasSuffix(l.Title, " was linked") {
+				of = append(of, l)
+			}
+		}
+		return of
+	}
+	testutil.WaitUntil(t, coreWait, func() bool {
+		own, shared := told(leto), told(mini)
+		return len(own) > 0 && own[0].Reason == notify.ReasonNoDevices && len(shared) > 0
+	}, "the link to be told of")
+	own, shared := told(leto), told(mini)
+	if len(own) != 1 || own[0].From != "" || len(shared) != 1 || shared[0].From == "" || shared[0].ID != own[0].ID {
+		t.Errorf("leto lists %+v, and mini %+v, want the one that leto sent", own, shared)
 	}
 }
 

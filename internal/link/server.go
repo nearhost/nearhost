@@ -67,6 +67,13 @@ type Options struct {
 	Self func() (Self, error)
 	// Log takes what is wrong on this core that the other one isn't told.
 	Log func(*report.Message)
+	// Joined, when set, is told once of a core that joined this one with a code:
+	// the name of its machine, which is "" when it has none but its address, and
+	// an ID to tell the user with. It is called once that core has saved its half,
+	// as far as this one can know. A call that is made twice, as when that it was
+	// made couldn't be saved, has the same ID. It is called with a lock held, so
+	// it must not use the service, nor take long.
+	Joined func(machine, id string)
 	// Changed, when set, is told that this core is linked with another core than
 	// before, or with none any more, once that is saved and in force. So it is
 	// when an Unlink failed but has dropped the devices' subscriptions. It may
@@ -486,6 +493,7 @@ func (s *Service) called(r *http.Request, itself, leaves bool) (Peer, error) {
 		return Peer{}, notLinked()
 	}
 	if itself {
+		p = s.tellJoined(p) // it calls, so it has saved its half
 		s.heard()
 		s.how.calls(s.clock())
 		if !leaves {
@@ -662,7 +670,7 @@ func (s *Service) serveJoin(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, err)
 		return
 	}
-	p.Accepts, p.Linked = hashToken(out.Token), s.clock()
+	p.Accepts, p.Linked, p.Tell = hashToken(out.Token), s.clock(), rand.Text()
 	if err := s.keep(ctx, code, p); err != nil {
 		s.refuse(w, err)
 		return
@@ -723,6 +731,27 @@ func (s *Service) keep(ctx context.Context, code *codeState, p Peer) error {
 	// That core has yet to save its half. It calls once it has.
 	s.run(syncEvery)
 	return nil
+}
+
+// tellJoined tells Joined of p, which was read since s.mu was taken, if it has
+// yet to be, and returns p as it then is. The core that joined ends the link at
+// once if it can't save its half, and that is no link to tell of. So this waits
+// for its first call, but no longer than until the first check: one that stays
+// quiet may have used a code that it shouldn't have. The caller holds s.mu.
+func (s *Service) tellJoined(p Peer) Peer {
+	if p.Tell == "" {
+		return p
+	}
+	if s.o.Joined != nil {
+		s.o.Joined(alertName(p.Machine, p.URL, ""), p.Tell)
+	}
+	told := p
+	told.Tell = ""
+	if err := s.o.File.Save(told); err != nil {
+		s.log(report.Warnf(report.LinkFile, "Nearhost could not save that it told you of the link with %s.", p.Machine).Because("%s", err).Wrap(err))
+		return p
+	}
+	return told
 }
 
 // callBackLimit bounds the call back to a joining core. It is shorter than

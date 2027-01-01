@@ -2483,7 +2483,7 @@ export interface components {
          * @description A row of Nearhost's own events, which a device can turn off: something
          *     waits for the user's answer; an agent opened a port or showed a
          *     document; a project was added; a project or server failed or
-         *     recovered; a device was paired.
+         *     recovered; a device was paired, or another core linked.
          * @enum {string}
          */
         NotificationEvent: "requests" | "opened" | "projects" | "problems" | "devices";
