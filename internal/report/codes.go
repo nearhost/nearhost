@@ -268,6 +268,14 @@ const (
 	NotifyPushOff              Code = "notify.push-off"
 	NotifyTokenMade            Code = "notify.token-made"
 	NotifySocketsUnreadable    Code = "notify.sockets-unreadable"
+	LinkExists                 Code = "link.exists"
+	LinkNone                   Code = "link.none"
+	LinkCodeInvalid            Code = "link.code-invalid"
+	LinkUnreachable            Code = "link.unreachable"
+	LinkCertificate            Code = "link.certificate"
+	LinkRefused                Code = "link.refused"
+	LinkSameCore               Code = "link.same-core"
+	LinkFile                   Code = "link.file"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -566,6 +574,14 @@ var catalogRows = []catalogRow{
 	{NotifyPushOff, Warning, 0, "A device has subscribed to notifications, and networked mode is off, so none is pushed to it."},
 	{NotifyTokenMade, Info, 0, "A token that sends notifications was made, and is shown only this once."},
 	{NotifySocketsUnreadable, Error, 500, "nearhost notify could not read ~/.nearhost, where the sockets it sends to are."},
+	{LinkExists, Error, 409, "This core, or the other one, is already linked, and a core links to one other."},
+	{LinkNone, Error, 404, "The request is about the link to another core, and this core has none."},
+	{LinkCodeInvalid, Error, 400, "The link code is wrong, has been used or has expired."},
+	{LinkUnreachable, Error, 502, "Nearhost could not reach the other core over https."},
+	{LinkCertificate, Error, 502, "Nearhost could not verify the other core's certificate, so it sent nothing to it."},
+	{LinkRefused, Error, 502, "The other core refused a call, or answered something Nearhost could not use."},
+	{LinkSameCore, Error, 409, "The two cores to link are one and the same."},
+	{LinkFile, Error, 500, "Nearhost could not read or understand link.json, which holds the link to another core, so it left the file as it is."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is a different release from this copy."},

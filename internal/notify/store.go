@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nearhost/nearhost/internal/config"
 )
 
 // The history holds MaxRecords records, none older than MaxAge. A client that
@@ -195,7 +197,7 @@ func (s *Store) commit(records []Notification) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	if err := writePrivate(s.path, append(data, '\n')); err != nil {
+	if err := config.WritePrivate(s.path, append(data, '\n')); err != nil {
 		return err
 	}
 	s.unsaved = false

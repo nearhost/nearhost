@@ -1327,6 +1327,54 @@
       "summary": "nearhost notify could not read ~/.nearhost, where the sockets it sends to are."
     },
     {
+      "code": "link.exists",
+      "level": "error",
+      "status": 409,
+      "summary": "This core, or the other one, is already linked, and a core links to one other."
+    },
+    {
+      "code": "link.none",
+      "level": "error",
+      "status": 404,
+      "summary": "The request is about the link to another core, and this core has none."
+    },
+    {
+      "code": "link.code-invalid",
+      "level": "error",
+      "status": 400,
+      "summary": "The link code is wrong, has been used or has expired."
+    },
+    {
+      "code": "link.unreachable",
+      "level": "error",
+      "status": 502,
+      "summary": "Nearhost could not reach the other core over https."
+    },
+    {
+      "code": "link.certificate",
+      "level": "error",
+      "status": 502,
+      "summary": "Nearhost could not verify the other core's certificate, so it sent nothing to it."
+    },
+    {
+      "code": "link.refused",
+      "level": "error",
+      "status": 502,
+      "summary": "The other core refused a call, or answered something Nearhost could not use."
+    },
+    {
+      "code": "link.same-core",
+      "level": "error",
+      "status": 409,
+      "summary": "The two cores to link are one and the same."
+    },
+    {
+      "code": "link.file",
+      "level": "error",
+      "status": 500,
+      "summary": "Nearhost could not read or understand link.json, which holds the link to another core, so it left the file as it is."
+    },
+    {
       "code": "doctor.not-checked",
       "level": "info",
       "summary": "nearhost doctor could not run a check, and says what it did not check."
