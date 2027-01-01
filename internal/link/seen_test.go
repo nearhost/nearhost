@@ -311,7 +311,7 @@ func TestHelloThatOutlivesTheLink(t *testing.T) {
 // A record that claims to be leto's own is pushed as leto has it, and once leto
 // has it no more, with nothing to open.
 func TestPushRouteKnowsItsOwnRecords(t *testing.T) {
-	_, leto, mini := linkedCores(t, time.Hour)
+	_, leto, mini := linkedCores(t, 20*time.Millisecond) // a record that comes after the State waits for a check
 	leto.ask("l1", "leto") // no device has it yet
 	leto.pair("phone")
 	inStep(t, leto, mini)
