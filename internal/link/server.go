@@ -277,10 +277,7 @@ func (s *Service) tell(p Peer) bool {
 		return false
 	}
 	err = c.Call(s.running, http.MethodPost, Prefix+"/unlink", struct{}{}, nil)
-	if m, ok := report.As(err); ok && m.Code == report.ProxyAPISignIn {
-		return true // it doesn't know the token: it had no such link
-	}
-	return err == nil
+	return err == nil || isDisowned(err) // it had no such link
 }
 
 // dropShared drops what the files hold of another core, and writes none that
@@ -296,6 +293,10 @@ func (s *Service) dropShared() error {
 // else a core comes to hold of the other must go here. The link goes last, so
 // that when something fails there is still one to end. The caller holds s.mu.
 func (s *Service) forget() error {
+	alert := s.watch.Alert
+	if p, linked, err := s.o.File.Peer(); err == nil && linked {
+		alert = s.watchOf(p).Alert
+	}
 	err := s.dropShared()
 	if err == nil {
 		err = s.o.File.Clear()
@@ -305,6 +306,7 @@ func (s *Service) forget() error {
 		return err
 	}
 	s.halt()
+	s.endAlert(alert)
 	s.seen, s.usedFor = time.Time{}, nil
 	s.lost, s.missed = false, 0
 	s.watch, s.watchFor, s.unsaved, s.disowned = Watch{}, "", false, false
@@ -407,9 +409,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.refuse(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path))
 }
 
-// notLinked is the error for a caller without the link token.
+// notLinked is the error for a caller without the link token. Its code is the
+// link's alone, as the caller goes by it: see isDisowned.
 func notLinked() error {
-	return report.Errorf(report.ProxyAPISignIn, "Only the core linked with this one can ask for this.")
+	return report.Errorf(report.LinkNotLinked, "Only the core linked with this one can ask for this.")
 }
 
 // called returns the other core if r has the token it calls with, and notes

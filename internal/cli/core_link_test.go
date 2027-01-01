@@ -572,12 +572,22 @@ func TestCoreLeavesOneThatHangs(t *testing.T) {
 	u := newUpRun(t, &config.Config{})
 	u.noHosts = true
 	mini := linkToMini(t)
-	mini.hang.Store(true)
 	u.startDaemon("--started-by", "detached")
 	u.waitForLog("Nothing is being served.\n")
+	mini.hang.Store(true)
+	done := u.done
+	began := time.Now()
 	u.cancel()
+	err := <-done
+	took := time.Since(began)
+	done <- err // for exited
 	if err := u.exited(); err != nil {
 		t.Fatalf("daemon returned %v; log:\n%s", err, u.coreLog())
+	}
+	// One call to mini is cut short after a second. A call with the time that
+	// calls otherwise have would take 5.
+	if took > 4*time.Second {
+		t.Errorf("the shutdown took %v", took)
 	}
 	mini.want(t, false)
 }
@@ -611,7 +621,7 @@ func TestLinkWatchIsKept(t *testing.T) {
 // The other core answers, but knows of no link.
 func TestLinkInfoSaysThatTheOtherCoreHasNoLink(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		report.WriteProblemStatus(w, report.Errorf(report.ProxyAPISignIn, "Sign in."), http.StatusUnauthorized, nil)
+		report.WriteProblem(w, report.Errorf(report.LinkNotLinked, "Not linked."), nil)
 	}))
 	t.Cleanup(srv.Close)
 	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
@@ -624,7 +634,7 @@ func TestLinkInfoSaysThatTheOtherCoreHasNoLink(t *testing.T) {
 		info, err = o.LinkInfo()
 		return err == nil && info.Problem != ""
 	}, "a problem")
-	if !info.Linked || !strings.Contains(info.Problem, "mini") || !strings.Contains(info.Problem, "isn't linked with this one") || !strings.Contains(info.Problem, "nearhost unlink") || strings.Contains(info.Problem, srv.URL) {
+	if !info.Linked || !strings.Contains(info.Problem, "mini") || !strings.Contains(info.Problem, "isn't linked with this one any more") || !strings.Contains(info.Problem, "nearhost unlink") || strings.Contains(info.Problem, srv.URL) {
 		t.Errorf("LinkInfo = %+v", info)
 	}
 }

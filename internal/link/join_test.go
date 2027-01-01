@@ -1210,6 +1210,23 @@ func (k *testCore) unlinkWith(token string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
+// Only the link's own refusal says that the other core holds no link. Its API
+// turns every unknown caller away.
+func TestUnlinkTold(t *testing.T) {
+	for code, want := range map[report.Code]bool{report.LinkNotLinked: true, report.ProxyAPISignIn: false} {
+		t.Run(string(code), func(t *testing.T) {
+			_, leto, mini := watched(t)
+			leto.setBefore(func(w http.ResponseWriter, _ *http.Request) bool {
+				report.WriteProblemStatus(w, report.Errorf(code, "No."), http.StatusUnauthorized, nil)
+				return true
+			})
+			if told, err := mini.s.Unlink(); err != nil || told != want {
+				t.Errorf("Unlink = %v, %v, want told %v", told, err, want)
+			}
+		})
+	}
+}
+
 // While a core is being linked it can't say that it has no such link, as it
 // may save one yet.
 func TestUnlinkWhileTheOtherIsLinking(t *testing.T) {

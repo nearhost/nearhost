@@ -42,9 +42,7 @@ func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
 	case !s.still(p):
 	case there:
 		s.heard()
-		if m, ok := report.As(err); ok && m.Code == report.ProxyAPISignIn {
-			s.since, s.disowned = s.clock(), true
-		}
+		s.disowned = isDisowned(err)
 	default:
 		s.lost = true
 	}
@@ -60,6 +58,14 @@ func isThere(err error) bool {
 	}
 	m, ok := report.As(err)
 	return ok && !slices.Contains([]report.Code{report.LinkUnreachable, report.LinkCertificate, report.LinkRefused, report.LinkFile}, m.Code)
+}
+
+// isDisowned reports whether err is the other core saying that it isn't linked
+// with this one. A core that refuses for any other reason hasn't said that: its
+// API turns every caller away that it doesn't know, link or none.
+func isDisowned(err error) bool {
+	m, ok := report.As(err)
+	return ok && m.Code == report.LinkNotLinked
 }
 
 // checked counts a check of the other core that has just been made, and returns

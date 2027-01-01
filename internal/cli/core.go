@@ -354,7 +354,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// The API is cleared before the control server closes, so no /api
 	// request reaches a closed server. The link goes after it: to the API
 	// alone the other core's token is no credential, and that core would take
-	// the refusal for a link that has ended.
+	// the refusal for an answer of one that stays.
 	closeControl := sync.OnceFunc(func() {
 		proxy.SetSender(nil)
 		setAPI(nil)

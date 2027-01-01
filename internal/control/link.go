@@ -2,9 +2,10 @@ package control
 
 import (
 	"context"
-	"github.com/nearhost/nearhost/internal/report"
 	"net/http"
 	"time"
+
+	"github.com/nearhost/nearhost/internal/report"
 )
 
 // LinkCode is a link that has another core join this one.

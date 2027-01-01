@@ -43,7 +43,7 @@ type Peer struct {
 // Watch is what a core that starts again must still know of how the other one
 // went: see watch.go.
 type Watch struct {
-	Told    bool      `json:"told,omitempty"`     // the user was told that it can't be reached, and not yet that it can again
+	Alert   string    `json:"alert,omitempty"`    // the ID of what told the user that it can't be reached, until they are told that it can again
 	Left    time.Time `json:"left,omitzero"`      // when it said that it was leaving; zero once it has come back
 	ForGood bool      `json:"for_good,omitempty"` // it was stopped, and not for a restart
 	Run     string    `json:"run,omitempty"`      // which of its runs said so

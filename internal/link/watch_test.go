@@ -12,6 +12,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/notify"
+	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -107,7 +108,7 @@ func TestWatchTellsOnceEachWay(t *testing.T) {
 		t.Errorf("the body is %q, want %q", n.Body, want)
 	}
 	leto.comeBack(c)
-	eventually(t, "mini tells that leto is back", func() bool { return !mini.watch().Told })
+	eventually(t, "mini tells that leto is back", func() bool { return mini.watch().Alert == "" })
 	c.pass(10*time.Minute, leto)
 	mini.wantTold("once it is back", miniLost, miniBack)
 	eventually(t, "both are pushed", func() bool { return len(mini.pushed()) >= 2 })
@@ -259,7 +260,7 @@ func TestWatchOutlivesARestart(t *testing.T) {
 		c.pass(10*time.Minute, leto)
 		mini.wantTold("after its restart", miniLost)
 		leto.comeBack(c)
-		eventually(t, "mini tells that leto is back", func() bool { return !mini.watch().Told })
+		eventually(t, "mini tells that leto is back", func() bool { return mini.watch().Alert == "" })
 		mini.wantTold("once it is back", miniLost, miniBack)
 	})
 	t.Run("left for good", func(t *testing.T) {
@@ -354,32 +355,205 @@ func TestWatchEndsWithTheLink(t *testing.T) {
 	}
 }
 
-// answers has k answer every link call with a problem, as if by its core.
-func (k *testCore) answers(m *report.Message) {
-	k.setBefore(func(w http.ResponseWriter, r *http.Request) bool {
-		report.WriteProblem(w, m, nil)
-		return true
+// wantAlert checks the body of the newest thing that k told of leto.
+func (k *testCore) wantAlert(when string, holds string, not ...string) {
+	k.t.Helper()
+	n, ok := k.store.Latest(notify.Source{Kind: notify.FromNearhost, Name: "mini"}, "", "link:core-leto")
+	if !ok || !strings.Contains(n.Body, holds) {
+		k.t.Errorf("%s: the body is %q, want it to hold %q", when, n.Body, holds)
+	}
+	for _, s := range not {
+		if strings.Contains(n.Body, s) {
+			k.t.Errorf("%s: the body is %q, and holds %q", when, n.Body, s)
+		}
+	}
+}
+
+// A refusal is no answer: one alert comes after 3 minutes, and says so if the
+// other core itself said that it has no such link.
+func TestWatchRefused(t *testing.T) {
+	const notLinkedAnyMore, ordinary = "it isn't linked with mini any more. Run `nearhost unlink` on mini", "may not arrive until it is back"
+	refused := func(t *testing.T, c *testCores, leto, mini *testCore, disowned bool) {
+		t.Helper()
+		c.pass(3*time.Minute-time.Second, leto)
+		mini.wantTold("refused for 2:59")
+		c.pass(time.Second, leto)
+		mini.wantTold("refused for 3:00", miniLost)
+		if mini.s.Disowned() != disowned {
+			t.Errorf("Disowned = %v", !disowned)
+		}
+		if disowned {
+			mini.wantAlert("refused", notLinkedAnyMore, ordinary)
+		} else {
+			mini.wantAlert("refused", ordinary, "nearhost unlink")
+		}
+		c.pass(10*time.Minute, leto)
+		mini.wantTold("refused for longer", miniLost)
+	}
+	back := func(t *testing.T, c *testCores, mini *testCore) {
+		t.Helper()
+		eventually(t, "mini tells that leto is back", func() bool { return mini.watch().Alert == "" })
+		mini.wantTold("once it answers", miniLost, miniBack)
+		if mini.s.Disowned() {
+			t.Error("leto is still taken for one without the link")
+		}
+	}
+	t.Run("it was reset", func(t *testing.T) {
+		c, leto, mini := watched(t)
+		leto.close()
+		held, err := os.ReadFile(leto.linkPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(leto.linkPath); err != nil {
+			t.Fatal(err)
+		}
+		leto.open(c, "leto")
+		leto.start()
+		refused(t, c, leto, mini, true)
+		leto.close()
+		if err := os.WriteFile(leto.linkPath, held, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		leto.open(c, "leto")
+		leto.start()
+		back(t, c, mini)
+	})
+	t.Run("it unlinked while this one was off", func(t *testing.T) {
+		c, leto, mini := watched(t)
+		mini.close()
+		c.cut.Store(true)
+		if told, err := leto.s.Unlink(); err != nil || told {
+			t.Fatalf("Unlink = %v, %v", told, err)
+		}
+		mini.open(c, "mini")
+		c.cut.Store(false)
+		mini.start()
+		refused(t, c, leto, mini, true)
+	})
+	t.Run("the gate of its API", func(t *testing.T) {
+		c, leto, mini := watched(t)
+		leto.close()
+		// As a release without link routes has it.
+		old := &proxy.Home{NetworkHost: "nearhost.hera.example.dev"}
+		leto.setBefore(func(w http.ResponseWriter, r *http.Request) bool {
+			if err := old.ServeHTTP(w, r, nil); err != nil {
+				t.Error(err)
+			}
+			return true
+		})
+		refused(t, c, leto, mini, false)
+		leto.setBefore(nil)
+		leto.comeBack(c)
+		back(t, c, mini)
+	})
+	t.Run("the gate after it was reset", func(t *testing.T) {
+		c, leto, mini := watched(t)
+		leto.close()
+		code := report.LinkNotLinked
+		leto.setBefore(func(w http.ResponseWriter, _ *http.Request) bool {
+			leto.mu.Lock()
+			defer leto.mu.Unlock()
+			report.WriteProblemStatus(w, report.Errorf(code, "No."), http.StatusUnauthorized, nil)
+			return true
+		})
+		c.checks(leto)
+		if !mini.s.Disowned() {
+			t.Error("leto isn't taken for one without the link")
+		}
+		leto.mu.Lock()
+		code = report.ProxyAPISignIn
+		leto.mu.Unlock()
+		refused(t, c, leto, mini, false)
 	})
 }
 
-func TestWatchWhatAnswers(t *testing.T) {
-	t.Run("it has no such link", func(t *testing.T) {
-		c, leto, mini := watched(t)
-		leto.close() // and so calls no more
-		leto.answers(notLinked().(*report.Message))
-		c.pass(10*time.Minute, leto)
-		mini.wantTold("while it says so")
-		if !mini.s.Disowned() {
-			t.Error("nothing says that leto isn't linked any more")
+// What is not to be told any more is not pushed any more either.
+func TestWatchEndsThePushOfItsAlert(t *testing.T) {
+	for what, end := range map[string]func(t *testing.T, mini *testCore, token string){
+		"turned off": func(t *testing.T, mini *testCore, _ string) {
+			if err := mini.s.SetWatch(false); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unlinked here": func(t *testing.T, mini *testCore, _ string) {
+			if _, err := mini.s.Unlink(); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unlinked there": func(t *testing.T, mini *testCore, token string) {
+			if status, body := mini.unlinkWith(token); status != http.StatusNoContent {
+				t.Fatalf("POST /unlink = %d %s", status, body)
+			}
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			c, leto, mini := watched(t)
+			if err := mini.s.Subscribe("watch", subAt(t, pushBase+"watch"), true); err != nil {
+				t.Fatal(err)
+			}
+			mini.mu.Lock()
+			mini.shared.paired = []string{"watch"}
+			mini.mu.Unlock()
+			mini.setOnPush(cannotPush)
+			token := leto.peer().Token
+			leto.close()
+			leto.setBefore(func(http.ResponseWriter, *http.Request) bool { panic(http.ErrAbortHandler) })
+			c.pass(3*time.Minute, leto)
+			mini.wantTold("before", miniLost)
+			id := mini.watch().Alert
+			eventually(t, "it is pushed in vain", func() bool { return slices.Contains(mini.tried(), "watch "+id) })
+			if !mini.has(id, notify.ReasonPending) {
+				t.Fatal("it is not tried again")
+			}
+			ended := time.Now()
+			end(t, mini, token)
+			eventually(t, "it is pushed no more", func() bool { return mini.has(id, notify.ReasonPushFailed) })
+			// The first retry, which finds no device once the keys have gone, comes later.
+			if took := time.Since(ended); took > 3*time.Second {
+				t.Errorf("that took %v", took)
+			}
+		})
+	}
+}
+
+// A core without a name for its machine is known by its address, which an alert
+// doesn't hold.
+func TestWatchNamesNoAddress(t *testing.T) {
+	c, leto, mini := watched(t)
+	host := strings.TrimPrefix(leto.url, "https://")
+	mini.setSelf(func(s *Self) { s.Machine = strings.TrimPrefix(s.URL, "https://") })
+	for _, name := range []string{host, strings.Split(host, ":")[0], ""} {
+		p := Peer{Core: "core-leto", Machine: machineName(name, leto.url), URL: leto.url}
+		if got := alertName(p.Machine, p.URL, "the other core"); got != "the other core" {
+			t.Errorf("for the name %q it says %q", name, got)
 		}
-		// That it then dies is told all the same.
-		c.cut.Store(true)
-		c.pass(3*time.Minute, leto)
-		mini.wantTold("once it is down", miniLost)
-		leto.setBefore(nil)
-		leto.comeBack(c)
-		eventually(t, "it is linked after all", func() bool { return !mini.s.Disowned() && !mini.watch().Told })
-	})
+	}
+	long := "https://nearhost." + strings.Repeat("a", 60) + ".example.dev:6327"
+	if got := alertName(machineName(strings.TrimPrefix(long, "https://"), long), long, "the other core"); got != "the other core" {
+		t.Errorf("for a long address it says %q", got)
+	}
+	if got := alertName("leto", leto.url, "the other core"); got != "leto" {
+		t.Errorf("for leto it says %q", got)
+	}
+	// As link.json has it, until the next State.
+	mini.close()
+	p := mini.peer()
+	p.Machine = host
+	if err := OpenFile(mini.linkPath).Save(p); err != nil {
+		t.Fatal(err)
+	}
+	leto.close()
+	mini.open(c, "mini")
+	c.cut.Store(true)
+	mini.start()
+	c.pass(3*time.Minute, leto)
+	mini.setSelf(func(s *Self) { s.Machine = "mini" }) // told goes by it
+	mini.wantTold("without names", "high mini can't reach the other core link:core-leto")
+	mini.wantAlert("without names", "Alerts sent to the other core may not", "127.0.0.1")
+}
+
+func TestWatchWhatAnswers(t *testing.T) {
 	for what, before := range map[string]func(http.ResponseWriter, *http.Request) bool{
 		"a proxy before it": func(w http.ResponseWriter, _ *http.Request) bool {
 			w.WriteHeader(http.StatusBadGateway)
@@ -419,7 +593,7 @@ func TestWatchWhatAnswers(t *testing.T) {
 			mini.looks(3)
 			c.ahead.Add(int64(time.Minute))
 		}
-		eventually(t, "mini tells it", func() bool { return mini.watch().Told })
+		eventually(t, "mini tells it", func() bool { return mini.watch().Alert != "" })
 		mini.wantTold("with another certificate", miniLost)
 	})
 }
@@ -543,9 +717,9 @@ func TestWatchThatIsNotSaved(t *testing.T) {
 	setWrite(func(string, []byte) error { return os.ErrPermission })
 	c.pass(5*time.Minute, leto)
 	mini.wantTold("unsaved", miniLost)
-	if mini.watch().Told {
+	if mini.watch().Alert != "" {
 		t.Fatal("it was saved")
 	}
 	setWrite(config.WritePrivate)
-	eventually(t, "it is saved", func() bool { return mini.watch().Told })
+	eventually(t, "it is saved", func() bool { return mini.watch().Alert != "" })
 }

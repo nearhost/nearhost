@@ -142,7 +142,7 @@ func (o *coreOps) LinkInfo() (control.LinkInfo, error) {
 	info := control.LinkInfo{Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen, Watch: !p.Unwatched}
 	switch {
 	case o.notes.link.Disowned():
-		info.Problem = "The Nearhost on " + p.Machine + " says that it isn't linked with this one, so the two share nothing. " +
+		info.Problem = "The Nearhost on " + p.Machine + " says that it isn't linked with this one any more, so the two share nothing. " +
 			"Run `nearhost unlink`, then link the two again."
 	case o.notes.link.KeysDiffer(p):
 		info.Problem = "This Nearhost and the one on " + p.Machine + " hold different push keys, so neither can send notifications to the other's devices. " +

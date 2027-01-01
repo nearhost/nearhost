@@ -2,9 +2,12 @@ package link
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/nearhost/nearhost/internal/notify"
@@ -57,7 +60,7 @@ func (w Watch) back(run string) Watch {
 	if run != "" && run == w.Run {
 		return w
 	}
-	return Watch{Told: w.Told}
+	return Watch{Alert: w.Alert}
 }
 
 // clock is the time without the monotonic clock, which stops on some systems
@@ -128,13 +131,13 @@ func (s *Service) answered(p Peer, run string) {
 	s.since, s.disowned = s.clock(), false
 	w := s.watchOf(p)
 	now := w.back(run)
-	if w.Told {
+	if w.Alert != "" {
 		own, from := s.ownNames()
 		s.o.Notes.SendOwn(notify.Notification{
-			Event: notify.EventProblems, Title: fmt.Sprintf("%s can reach %s again", own, p.Machine), Priority: notify.Low,
+			Event: notify.EventProblems, Title: fmt.Sprintf("%s can reach %s again", own, otherName(p)), Priority: notify.Low,
 			Link: "/", Key: watchKey(p), Source: notify.Source{Name: from},
 		})
-		now.Told = false
+		now.Alert = ""
 	}
 	if now != w {
 		s.keepWatch(p, now)
@@ -154,14 +157,18 @@ func (s *Service) tellIfGone() {
 		return
 	}
 	w := s.watchOf(p)
-	if !p.Unwatched && !w.Told && now.Sub(s.since) >= goneAfter && !w.holds(now) {
+	if !p.Unwatched && w.Alert == "" && now.Sub(s.since) >= goneAfter && !w.holds(now) {
 		own, from := s.ownNames()
+		other, since := otherName(p), s.since.Local().Format("15:04 MST")
+		body := fmt.Sprintf("It hasn't answered since %s. Alerts sent to %s may not arrive until it is back.", since, other)
+		if s.disowned {
+			body = fmt.Sprintf("The two have shared nothing since %s: %s says that it isn't linked with %s any more. Run `nearhost unlink` on %s, then link the two again.", since, other, own, own)
+		}
+		w.Alert = rand.Text()
 		s.o.Notes.SendOwn(notify.Notification{
-			Event: notify.EventProblems, Title: fmt.Sprintf("%s can't reach %s", own, p.Machine), Priority: notify.High,
-			Body: fmt.Sprintf("It hasn't answered since %s. Alerts sent to %s may not arrive until it is back.", s.since.Local().Format("15:04 MST"), p.Machine),
-			Link: "/", Key: watchKey(p), Source: notify.Source{Name: from},
+			ID: w.Alert, Event: notify.EventProblems, Title: fmt.Sprintf("%s can't reach %s", own, other), Priority: notify.High,
+			Body: body, Link: "/", Key: watchKey(p), Source: notify.Source{Name: from},
 		})
-		w.Told = true
 		s.keepWatch(p, w)
 	} else if s.unsaved {
 		s.keepWatch(p, w)
@@ -172,23 +179,51 @@ func (s *Service) tellIfGone() {
 // it, so it must not change.
 func watchKey(p Peer) string { return "link:" + p.Core }
 
-// ownNames is this core's machine as the other core calls it, and as this one's
-// own notifications do, which the loop has listed by now.
+// endAlert stops the pushes of the alert called id, which nothing more is to be
+// told of, if there is one. The caller holds s.mu.
+func (s *Service) endAlert(id string) {
+	if id != "" {
+		s.o.Notes.End(id)
+	}
+}
+
+// otherName is what an alert calls the machine of p.
+func otherName(p Peer) string { return alertName(p.Machine, p.URL, "the other core") }
+
+// alertName is name, or otherwise when that is no more than the host in address:
+// a core that doesn't know its machine's name goes by that, and no alert is to
+// hold it.
+func alertName(name, address, otherwise string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return name
+	}
+	for _, host := range []string{u.Hostname(), u.Host} {
+		if host != "" && strings.EqualFold(name, machineName(host, "")) {
+			return otherwise
+		}
+	}
+	return name
+}
+
+// ownNames is this core's machine as an alert calls it, which is as the other
+// core does if that isn't by its address, and as this one's own notifications do,
+// which the loop has listed by now.
 func (s *Service) ownNames() (machine, source string) {
 	source = "this machine"
-	var own []Machine
 	if list := s.own.Load(); list != nil && len(*list) > 0 {
-		own, source = *list, (*list)[0].Name
+		source = (*list)[0].Name
 	}
-	if machine = s.host(own); machine == "" {
-		machine = source
+	self, err := s.o.Self()
+	if err != nil || self.Machine == "" {
+		return source, source
 	}
-	return machine, source
+	return alertName(machineName(self.Machine, self.URL), self.URL, source), source
 }
 
 // SetWatch sets whether this core's user is told when the other can't be reached.
-// Turned off, nothing more is told of what was told. Turned on, the other core is
-// tried from now on.
+// Turned off, nothing more is told of what was told, and what is still being
+// pushed of that ends. Turned on, the other core is tried from now on.
 func (s *Service) SetWatch(on bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -205,13 +240,15 @@ func (s *Service) SetWatch(on bool) error {
 		return nil
 	}
 	w := s.watchOf(p)
-	w.Told = false
+	alert := w.Alert
+	w.Alert = ""
 	p.Unwatched, p.Watch = !on, w
 	if err := s.o.File.Save(p); err != nil {
 		return report.Errorf(report.LinkFile, "Nearhost could not save that, so the other core is watched as before.").Because("%s", err).Wrap(err)
 	}
 	s.watch, s.unsaved = w, false
 	s.since = s.clock()
+	s.endAlert(alert)
 	return nil
 }
 
@@ -271,7 +308,7 @@ func (s *Service) serveLeaving(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.refuse(w, err)
 		return
 	}
-	s.keepWatch(p, Watch{Told: s.watchOf(p).Told, Left: s.clock().UTC(), ForGood: in.ForGood, Run: runOf(r)})
+	s.keepWatch(p, Watch{Alert: s.watchOf(p).Alert, Left: s.clock().UTC(), ForGood: in.ForGood, Run: runOf(r)})
 	w.WriteHeader(http.StatusNoContent)
 }
 
