@@ -111,7 +111,7 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"projects": all})
 		return
 	}
-	p, real, valid := pathQuery(w, r)
+	p, real, valid := s.pathQuery(w, r)
 	if !valid {
 		return
 	}
@@ -123,12 +123,9 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, found)
 }
 
-// pathQuery reads the path and real parameters, which must be absolute when
-// given. ok is false when they are not, and the request has been answered.
-func pathQuery(w http.ResponseWriter, r *http.Request) (p, real string, ok bool) {
-	o := origin(r)
-	p, real = serverPath(o, r.URL.Query().Get("path")), serverPath(o, r.URL.Query().Get("real"))
-	return p, real, absolutePaths(w, o, p, real)
+// pathQuery reads the path and real parameters, as projectPaths gives them.
+func (s *Server) pathQuery(w http.ResponseWriter, r *http.Request) (p, real string, ok bool) {
+	return s.projectPaths(w, origin(r), r.URL.Query().Get("path"), r.URL.Query().Get("real"))
 }
 
 // serverPath is v as a request from origin names it on origin's machine. A
@@ -150,21 +147,21 @@ func serverPath(origin, v string) string {
 	return remotepath.ToSFTP(v)
 }
 
-// absolutePaths answers the request with an error unless p is absolute, and
-// real too when given, on origin's machine.
-func absolutePaths(w http.ResponseWriter, origin, p, real string) bool {
-	if msg := badPath(origin, "path", p); msg != "" {
-		fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadPath, "%s", msg))
-		return false
+// projectPaths returns the paths to go by for path and real, the folder a
+// request from origin is about as the agent sent it, each as projectPath gives
+// it. real may be empty. ok is false when one can't be taken, and the request
+// has been answered. Every call for projects takes its paths here, and only
+// these may be opened, kept or compared.
+func (s *Server) projectPaths(w http.ResponseWriter, origin, path, real string) (p, q string, ok bool) {
+	p, problem := s.projectPath(origin, "path", path)
+	if problem == "" && real != "" {
+		q, problem = s.projectPath(origin, "real", real)
 	}
-	if real == "" {
-		return true
+	if problem != "" {
+		fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadPath, "%s", problem))
+		return "", "", false
 	}
-	if msg := badPath(origin, "real", real); msg != "" {
-		fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadPath, "%s", msg))
-		return false
-	}
-	return true
+	return p, q, true
 }
 
 // badPath is why v can't be the field called name of a request from
@@ -246,7 +243,7 @@ func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
 		noSuchCall(w, r)
 		return
 	}
-	p, real, ok := pathQuery(w, r)
+	p, real, ok := s.pathQuery(w, r)
 	if !ok {
 		return
 	}
@@ -356,8 +353,8 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &req) {
 		return
 	}
-	req.Path, req.Real = serverPath(origin(r), req.Path), serverPath(origin(r), req.Real)
-	if !absolutePaths(w, origin(r), req.Path, req.Real) {
+	var valid bool
+	if req.Path, req.Real, valid = s.projectPaths(w, origin(r), req.Path, req.Real); !valid {
 		return
 	}
 	switch {
@@ -432,8 +429,8 @@ func (s *Server) reload(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &req) {
 		return
 	}
-	req.Path, req.Real = serverPath(origin(r), req.Path), serverPath(origin(r), req.Real)
-	if !absolutePaths(w, origin(r), req.Path, req.Real) {
+	var valid bool
+	if req.Path, req.Real, valid = s.projectPaths(w, origin(r), req.Path, req.Real); !valid {
 		return
 	}
 	o := origin(r)

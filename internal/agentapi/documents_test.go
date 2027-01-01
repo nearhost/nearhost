@@ -988,18 +988,25 @@ func TestPlainDrivePath(t *testing.T) {
 
 // networkForms and deviceForms are spellings of Windows network and device
 // paths: plain, and ones that only cleaning or turning the slashes brings out.
+// driveForms look like some of those, but a drive comes first, so each is the
+// path beside it on that drive.
 var (
+	driveForms = map[string]string{
+		`C:/../\\h\s\p.md`: "C:/h/s/p.md", `C:\..\\h\s\p.md`: "C:/h/s/p.md", `C:/x/../..//h/s/p.md`: "C:/h/s/p.md",
+		`C:/./\\h\s\p.md`: "C:/h/s/p.md", `C:/x/..//y/p.md`: "C:/y/p.md", `C:\\x\p.md`: "C:/x/p.md", `C:\\\x\p.md`: "C:/x/p.md",
+		`C:/../\\?\UNC\h\s\p.md`: "C:/?/UNC/h/s/p.md", `C:/../\\.\UNC\h\s\p.md`: "C:/UNC/h/s/p.md",
+		`C:/../\\.\pipe\x.md`: "C:/pipe/x.md", `C:/../??/UNC/h/s/p.md`: "C:/??/UNC/h/s/p.md",
+	}
 	networkForms = []string{
 		`\\h\s\p.md`, `//h/s/p.md`, `\/h\s\p.md`, `///h/s/p.md`,
 		`\\?\UNC\h\s\p.md`, `\\?\unc\h\s\p.md`, `//?/UNC/h/s/p.md`,
-		`C:/../\\h\s\p.md`, `C:\..\\h\s\p.md`, `C:/x/../..//h/s/p.md`, `C:/./\\h\s\p.md`,
 		`/./\h\s\p.md`, `/.\\h\s\p.md`, `/x/../\h\s\p.md`, `/x/..//h/s/p.md`, `/../\h\s\p.md`,
-		`C:/../\\?\UNC\h\s\p.md`, `C:/../\\.\UNC\h\s\p.md`, `/./\?\UNC\h\s\p.md`,
+		`/./\?\UNC\h\s\p.md`,
 		`\??\UNC\h\s\p.md`, `/x/../??/UNC/h/s/p.md`,
 	}
 	deviceForms = []string{
 		`\\.\pipe\x.md`, `\\?\Volume{1}\x.md`, `\\?\1:\x.md`, `//./pipe/x.md`,
-		`C:/../\\.\pipe\x.md`, `/./\.\pipe\x.md`, `\??\C:\x.md`, `/x/../??/pipe/x.md`,
+		`/./\.\pipe\x.md`, `\??\C:\x.md`, `/x/../??/pipe/x.md`,
 	}
 )
 
@@ -1016,9 +1023,14 @@ func TestBadDocPathWindowsForms(t *testing.T) {
 			t.Errorf("docPath(%q) = %q, %q; want it to be absolute", v, p, msg)
 		}
 	}
+	for v, want := range driveForms {
+		if p, msg := docPath(true, "path", v); p != want || msg != "" {
+			t.Errorf("docPath(%q) = %q, %q; want %q", v, p, msg, want)
+		}
+	}
 	// What is judged is what is opened.
 	for v, want := range map[string]string{
-		`C:\x\..\y\p.md`: "C:/y/p.md", `c:/x//y\p.md`: "c:/x/y/p.md", `C:\\x\p.md`: "C:/x/p.md", `C:/../x/p.md`: "C:/x/p.md",
+		`C:\x\..\y\p.md`: "C:/y/p.md", `c:/x//y\p.md`: "c:/x/y/p.md", `C:/../x/p.md`: "C:/x/p.md",
 		`D:\`: "D:/", `D:/`: "D:/", `\\?\C:\x\p.md`: "C:/x/p.md", `/srv/app/p.md`: "/srv/app/p.md", `\srv\p.md`: "/srv/p.md", "/": "/",
 	} {
 		if p, msg := docPath(true, "path", v); p != want || msg != "" {
@@ -1066,6 +1078,16 @@ func TestNetworkPathsAreNeverOpened(t *testing.T) {
 	}
 	if got := media.ms.resolves; len(got) != 1 || !slices.Equal(got[0], []string{"C:/y/a.png"}) {
 		t.Errorf("looked for the file at %q", got)
+	}
+	// A server's path isn't for Windows to read, so a backslash stays.
+	docs.sh.resolves, media.ms.resolves = nil, nil
+	call(t, docs.remote, "POST", "/v1/documents", `{"path": "/srv/a\\b.md", "root": "/srv", "requester": "claude-code"}`)
+	call(t, media.remote, "POST", "/v1/media", mediaBody("claude-code", "", `/srv/a\b.png`))
+	if got := docs.sh.resolves; len(got) != 1 || got[0] != [2]string{`/srv/a\b.md`, "/srv"} {
+		t.Errorf("looked on the server for the document at %q", got)
+	}
+	if got := media.ms.resolves; len(got) != 1 || !slices.Equal(got[0], []string{`/srv/a\b.png`}) {
+		t.Errorf("looked on the server for the file at %q", got)
 	}
 }
 
