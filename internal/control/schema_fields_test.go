@@ -103,7 +103,7 @@ var goTypes = map[string]reflect.Type{
 	"ReadBody":            reflect.TypeFor[ReadBody](),
 	"PresenceBody":        reflect.TypeFor[PresenceBody](),
 	"PushInfo":            reflect.TypeFor[PushInfo](),
-	"PushSubscription":    reflect.TypeFor[notify.Subscription](),
+	"PushSubscription":    reflect.TypeFor[SubscriptionBody](),
 	"PushSettings":        reflect.TypeFor[notify.Settings](),
 	"PushMute":            reflect.TypeFor[notify.Mute](),
 	"PushResult":          reflect.TypeFor[notify.Result](),
@@ -112,6 +112,11 @@ var goTypes = map[string]reflect.Type{
 	"NotifyToken":         reflect.TypeFor[NotifyToken](),
 	"NotifyTokenBody":     reflect.TypeFor[NotifyTokenBody](),
 	"NewNotifyToken":      reflect.TypeFor[NewNotifyToken](),
+	"LinkCode":            reflect.TypeFor[LinkCode](),
+	"LinkCodeState":       reflect.TypeFor[LinkCodeState](),
+	"LinkBody":            reflect.TypeFor[LinkBody](),
+	"LinkInfo":            reflect.TypeFor[LinkInfo](),
+	"Unlinked":            reflect.TypeFor[Unlinked](),
 }
 
 // neverNull lists the lists the core always sends as [] when empty, so that

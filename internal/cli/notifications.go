@@ -11,6 +11,7 @@ import (
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/devices"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/link"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 )
@@ -22,6 +23,7 @@ type notifications struct {
 	history *notify.Store
 	push    *notify.PushStore
 	tokens  *notify.Tokens
+	link    *link.Service // to another core
 	// networked is whether networked mode is on, and paired the IDs of the
 	// paired devices, as the service has them.
 	networked func() bool
@@ -38,9 +40,10 @@ type notifications struct {
 // does nothing; tests replace it, to see that nothing then still sends.
 var notesClosing = func() {}
 
-// Close is the service's, and waits for forgetUnpaired too.
+// Close is the service's, and waits for forgetUnpaired and the link too.
 func (n *notifications) Close() {
 	notesClosing()
+	n.link.Close()
 	n.Service.Close()
 	n.pruning.Wait()
 }
@@ -133,6 +136,10 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 		}
 		return ids, nil
 	}
+	linked, err := openLink(core, eng, push)
+	if err != nil {
+		return nil, nil, err
+	}
 	svc := notify.New(notify.Options{
 		Store:     history,
 		Push:      push,
@@ -150,6 +157,7 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 	})
 	return &notifications{
 		Service: svc, history: history, push: push, tokens: notify.OpenTokens(tokensPath, time.Now),
+		link:      linked,
 		networked: networked, paired: pairedIDs,
 		offline: sync.OnceValues(offlineDevices),
 	}, problem, nil
@@ -208,12 +216,16 @@ func (o *coreOps) PushInfo(device string) (control.PushInfo, error) {
 	if d.Sub != nil {
 		info.Endpoint = d.Sub.Endpoint
 	}
+	if info.Through, err = o.notes.link.Through(device); err != nil {
+		return control.PushInfo{}, err
+	}
 	return info, nil
 }
 
-// SubscribePush keeps sub as where the device takes pushes.
-func (o *coreOps) SubscribePush(device string, sub notify.Subscription) error {
-	return o.notes.kept(device, o.notes.push.Subscribe(device, sub))
+// SubscribePush keeps sub as where the device takes pushes, which a core that
+// joined another does only once anyway is set.
+func (o *coreOps) SubscribePush(device string, sub notify.Subscription, anyway bool) error {
+	return o.notes.kept(device, o.notes.link.Subscribe(device, sub, anyway))
 }
 
 // UnsubscribePush stops pushes to the device, keeping its settings.

@@ -259,6 +259,7 @@ const (
 	NotifyLimited              Code = "notify.rate-limited"
 	NotifyHistory              Code = "notify.history"
 	NotifyDeviceNeeded         Code = "notify.device-needed"
+	NotifyThroughLink          Code = "notify.through-link"
 	NotifyTokenExists          Code = "notify.token-exists"
 	NotifyTokenUnknown         Code = "notify.token-unknown"
 	NotifyTokenFile            Code = "notify.token-file"
@@ -492,7 +493,7 @@ var catalogRows = []catalogRow{
 	{PairCodeInvalid, Error, 400, "The pairing code typed on a device is wrong, has been used or has expired."},
 	{PairLinkUsed, Error, 403, "The link that signs a paired device in to a site has been used or has expired."},
 	{PairBadTarget, Error, 400, "A device asked to be signed in to an address outside the network domain."},
-	{PairTooManyTries, Error, 429, "A device made too many wrong attempts to pair or sign in, so it must wait."},
+	{PairTooManyTries, Error, 429, "A device or another core made too many wrong attempts to pair, sign in or link, so it must wait."},
 	{PairNeeded, Error, 401, "A device that is not paired asked for a site on the network domain."},
 	{PairUnavailable, Error, 503, "A site on the network domain needs a paired device, and Nearhost's page, where devices pair, is not served."},
 	{NetworkApplyFailed, Error, 500, "Nearhost could not change how it serves to other devices on the network after the config changed."},
@@ -565,6 +566,7 @@ var catalogRows = []catalogRow{
 	{NotifyLimited, Error, 429, "An app, a machine or a token sent too many notifications in a short time, so it must wait."},
 	{NotifyHistory, Warning, 0, "Nearhost could not use the history of notifications on disk; notifications go on."},
 	{NotifyDeviceNeeded, Error, 409, "The request is about one device's notifications, so only a paired device can make it, for itself."},
+	{NotifyThroughLink, Error, 409, "This core joined another, so a device's notifications come through that one unless its user asks for them from this one too."},
 	{NotifyTokenExists, Error, 409, "A token that sends notifications already has the name asked for."},
 	{NotifyTokenUnknown, Error, 404, "No token that sends notifications has the name asked for."},
 	{NotifyTokenFile, Error, 500, "Nearhost could not read or understand notify-tokens.json, which holds the hashes of the tokens that send notifications, so no token works and it left the file as it is."},
@@ -643,6 +645,18 @@ var fixedSteps = map[Code][]Step{
 	CoreNotRunning: {
 		{Text: "Start it in the background:", Command: "nearhost -d"},
 		{Text: "Or open its interface:", Command: "nearhost"},
+	},
+	LinkExists: {
+		{Text: "End the link that is there, on the machine that has it:", Command: "nearhost unlink"},
+	},
+	LinkNone: {
+		{Text: "Link this core with another:", Command: "nearhost link"},
+	},
+	LinkCodeInvalid: {
+		{Text: "Get a new link on the other machine:", Command: "nearhost link"},
+	},
+	LinkFile: {
+		{Text: "End the link, then link the two cores again:", Command: "nearhost unlink"},
 	},
 	UpdateAvailable: {
 		{Text: "Update it:", Command: "nearhost update"},

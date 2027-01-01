@@ -744,3 +744,72 @@ func errorIs(err error, code report.Code) bool {
 	m, ok := report.As(err)
 	return ok && m.Code == code
 }
+
+// Another core's pair replaces this one's, and every subscription made for it
+// goes, while the devices' choices stay.
+func TestAdoptKeys(t *testing.T) {
+	s, c, path := tempPush(t)
+	other, _, _ := tempPush(t)
+	public, private, err := other.Keys()
+	must(t, err)
+	must(t, s.SubscribeAnyway("ipad", browserSub(t, "https://web.push.apple.com/a")))
+	must(t, s.SetSettings("ipad", Settings{Off: []string{EventOpened}}))
+	if d := held(t, s, "ipad"); !d.Anyway {
+		t.Error("Anyway is not kept")
+	}
+	must(t, s.AdoptKeys(public, private))
+	for _, s := range []*PushStore{s, OpenPushStore(path, c.now)} {
+		if got, gotPrivate, err := s.Keys(); err != nil || got != public || gotPrivate != private {
+			t.Errorf("Keys = %q, %v, want the other's", got, err)
+		}
+		d := held(t, s, "ipad")
+		if d.Sub != nil || d.Key != "" || d.Anyway || !slices.Equal(d.Settings.Off, []string{EventOpened}) || d.Confirmed.IsZero() {
+			t.Errorf("the device is %+v, want it without its subscription, with its choices", d)
+		}
+	}
+
+	_, another, err := webpush.GenerateVAPIDKeys()
+	must(t, err)
+	for name, pair := range map[string][2]string{
+		"no keys": {"", ""}, "no private key": {public, ""}, "not keys": {"x", "s3cret"}, "not a pair": {another, private},
+	} {
+		err := s.AdoptKeys(pair[0], pair[1])
+		if err == nil || pair[1] != "" && strings.Contains(err.Error(), pair[1]) {
+			t.Errorf("%s: AdoptKeys = %v", name, err)
+		}
+	}
+	if got, _, err := s.Keys(); err != nil || got != public {
+		t.Errorf("a refused pair changed the keys: %v", err)
+	}
+}
+
+func TestRenewKeys(t *testing.T) {
+	s, c, path := tempPush(t)
+	must(t, s.Subscribe("ipad", browserSub(t, "https://web.push.apple.com/a")))
+	public, private, err := s.Keys()
+	must(t, err)
+	must(t, s.RenewKeys())
+	for _, s := range []*PushStore{s, OpenPushStore(path, c.now)} {
+		if got, gotPrivate, err := s.Keys(); err != nil || got == "" || got == public || gotPrivate == private {
+			t.Errorf("Keys = %q, %v, want a new pair", got, err)
+		}
+		if d := held(t, s, "ipad"); d.Sub != nil {
+			t.Error("the subscription to the old key is kept")
+		}
+	}
+}
+
+// Neither writes over a file that can't be understood.
+func TestNewKeysLeaveABadPushFile(t *testing.T) {
+	other, _, _ := tempPush(t)
+	public, private, err := other.Keys()
+	must(t, err)
+	s, _, path := tempPush(t)
+	must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	must(t, os.WriteFile(path, []byte("{broken"), 0o600))
+	wantPushFile(t, s.AdoptKeys(public, private), path)
+	wantPushFile(t, s.RenewKeys(), path)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "{broken" {
+		t.Errorf("the file is now %q, %v", data, err)
+	}
+}

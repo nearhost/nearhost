@@ -99,6 +99,8 @@ func NewRoot() *cobra.Command {
 		newUpdateCmd(systemUpdate()),
 		newPairCmd(dialPair),
 		newDevicesCmd(dialDevices),
+		newLinkCmd(dialLink),
+		newUnlinkCmd(dialLink),
 		newNetworkCmd(),
 		newNotifyCmd(),
 	)

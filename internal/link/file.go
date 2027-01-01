@@ -84,7 +84,8 @@ func (f *File) read() ([]byte, error) {
 // damaged is the error for a file that can't be used.
 func (f *File) damaged() *report.Message {
 	return report.Errorf(report.LinkFile, "Nearhost could not read or understand %s, which holds the link to another core.", f.path).
-		Then("Repair the file, or delete it and link the two cores again.")
+		Then("Repair the file.").
+		Step("Or end the link, then link the two cores again:", "nearhost unlink")
 }
 
 // Save keeps p as the other core, in place of any before it. The file is left

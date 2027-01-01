@@ -1102,6 +1102,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/link/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give a link that has another core join this one.
+         * @description The link works once, for 10 minutes. The user gives it to `nearhost link`
+         *     on the other machine. Answers 409 with `network.off` when the core does
+         *     not serve to the network, and with `link.exists` when it is linked already.
+         */
+        post: operations["newLinkCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/link/code/{code}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What became of a link's code. */
+        get: operations["getLinkCode"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The link to another core, if there is one. */
+        get: operations["getLink"];
+        put?: never;
+        /**
+         * Link this core with the one that gave a link.
+         * @description This core takes the other's push key, and its own devices' push
+         *     subscriptions end. It can take some 10 seconds. When it fails neither
+         *     core is linked, or the problem says what to run to put that right.
+         */
+        post: operations["joinLink"];
+        /**
+         * End the link to another core.
+         * @description This core gets a new push key, so its devices subscribe again when their
+         *     app next opens. Answers 404 with `link.none` when there is no link.
+         */
+        delete: operations["unlink"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices": {
         parameters: {
             query?: never;
@@ -2173,6 +2240,47 @@ export interface components {
             paired: boolean;
             expired: boolean;
         };
+        /** @description A link that has another core join this one. */
+        LinkCode: {
+            /** @description The link, which holds a secret code after its `#`. */
+            url: string;
+            /** Format: date-time */
+            expires: string;
+        };
+        /** @description What became of a link's code. */
+        LinkCodeState: {
+            linked: boolean;
+            /** @description The machine that joined with it; empty until one has. */
+            machine: string;
+            expired: boolean;
+        };
+        /** @description The link to join with. */
+        LinkBody: {
+            /** @description The link, as `POST /v1/link/code` gave it on the other core. */
+            url: string;
+        };
+        /** @description The link to another core. All but `linked` is empty when there is none. */
+        LinkInfo: {
+            linked: boolean;
+            /** @description The other core's machine. */
+            machine: string;
+            /** @description The address of the other core's page on the network. */
+            url: string;
+            /** @description Whether this core joined the other, and so took its push key, rather than the other way round. */
+            joined: boolean;
+            /**
+             * Format: date-time
+             * @description When the other core last called or answered this one; absent when it hasn't since this one started.
+             */
+            last_seen?: string;
+            /** @description What is wrong with the link; absent when nothing is known to be. */
+            problem?: string;
+        };
+        /** @description How a link ended. */
+        Unlinked: {
+            /** @description Whether the other core ended it too. When it couldn't be reached, it has to be unlinked there as well. */
+            told: boolean;
+        };
         /** @description One paired device. */
         DeviceInfo: {
             name: string;
@@ -2300,6 +2408,8 @@ export interface components {
             publicKey: string;
             /** @description Where this device takes pushes; empty when it is not subscribed. It is a secret address, told to this device alone. */
             endpoint: string;
+            /** @description The machine whose app this device's notifications come through, as this core joined that one. While it is set, a subscription is refused unless it has `anyway`. Absent otherwise. */
+            through?: string;
             settings: components["schemas"]["PushSettings"];
             /** @description Every row of Nearhost's own events a device can turn off, in the order to show them. */
             events: components["schemas"]["NotificationEvent"][];
@@ -2312,6 +2422,13 @@ export interface components {
             endpoint: string;
             auth: string;
             p256dh: string;
+            /**
+             * @description Take it though this core joined another (see `PushInfo.through`).
+             *     Only for when the device's user asks: a device that takes pushes from
+             *     both cores gets each notification twice. It is remembered, so a later
+             *     renewal doesn't need it.
+             */
+            anyway?: boolean;
         };
         /** @description One device's choices. The core always sends both lists, empty rather than null. */
         PushSettings: {
@@ -4214,6 +4331,139 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PairState"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    newLinkCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkCode"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    getLinkCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The code, which is what follows the `#` in the link, up to a dot. */
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The code's state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkCodeState"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    getLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkInfo"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    joinLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkBody"];
+            };
+        };
+        responses: {
+            /** @description The link. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkInfo"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    unlink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link has ended on this core. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Unlinked"];
                 };
             };
             404: components["responses"]["NotFound"];

@@ -1,0 +1,537 @@
+package link
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"mime"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nearhost/nearhost/internal/devices"
+	"github.com/nearhost/nearhost/internal/notify"
+	"github.com/nearhost/nearhost/internal/report"
+)
+
+// Prefix is where a core's network host serves the routes in this file, which
+// the other core calls. They are:
+//
+//	GET  /root    this core's root certificate, for anyone
+//	POST /join    links the core that has a code from NewCode
+//	POST /unlink  the other core has unlinked
+//
+// Every other one needs the link token. A field that a body has and this core
+// doesn't know is ignored, as the other core may be of another release.
+const Prefix = "/api/link/v1"
+
+// maxSmall is the most that is read of a body that holds no state.
+const maxSmall = 64 << 10
+
+// Self is this core, as the other one is told of it.
+type Self struct {
+	Machine string
+	URL     string // where its network host is, as Peer.URL
+	RootPEM string // "" when a system root signs its certificate
+}
+
+// Options are what a Service works with.
+type Options struct {
+	File *File
+	Core string // this core's config.InstallID
+	Push *notify.PushStore
+	Now  func() time.Time
+	// Self returns this core, or why it can't be linked now: it isn't
+	// reachable on the network.
+	Self func() (Self, error)
+}
+
+// Service is a core's link: it makes and ends it, and answers the other core.
+// Its methods are safe for concurrent use.
+type Service struct {
+	o     Options
+	tries *devices.Tries // wrong codes
+	// running ends when Close is called, and joins counts what Close waits
+	// for.
+	running context.Context
+	stop    context.CancelFunc
+	joins   sync.WaitGroup
+
+	// mu is held while the link, or what depends on it, is changed. No call
+	// to another core is made with it held.
+	mu      sync.Mutex
+	joining bool // one core is joining another: this one, or one this one gave a code
+	codes   map[string]*codeState
+	seen    time.Time // when the other core last called or answered
+}
+
+// codeState is a code NewCode gave.
+type codeState struct {
+	expires time.Time
+	linked  bool   // it was used
+	machine string // by this one
+}
+
+// New returns the service. Nothing is read until it is used.
+func New(o Options) *Service {
+	s := &Service{o: o, tries: devices.NewTries(o.Now), codes: map[string]*codeState{}}
+	s.running, s.stop = context.WithCancel(context.Background())
+	return s
+}
+
+// Close ends a join under way and waits for it. Nothing is changed after.
+func (s *Service) Close() {
+	s.mu.Lock()
+	s.stop()
+	s.mu.Unlock()
+	s.joins.Wait()
+}
+
+// stopping is the error once Close has been called. The caller holds s.mu.
+func (s *Service) stopping() error {
+	if s.running.Err() == nil {
+		return nil
+	}
+	return report.Errorf(report.CoreNotRunning, "Nearhost is stopping, so the link was left as it is.")
+}
+
+// Other returns the core this one is linked to and when it last called or
+// answered, which is zero if it hasn't since this core started. linked is
+// false when there is none.
+func (s *Service) Other() (p Peer, seen time.Time, linked bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, linked, err = s.o.File.Peer()
+	if err != nil || !linked {
+		return Peer{}, time.Time{}, false, err
+	}
+	return p, s.seen, true, nil
+}
+
+// Through returns the machine whose app the notifications for the device come
+// through, or "" when it may take pushes from this core: this core joined
+// none, or the device's user asked for them here anyway.
+func (s *Service) Through(device string) (machine string, err error) {
+	p, linked, err := s.o.File.Peer()
+	if err != nil || !linked || !p.Joined {
+		return "", err
+	}
+	d, err := s.o.Push.Device(device)
+	if err != nil || d.Anyway {
+		return "", err
+	}
+	return p.Machine, nil
+}
+
+// Subscribe keeps sub as where the device takes this core's pushes. On a core
+// that joined another it refuses until anyway is set, once: the app renews a
+// lost subscription by itself, and a device that takes pushes from both cores
+// would get each notification twice.
+func (s *Service) Subscribe(device string, sub notify.Subscription, anyway bool) error {
+	// A join that ends meanwhile would have sub kept as one for its key.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	through, err := s.Through(device)
+	switch {
+	case err != nil:
+		return err
+	case through == "":
+		return s.o.Push.Subscribe(device, sub)
+	case anyway:
+		return s.o.Push.SubscribeAnyway(device, sub)
+	}
+	return report.Errorf(report.NotifyThroughLink, "Notifications come to this device through Nearhost on %s.", through).
+		Because("The two are linked, so a device that takes them from both would get each one twice.")
+}
+
+// Unlink ends the link: the tokens and what is kept of the other core go, and
+// this core gets a new push key, as the other one has the old one. Then it
+// tells the other core, which keeps its key; told is false when that
+// couldn't be reached and so still has its half. A link file that can't be
+// understood is removed too, and nobody is told.
+//
+// The key is renewed first, so that when something fails there is still a
+// link to end, and Unlink can be called again.
+func (s *Service) Unlink() (told bool, err error) {
+	p, err := s.end()
+	if err != nil || p.Core == "" {
+		return false, err
+	}
+	return s.tell(p), nil
+}
+
+// end is Unlink's part on this core. It returns the other one, which is empty
+// when the file didn't say.
+func (s *Service) end() (Peer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.stopping(); err != nil {
+		return Peer{}, err
+	}
+	p, linked, err := s.o.File.Peer()
+	if err == nil && !linked {
+		return Peer{}, report.Errorf(report.LinkNone, "This Nearhost is not linked with another.")
+	}
+	if err := s.o.Push.RenewKeys(); err != nil {
+		return Peer{}, err
+	}
+	if err := s.forget(); err != nil {
+		return Peer{}, report.Errorf(report.LinkFile, "Nearhost could not delete the link, so the two cores are still linked.").
+			Because("%s", err).
+			Because("This one has a new push key already, so its devices get notifications again once its app is next opened on them.").
+			Step("Put that right, then try again:", "nearhost unlink").Wrap(err)
+	}
+	return p, nil
+}
+
+// tell tells p that this core has unlinked, and reports whether it holds no
+// link any more.
+func (s *Service) tell(p Peer) bool {
+	c, err := NewClient(p)
+	if err != nil {
+		return false
+	}
+	err = c.Call(s.running, http.MethodPost, Prefix+"/unlink", struct{}{}, nil)
+	if m, ok := report.As(err); ok && m.Code == report.ProxyAPISignIn {
+		return true // it doesn't know the token: it had no such link
+	}
+	return err == nil
+}
+
+// forget drops the link and everything kept of the other core, when either
+// core unlinks. What else a core comes to hold of the other must go here. The
+// caller holds s.mu.
+func (s *Service) forget() error {
+	s.seen = time.Time{}
+	return s.o.File.Clear()
+}
+
+// begin marks a join as under way, unless this core is linked or another join
+// is. The caller calls done when it has ended. The caller holds s.mu.
+func (s *Service) begin() (done func(), err error) {
+	if err := s.stopping(); err != nil {
+		return nil, err
+	}
+	p, linked, err := s.o.File.Peer()
+	if err != nil {
+		return nil, err
+	}
+	if linked {
+		return nil, s.exists(p)
+	}
+	if s.joining {
+		return nil, report.Errorf(report.LinkExists, "%s is being linked with another core just now.", s.name()).
+			Then("Try again in a moment.")
+	}
+	s.joining = true
+	s.joins.Add(1)
+	return func() {
+		s.mu.Lock()
+		s.joining = false
+		s.mu.Unlock()
+		s.joins.Done()
+	}, nil
+}
+
+// exists is the error when this core is linked already, with p.
+func (s *Service) exists(p Peer) error {
+	name := s.name()
+	return report.Errorf(report.LinkExists, "%s is already linked with %s, and a core links with one other.", name, p.Machine).
+		Step("End that link, on "+name+":", "nearhost unlink")
+}
+
+// name is what messages call this core, which either machine may show.
+func (s *Service) name() string {
+	if self, err := s.o.Self(); err == nil && self.Machine != "" {
+		return self.Machine
+	}
+	return "this core"
+}
+
+// ServeHTTP answers the other core's calls, below Prefix.
+func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxSmall)
+	// A page on another site can't send JSON without asking first.
+	isJSON := func() bool {
+		t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		return err == nil && t == "application/json"
+	}
+	route := r.Method + " " + strings.TrimPrefix(r.URL.EscapedPath(), Prefix)
+	switch route {
+	case "GET /root":
+		s.serveRoot(w)
+		return
+	case "POST /join":
+		if !isJSON() {
+			refuse(w, report.Errorf(report.ProxyAPIWriteRefused, "The link was refused: it must be asked for as JSON."))
+			return
+		}
+		s.serveJoin(w, r)
+		return
+	}
+	if !s.called(r) {
+		refuse(w, report.Errorf(report.ProxyAPISignIn, "Only the core linked with this one can ask for this."))
+		return
+	}
+	switch route {
+	case "POST /unlink":
+		s.serveUnlink(w, r)
+	default:
+		refuse(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path))
+	}
+}
+
+// called reports whether r has the token the other core calls with, and notes
+// that it called.
+func (s *Service) called(r *http.Request) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.accepts(r) {
+		return false
+	}
+	s.seen = s.o.Now()
+	return true
+}
+
+// accepts reports whether r has the token the other core calls with, as its
+// one Authorization header. A link file that can't be used accepts none. The
+// caller holds s.mu.
+func (s *Service) accepts(r *http.Request) bool {
+	auth := r.Header.Values("Authorization")
+	if len(auth) != 1 {
+		return false
+	}
+	token, ok := strings.CutPrefix(auth[0], "Bearer ")
+	if !ok || token == "" {
+		return false
+	}
+	p, linked, err := s.o.File.Peer()
+	return err == nil && linked && subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(p.Accepts)) == 1
+}
+
+// hashToken is a token as Peer.Accepts holds it.
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// serveRoot answers with this core's root certificate, which is public. A
+// core with none answers 204, so that the caller can tell it from a server
+// that isn't Nearhost.
+func (s *Service) serveRoot(w http.ResponseWriter) {
+	self, err := s.o.Self()
+	switch {
+	case err != nil:
+		refuse(w, err)
+	case self.RootPEM == "":
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.Header().Set("Content-Type", "application/x-pem-file")
+		w.Write([]byte(self.RootPEM))
+	}
+}
+
+// serveUnlink drops the link that the other core has ended. This core keeps
+// its push key: the one that ended it has a new one.
+func (s *Service) serveUnlink(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The link may be another by now.
+	if !s.accepts(r) {
+		refuse(w, report.Errorf(report.ProxyAPISignIn, "The link has ended already."))
+		return
+	}
+	if err := s.stopping(); err != nil {
+		refuse(w, err)
+		return
+	}
+	if err := s.forget(); err != nil {
+		refuse(w, report.Errorf(report.LinkFile, "%s could not delete the link.", s.name()).Because("%s", err).Wrap(err))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// joinRequest is what the joining core sends. Token is the one the first core
+// is to call it with.
+type joinRequest struct {
+	Code    string `json:"code"`
+	Core    string `json:"core"`
+	Machine string `json:"machine"`
+	URL     string `json:"url"`
+	Root    string `json:"root,omitempty"`
+	Token   string `json:"token"`
+}
+
+// joinAnswer is what the first core answers. Token is the one the joining core
+// is to call it with.
+type joinAnswer struct {
+	Core    string `json:"core"`
+	Machine string `json:"machine"`
+	Token   string `json:"token"`
+	VAPID   struct {
+		Public  string `json:"public"`
+		Private string `json:"private"`
+	} `json:"vapid"`
+}
+
+// serveJoin links the core that sent a good code. Nothing is asked of that
+// core before its code has been accepted, and nothing is kept before this
+// one has called it back. Until then the code stays good.
+func (s *Service) serveJoin(w http.ResponseWriter, r *http.Request) {
+	client := r.RemoteAddr
+	if a, err := netip.ParseAddrPort(client); err == nil {
+		client = a.Addr().Unmap().WithZone("").String()
+	}
+	if !s.tries.Allow(client) {
+		refuse(w, report.Errorf(report.PairTooManyTries, "Too many wrong link codes came from this machine.").
+			Because("Wait ten minutes and try again."))
+		return
+	}
+	var in joinRequest
+	// Why it can't be decoded is left out: that may quote it.
+	if json.NewDecoder(r.Body).Decode(&in) != nil {
+		refuse(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
+		return
+	}
+	code, done, err := s.take(in, client)
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	defer done()
+	self, err := s.o.Self()
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	p := Peer{Core: in.Core, Machine: machineName(in.Machine, in.URL), URL: strings.TrimSuffix(in.URL, "/"), RootPEM: in.Root, Token: in.Token}
+	if !p.whole() {
+		refuse(w, report.Errorf(report.ControlBadRequest, "the body lacks the core, its url or its token"))
+		return
+	}
+	if p.RootPEM != "" {
+		if _, err := parseRoot([]byte(p.RootPEM)); err != nil {
+			refuse(w, report.Errorf(report.ControlBadRequest, "the root in the body can't be used: %s", err))
+			return
+		}
+	}
+	var out joinAnswer
+	out.Core, out.Machine, out.Token = s.o.Core, self.Machine, rand.Text()
+	if out.VAPID.Public, out.VAPID.Private, err = s.o.Push.Keys(); err != nil {
+		refuse(w, err)
+		return
+	}
+	// The call ends when the joining core gives up, or this one stops.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer context.AfterFunc(s.running, cancel)()
+	if err := callBack(ctx, self, p); err != nil {
+		refuse(w, err)
+		return
+	}
+	p.Accepts, p.Linked = hashToken(out.Token), s.o.Now()
+	if err := s.keep(ctx, code, p); err != nil {
+		refuse(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	// An answer that is lost leaves only this core linked: the joining one
+	// says to unlink it.
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// take accepts the code in a join from client for the time until done is
+// called, or says why not. A wrong code counts against the client, and is
+// told nothing else.
+func (s *Service) take(in joinRequest, client string) (code *codeState, done func(), err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	code, ok := s.codes[devices.NormaliseCode(in.Code)]
+	if !ok || code.linked || s.o.Now().After(code.expires) {
+		s.tries.Fail(client)
+		return nil, nil, report.Errorf(report.LinkCodeInvalid, "That link is wrong, has been used or has expired.").
+			Step("Get a new one on "+s.name()+":", "nearhost link")
+	}
+	if in.Core == s.o.Core {
+		return nil, nil, report.Errorf(report.LinkSameCore, "The link is from this same core: there is no other to link with.").
+			Then("Run the command on the other machine.")
+	}
+	done, err = s.begin()
+	return code, done, err
+}
+
+// keep saves p as the core that joined this one with code, unless ctx has
+// ended: then nobody waits for the answer.
+func (s *Service) keep(ctx context.Context, code *codeState, p Peer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.o.File.Save(p); err != nil {
+		// What was saved in part is no link. A file that can't be deleted
+		// either was not replaced.
+		_ = s.o.File.Clear()
+		return report.Errorf(report.Unexpected, "%s could not save the link, so the two cores aren't linked.", s.name()).
+			Because("%s", err).Wrap(err)
+	}
+	code.linked, code.machine, s.seen = true, p.Machine, p.Linked
+	return nil
+}
+
+// callBackLimit bounds the call back to a joining core. It is shorter than
+// callTimeout, which that core waits for its answer, so that it hears why.
+const callBackLimit = 3 * time.Second
+
+// callBack checks that this core can reach p, which is joining it: that p
+// answers at its address as Nearhost does, with the root it gave. p is sent
+// nothing.
+func callBack(ctx context.Context, self Self, p Peer) error {
+	cannot := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		m := report.From(err)
+		out := report.Errorf(m.Code, "%s can't reach %s at %s, so the two aren't linked.", self.Machine, p.Machine, p.URL)
+		if m.Why != "" {
+			return out.Because("%s", m.Why)
+		}
+		return out.Because("%s", m.Title)
+	}
+	p.Token = ""
+	c, err := NewClient(p)
+	if err != nil {
+		// The address is left out, as it may hold anything.
+		return report.Errorf(report.LinkUnreachable, "%s can't reach %s, so the two aren't linked: its address must be https://, then a host and perhaps a port.", self.Machine, p.Machine)
+	}
+	c.timeout = callBackLimit
+	status, answer, err := c.ask(ctx, http.MethodGet, Prefix+"/root", nil)
+	if err != nil {
+		return cannot(err)
+	}
+	same := status == http.StatusNoContent
+	if p.RootPEM != "" {
+		want, err := parseRoot([]byte(p.RootPEM))
+		got, gotErr := parseRoot(answer)
+		same = status == http.StatusOK && err == nil && gotErr == nil && printOf(want) == printOf(got)
+	}
+	if !same {
+		return cannot(report.Errorf(report.LinkRefused, "What answers there is not %s's Nearhost.", p.Machine))
+	}
+	return nil
+}
+
+// refuse answers with err as problem details.
+func refuse(w http.ResponseWriter, err error) {
+	if errors.Is(err, context.Canceled) {
+		err = report.Errorf(report.Interrupted, "The join was given up.")
+	}
+	report.WriteProblem(w, report.From(err), nil)
+}

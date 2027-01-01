@@ -33,6 +33,8 @@ type Client struct {
 	base    string // https://host[:port]
 	token   string
 	machine string // what messages call the other core
+	// timeout bounds each call; 0 is callTimeout.
+	timeout time.Duration
 }
 
 // NewClient returns a client for p, which makes no call yet. Calls are made
@@ -77,41 +79,12 @@ func NewClient(p Peer) (*Client, error) {
 // nothing is sent, is link.certificate. When ctx ends the call, the error is
 // ctx.Err().
 func (c *Client) Call(ctx context.Context, method, path string, in, out any) error {
-	caller := ctx
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	var body io.Reader
-	if in != nil {
-		data, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(data)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	status, answer, err := c.ask(ctx, method, path, in)
 	if err != nil {
 		return err
 	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return c.failed(caller, ctx, err)
-	}
-	defer resp.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
-	if err != nil {
-		return c.failed(caller, ctx, err)
-	}
-	if len(answer) > maxAnswer {
-		return report.Errorf(report.LinkRefused, "The answer from %s is over %d MiB.", c.machine, maxAnswer>>20)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return c.problem(resp.StatusCode, answer)
+	if !success(status) {
+		return c.problem(status, answer)
 	}
 	if out == nil {
 		return nil
@@ -124,9 +97,50 @@ func (c *Client) Call(ctx context.Context, method, path string, in, out any) err
 	return nil
 }
 
+func success(status int) bool { return status >= 200 && status <= 299 }
+
+// ask is Call, giving the answer as it came, whatever its status. An error
+// means that there was no whole answer.
+func (c *Client) ask(ctx context.Context, method, path string, in any) (status int, answer []byte, err error) {
+	caller, limit := ctx, cmp.Or(c.timeout, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	var body io.Reader
+	if in != nil {
+		data, err := json.Marshal(in)
+		if err != nil {
+			return 0, nil, err
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, c.failed(caller, ctx, limit, err)
+	}
+	defer resp.Body.Close()
+	answer, err = io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	if err != nil {
+		return 0, nil, c.failed(caller, ctx, limit, err)
+	}
+	if len(answer) > maxAnswer {
+		return 0, nil, report.Errorf(report.LinkRefused, "The answer from %s is over %d MiB.", c.machine, maxAnswer>>20)
+	}
+	return resp.StatusCode, answer, nil
+}
+
 // failed is the error for a call that got no whole answer. caller is the
-// context Call was given, and ctx the one bounded by callTimeout.
-func (c *Client) failed(caller, ctx context.Context, err error) error {
+// context Call was given, and ctx the one bounded by limit.
+func (c *Client) failed(caller, ctx context.Context, limit time.Duration, err error) error {
 	if ended := caller.Err(); ended != nil {
 		return ended
 	}
@@ -134,11 +148,17 @@ func (c *Client) failed(caller, ctx context.Context, err error) error {
 		return report.Errorf(report.LinkCertificate, "Nearhost could not verify the certificate of %s.", c.machine).
 			Because("%s", reason(err)).Wrap(err)
 	}
+	return unreachable(ctx, c.machine, limit, err)
+}
+
+// unreachable is the error for a call to machine, bounded by limit in ctx,
+// that failed with err.
+func unreachable(ctx context.Context, machine string, limit time.Duration, err error) error {
 	why := reason(err)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		why = fmt.Sprintf("It did not answer within %v.", callTimeout)
+		why = fmt.Sprintf("It did not answer within %v.", limit)
 	}
-	return report.Errorf(report.LinkUnreachable, "Nearhost could not reach %s.", c.machine).
+	return report.Errorf(report.LinkUnreachable, "Nearhost could not reach %s.", machine).
 		Because("%s", why).Wrap(err)
 }
 

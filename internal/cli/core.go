@@ -348,6 +348,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// request reaches a closed server.
 	closeControl := sync.OnceFunc(func() {
 		proxy.SetSender(nil)
+		proxy.SetLink(nil)
 		proxy.SetAPI(nil)
 		ctl.Close()
 	})
@@ -361,6 +362,8 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		proxy.SetAPI(ctl.NetworkHandler())
 		// Scripts and apps on the network send there too, with a token.
 		proxy.SetSender(notes)
+		// So does another core, linked with this one or about to be.
+		proxy.SetLink(notes.link)
 	}
 
 	// The watcher has a context of its own: a core that stops because it

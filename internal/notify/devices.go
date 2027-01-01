@@ -72,6 +72,7 @@ type PushDevice struct {
 	Confirmed time.Time     `json:"confirmed,omitzero"`   // when the app last confirmed a subscription; zero if it never had one
 	LastPush  time.Time     `json:"last_push,omitzero"`   // when a push service last took one
 	LastError string        `json:"last_error,omitempty"` // why the last push failed, "" if it didn't
+	Anyway    bool          `json:"anyway,omitempty"`     // its user asked for pushes here, though this core joined another
 }
 
 // pushData is push.json: the key pair pushes are signed with, and the devices
@@ -338,10 +339,57 @@ func (s *PushStore) PublicKey() (string, error) {
 	return public, err
 }
 
+// AdoptKeys takes another core's key pair in place of this one's. Every
+// subscription was made for the old pair, so each is dropped, and with it the
+// choice to take pushes here anyway; the devices' settings stay. A pair that
+// can't be used is refused, and nothing is changed. Its error says nothing of
+// the keys.
+func (s *PushStore) AdoptKeys(public, private string) error {
+	if public == "" || private == "" || !(&pushData{Public: public, Private: private}).keysUsable() {
+		return errors.New("the push keys are not a pair that can be used")
+	}
+	return s.replaceKeys(public, private)
+}
+
+// RenewKeys makes a new key pair, and drops what AdoptKeys does.
+func (s *PushStore) RenewKeys() error {
+	private, public, err := webpush.GenerateVAPIDKeys()
+	if err != nil {
+		return fmt.Errorf("make the push keys: %w", err)
+	}
+	return s.replaceKeys(public, private)
+}
+
+// replaceKeys saves the pair, with no subscription to the one before it.
+func (s *PushStore) replaceKeys(public, private string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil {
+		return err
+	}
+	d := pushData{Public: public, Private: private, Devices: make(map[string]PushDevice, len(s.data.Devices))}
+	for id, device := range s.data.Devices {
+		device.unsubscribe()
+		device.LastError, device.Anyway = "", false
+		d.Devices[id] = device
+	}
+	return s.save(d)
+}
+
 // Subscribe keeps sub as where deviceID takes pushes, made for the current
 // key, and counts as the app confirming it. A new endpoint starts without the
 // old one's error.
 func (s *PushStore) Subscribe(deviceID string, sub Subscription) error {
+	return s.subscribe(deviceID, sub, false)
+}
+
+// SubscribeAnyway is Subscribe for a device whose user asked for pushes from
+// this core though it joined another. That is kept until the keys change.
+func (s *PushStore) SubscribeAnyway(deviceID string, sub Subscription) error {
+	return s.subscribe(deviceID, sub, true)
+}
+
+func (s *PushStore) subscribe(deviceID string, sub Subscription, anyway bool) error {
 	if err := checkSubscription(sub); err != nil {
 		return err
 	}
@@ -355,7 +403,7 @@ func (s *PushStore) Subscribe(deviceID string, sub Subscription) error {
 	if d.Sub == nil || d.Sub.Endpoint != sub.Endpoint {
 		d.LastError = ""
 	}
-	d.Sub, d.Key, d.Confirmed = &sub, public, s.now()
+	d.Sub, d.Key, d.Confirmed, d.Anyway = &sub, public, s.now(), d.Anyway || anyway
 	return s.put(d)
 }
 
