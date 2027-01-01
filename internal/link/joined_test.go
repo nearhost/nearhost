@@ -154,11 +154,19 @@ func TestJoinedIsNotToldOfAJoinThatFails(t *testing.T) {
 	mini.wantJoined("after the joins that failed")
 }
 
+// keepWithin sets how long the end of a link waits for the history.
+func keepWithin(t *testing.T, d time.Duration) {
+	was := keptWithin
+	keptWithin = d
+	t.Cleanup(func() { keptWithin = was })
+}
+
 // joinOf links mini with leto, which tells as a core does. No loop runs on
 // either, so only the calls of the test are made.
 func joinOf(t *testing.T) (c *testCores, leto, mini *testCore) {
 	t.Helper()
 	c = newCores(t)
+	keepWithin(t, 10*time.Second)
 	leto, mini = c.add("leto", "ca"), c.add("mini", "acme")
 	leto.tells = true
 	if err := mini.join(leto.code()); err != nil {
@@ -372,10 +380,8 @@ func TestJoinedOutlivesTheLink(t *testing.T) {
 		}
 	})
 	t.Run("but not for ever", func(t *testing.T) {
-		was := keptWithin
-		keptWithin = 50 * time.Millisecond
-		defer func() { keptWithin = was }()
 		_, leto, mini := joinOf(t)
+		keepWithin(t, 50*time.Millisecond)
 		leto.breakHistory()
 		leto.hello(mini)
 		token := mini.peer().Token

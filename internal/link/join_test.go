@@ -86,6 +86,7 @@ const coreFolder = "files-of-a-core"
 func newCores(t *testing.T) *testCores {
 	t.Helper()
 	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	keepWithin(t, time.Millisecond) // most of these cores put no join in their history
 	c := &testCores{t: t, trusted: x509.NewCertPool(), byAt: map[string]*testCore{}}
 	trustSystem(t, c.trusted)
 	proxy.SetAPI(http.NotFoundHandler())
