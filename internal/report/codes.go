@@ -282,6 +282,7 @@ const (
 	LinkNotLinked              Code = "link.not-linked"
 	LinkOtherLeft              Code = "link.other-left"
 	LinkBehind                 Code = "link.behind"
+	LinkTooMuch                Code = "link.too-much"
 	LinkKeysDiffer             Code = "link.keys-differ"
 	LinkClocksDiffer           Code = "link.clocks-differ"
 )
@@ -596,6 +597,7 @@ var catalogRows = []catalogRow{
 	{LinkNotLinked, Error, 401, "A core that calls another for the link between them is not the one that is linked with it, as the link was ended there."},
 	{LinkOtherLeft, Info, 0, "The other core said that it was stopped or is restarting, so it does not answer."},
 	{LinkBehind, Warning, 0, "The other core answers, but this one has not taken all that it shares for over a minute."},
+	{LinkTooMuch, Error, 500, "What a core shares with the one it is linked with is more than fits in one answer, even without notifications."},
 	{LinkKeysDiffer, Error, 409, "The two linked cores have different push keys, so neither can push to the other's devices."},
 	{LinkClocksDiffer, Warning, 0, "The clocks of the two linked cores are over a minute apart, so an older notification can replace a newer one."},
 

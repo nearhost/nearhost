@@ -436,7 +436,7 @@ func (s *Service) called(r *http.Request, itself, leaves bool) (Peer, error) {
 	}
 	if itself {
 		s.heard()
-		if s.how.calls(s.o.Now()); s.how.heardSince {
+		if s.how.calls(s.clock()); s.how.heardSince {
 			s.wake(func(w *work) { w.ask = true }) // it may be back
 		}
 		if !leaves {
@@ -608,7 +608,7 @@ func (s *Service) serveJoin(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, err)
 		return
 	}
-	p.Accepts, p.Linked = hashToken(out.Token), s.o.Now()
+	p.Accepts, p.Linked = hashToken(out.Token), s.clock()
 	if err := s.keep(ctx, code, p); err != nil {
 		s.refuse(w, err)
 		return

@@ -26,7 +26,7 @@ const missedToAdopt = 2
 const sendTimeout = 12 * time.Second
 
 // heard notes that the other core is there. The caller holds s.mu.
-func (s *Service) heard() { s.seen, s.lost, s.missed = s.o.Now(), false, 0 }
+func (s *Service) heard() { s.seen, s.lost, s.missed = s.clock(), false, 0 }
 
 // noteCall keeps whether p is there, by the outcome of a call to it. A call that
 // its caller gave up says nothing, unlike one for which p took all the time that
@@ -43,14 +43,14 @@ func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
 	case there:
 		s.heard()
 		s.disowned = false
-		s.how.answers(s.o.Now())
+		s.how.answers(s.clock())
 	default:
 		s.lost = true
 		reason := reasonOf(err)
 		if reason == NotLinked || reason == NotKnown {
 			s.disowned = reason == NotLinked
 		}
-		s.how.fails(s.o.Now(), reason)
+		s.how.fails(s.clock(), reason)
 	}
 }
 

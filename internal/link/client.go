@@ -143,7 +143,7 @@ func (c *Client) ask(ctx context.Context, method, path string, in any) (status i
 		return 0, nil, c.failed(caller, ctx, limit, err)
 	}
 	if len(answer) > maxAnswer {
-		return 0, nil, report.Errorf(report.LinkRefused, "The answer from %s is over %d MiB.", c.machine, maxAnswer>>20)
+		return 0, nil, report.Errorf(report.LinkRefused, "The answer from %s is over %d MiB.", c.machine, maxAnswer>>20).Wrap(errTooLong)
 	}
 	return resp.StatusCode, answer, nil
 }
@@ -185,6 +185,15 @@ type answerStatus int
 
 func (s answerStatus) Error() string { return fmt.Sprintf("the status was %d", int(s)) }
 
+// otherCode is the cause when the answer also had a code that this release doesn't
+// know: another release of Nearhost gave it, and no proxy.
+type otherCode struct{ answerStatus }
+
+func (c otherCode) Unwrap() error { return c.answerStatus }
+
+// errTooLong is the cause of a link.refused for an answer over maxAnswer.
+var errTooLong = errors.New("the answer is too long")
+
 // problem is the error for an answer with the status code code: the message
 // in its problem body, or one that says the status when the body holds none.
 // The other core may run another release, so a message whose code is missing
@@ -203,8 +212,11 @@ func (c *Client) problem(code int, body []byte) error {
 		return report.Errorf(report.LinkRefused, "Nearhost's call was refused: %s answered %d.", c.machine, code).Wrap(answerStatus(code))
 	}
 	if _, known := report.Lookup(m.Code); !known {
-		m.Code = report.LinkRefused
 		m.Cause = answerStatus(code)
+		if m.Code != "" {
+			m.Cause = otherCode{answerStatus(code)}
+		}
+		m.Code = report.LinkRefused
 	}
 	m.Level = report.Error
 	m.Context = fmt.Sprintf("%s answered %d", c.machine, code)

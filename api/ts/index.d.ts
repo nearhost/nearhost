@@ -2365,6 +2365,9 @@ export interface components {
              *     - `not-saved`: this core can't save it.
              *     - `own-state`: this core can't read all that it shares itself.
              *     - `busy`: more came each time it was taken.
+             *     - `too-long`: an answer came that is longer than any core of this release gives.
+             *     - `their-size`: what the other core shares is more than fits in an answer.
+             *     - `own-size`: what this core shares is.
              */
             behind_reason?: string;
             /** @description How many seconds the other core's clock is ahead of this one's, or behind if it is negative. Absent when the two are within a minute of each other, and when it isn't known. */

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -496,7 +497,23 @@ func TestHowARoundThatAsksNothingChangesNothing(t *testing.T) {
 }
 
 func TestHowWhyItIsBehind(t *testing.T) {
-	const arrived = "but not all that it shares arrives"
+	const arrived, shared = "but not all that it shares arrives", "couldn't share notifications with the other core"
+	answers := func(status int, body string) func(*testing.T, *testCore, *testCore) {
+		return func(_ *testing.T, leto, _ *testCore) {
+			leto.stateFails(func(w http.ResponseWriter, _ *http.Request) bool {
+				w.WriteHeader(status)
+				io.WriteString(w, body)
+				return true
+			})
+		}
+	}
+	// Without its notifications too it is more than an answer holds.
+	tooMuch := func(k *testCore) {
+		k.mu.Lock()
+		k.shared.machines = append(slices.Clone(k.shared.machines), Machine{Name: "apollo", Keys: []string{strings.Repeat("k", maxAnswer)}})
+		k.mu.Unlock()
+		k.s.ConfigChanged()
+	}
 	for what, tc := range map[string]struct {
 		do   func(t *testing.T, leto, mini *testCore)
 		want Lag
@@ -509,6 +526,14 @@ func TestHowWhyItIsBehind(t *testing.T) {
 				return true
 			})
 		}, CutOff},
+		"a proxy's 502":                {answers(http.StatusBadGateway, "<h1>s3cret</h1>"), CutOff},
+		"a proxy's 504":                {answers(http.StatusGatewayTimeout, `{"title":"s3cret","status":504}`), CutOff},
+		"a proxy's 413":                {answers(http.StatusRequestEntityTooLarge, ""), CutOff},
+		"a page of a proxy's":          {answers(http.StatusOK, "<h1>s3cret</h1>"), CutOff},
+		"too long":                     {answers(http.StatusOK, strings.Repeat("s3cret", maxAnswer/6+1)), TooLong},
+		"a refusal of a newer release": {answers(http.StatusInternalServerError, `{"code":"link.later","title":"No.","level":"error"}`), TheirState},
+		"leto has too much":            {func(_ *testing.T, leto, _ *testCore) { tooMuch(leto) }, TheirSize},
+		"mini has too much":            {func(_ *testing.T, _, mini *testCore) { tooMuch(mini) }, OwnSize},
 		"leto can't say": {func(_ *testing.T, leto, _ *testCore) {
 			leto.stateFails(func(w http.ResponseWriter, _ *http.Request) bool {
 				report.WriteProblem(w, report.Errorf(report.NotifyPushFile, "No."), nil)
@@ -551,14 +576,14 @@ func TestHowWhyItIsBehind(t *testing.T) {
 				return h.State == Answering && !h.InStep && !h.Behind.IsZero() && h.Lag == tc.want
 			})
 			c.pass(logAgain+time.Minute, leto)
-			want := 0
+			want := [2]int{0, 1} // for the spell, not for each check
 			if tc.want == CutOff {
-				want = 1 // for the spell, not for each check
+				want = [2]int{1, 0}
 			}
-			if got := strings.Count(mini.logs(), arrived); got != want {
-				t.Errorf("it is logged %d times, want %d:\n%s", got, want, mini.logs())
+			if got := [2]int{strings.Count(mini.logs(), arrived), strings.Count(mini.logs(), shared)}; got != want {
+				t.Errorf("it is logged %v times, want %v:\n%.2000s", got, want, mini.logs())
 			}
-			if tc.want == CutOff && strings.Contains(mini.logs(), leto.url) {
+			if tc.want == CutOff && (strings.Contains(mini.logs(), leto.url) || strings.Contains(mini.logs(), "s3cret")) {
 				t.Errorf("the log holds the error:\n%s", mini.logs())
 			}
 			if tc.want != CutOff {
@@ -633,4 +658,33 @@ func TestHowBehindAfterASleepThatACallEnds(t *testing.T) {
 	if h := mini.how(); !h.Behind.Equal(c.now()) {
 		t.Errorf("as it wakes it is %+v, want it behind since %v", h, c.now())
 	}
+}
+
+// The times are told from the clock on the wall: the monotonic one stops on some
+// systems while the machine sleeps.
+func TestHowGivesTimesOfTheWallClock(t *testing.T) {
+	_, leto, mini := linkedCores(t, 5*time.Millisecond)
+	check := func(when string) {
+		t.Helper()
+		h := mini.how()
+		_, seen, _, err := mini.s.Other()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for what, at := range map[string]time.Time{"Answered": h.Answered, "Called": h.Called, "Since": h.Since, "Behind": h.Behind, "last seen": seen} {
+			if at != at.Round(0) {
+				t.Errorf("%s: %s is %v", when, what, at)
+			}
+		}
+	}
+	check("just linked")
+	eventually(t, "each has called", func() bool { h := mini.how(); return h.InStep && !h.Called.IsZero() })
+	check("in step")
+	leto.stateFails(hangUp)
+	leto.send("leto", notify.Input{ID: "a"})
+	eventually(t, "mini is behind", func() bool { return !mini.how().Behind.IsZero() })
+	check("behind")
+	leto.setBefore(hangUp)
+	mini.wantHow("cut", OneWay, Unreachable)
+	check("cut")
 }

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -103,7 +102,7 @@ func encodeState(st State, limit int) ([]byte, error) {
 			return body, err
 		}
 		if len(st.Records) == 0 {
-			return nil, fmt.Errorf("what is shared with the other core takes over %d MiB", limit>>20)
+			return nil, report.Errorf(report.LinkTooMuch, "Nearhost has more to share with the other core than the %d MiB that an answer holds, even without notifications.", limit>>20)
 		}
 		for over := len(body) - limit; over > 0 && len(st.Records) > 0; {
 			last := len(st.Records) - 1
@@ -399,7 +398,8 @@ func (s *Service) failed(err error) {
 }
 
 // round deals with w. told is the digest the other core was
-// last told, and what it returns is the one it is told now.
+// last told, and what it returns is the one it is told now. Why it is behind one
+// that answers is logged by noteStep, and is no error here.
 func (s *Service) round(ctx context.Context, w work, told string) (string, error) {
 	p, linked, err := s.o.File.Peer()
 	if err != nil || !linked {
@@ -419,7 +419,8 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 		if w.ask {
 			// Whether the other core is there is to be known all the same.
 			if s.ping(ctx, c, p) {
-				s.noteStep(p, OwnState)
+				s.noteStep(p, ownLag(err), err)
+				return told, nil
 			}
 		}
 		return told, err
@@ -430,15 +431,16 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	out, err := s.hello(ctx, c, p, digest)
 	if err != nil {
 		if isThere(err) && ctx.Err() == nil {
-			s.noteStep(p, TheirState)
+			s.noteStep(p, lagOf(err), err)
+			return "", nil
 		}
 		return "", err
 	}
 	why, err := s.catchUp(ctx, c, p, out)
 	if ctx.Err() == nil {
-		s.noteStep(p, why)
+		s.noteStep(p, why, err)
 	}
-	return digest, err
+	return digest, nil
 }
 
 // still reports whether p is the core this one is linked with yet, by the same
@@ -476,6 +478,9 @@ func (s *Service) catchUp(ctx context.Context, c *Client, p Peer, says helloAnsw
 		}
 		if err != nil {
 			return lagOf(err), err
+		}
+		if !json.Valid(body) {
+			return CutOff, nil // no core gives that: it is a proxy's, or was cut
 		}
 		switch done, err := s.apply(ctx, p, body, says.Digest, came); {
 		case err != nil && unusable(err):

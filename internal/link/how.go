@@ -3,6 +3,7 @@ package link
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/nearhost/nearhost/internal/report"
@@ -50,6 +51,9 @@ const (
 	Unusable   Lag = "unusable"    // what it shares can't be used here
 	NotSaved   Lag = "not-saved"   // this core can't save it
 	OwnState   Lag = "own-state"   // this core can't say what it shares itself, and so asks for nothing
+	TooLong    Lag = "too-long"    // an answer came that is longer than any core of this release gives
+	TheirSize  Lag = "their-size"  // what it shares is more than fits in an answer
+	OwnSize    Lag = "own-size"    // what this core shares is, and so it asks for nothing
 	Busy       Lag = "busy"        // more came each time it was taken
 )
 
@@ -87,7 +91,7 @@ type health struct {
 	inStep           bool      // as in How, when the other core was last asked what it has
 	behind           time.Time // as in How; what is missing is missing too while it doesn't answer
 	lag              Lag
-	cutSaid          bool      // the log has that this core is behind by CutOff
+	said             []Lag     // the reasons that the log has since behind
 	tried            time.Time // since when the other core is tried: this machine was off or asleep before
 	ahead            time.Duration
 }
@@ -183,7 +187,9 @@ func (s *Service) How(p Peer) How {
 
 // noteStep notes, after p answered a round that asked what it has, why this core
 // doesn't hold all of it, or "" when it does. No other round says anything of that.
-func (s *Service) noteStep(p Peer, why Lag) {
+// err is what the round failed with, if it did. Each reason is logged once until
+// this core has it all.
+func (s *Service) noteStep(p Peer, why Lag, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running.Err() != nil || !s.still(p) {
@@ -192,27 +198,55 @@ func (s *Service) noteStep(p Peer, why Lag) {
 	h := &s.how
 	h.inStep, h.lag = why == "", why
 	if h.inStep {
-		h.behind, h.cutSaid = time.Time{}, false
+		h.behind, h.said = time.Time{}, nil
 		return
 	}
 	if h.behind.IsZero() {
 		h.behind = s.clock()
 	}
-	if why == CutOff && !h.cutSaid {
-		// The others are logged as the errors that they are. This is a core that
-		// can't be reached, which is no news but for one that has just answered.
-		h.cutSaid = true
-		s.log(report.Warnf(report.LinkBehind, "%s answers, but not all that it shares arrives, so this core may lack some of its notifications.", p.Machine))
+	if slices.Contains(h.said, why) {
+		return
+	}
+	h.said = append(h.said, why)
+	switch {
+	case why == CutOff:
+		// The error isn't told: it may hold what a proxy said.
+		m := report.Warnf(report.LinkBehind, "%s answers, but not all that it shares arrives, so this core may lack some of its notifications.", p.Machine)
+		if status, ok := errors.AsType[answerStatus](err); ok {
+			m = m.Because("%s", status)
+		}
+		s.log(m)
+	case err != nil:
+		s.failed(err)
+	case why == Busy:
+		s.log(report.Warnf(report.LinkBehind, "More came from %s each time Nearhost took what it shares, so this core may lack some of its notifications.", p.Machine))
 	}
 }
 
-// lagOf is why the State of the other core, which has just answered, couldn't be
-// had, by the error that asking for it gave.
+// lagOf is why what the other core shares couldn't be had, by the error that it, or
+// what stands before it, gave. Only Nearhost's own words are that core's.
 func lagOf(err error) Lag {
-	if m, ok := report.As(err); !ok || m.Code == report.LinkUnreachable || m.Code == report.LinkCertificate {
+	m, ok := report.As(err)
+	if _, newer := errors.AsType[otherCode](err); newer {
+		return TheirState
+	}
+	switch {
+	case errors.Is(err, errTooLong):
+		return TooLong
+	case !ok, m.Code == report.LinkUnreachable, m.Code == report.LinkCertificate, m.Code == report.LinkRefused:
 		return CutOff
+	case m.Code == report.LinkTooMuch:
+		return TheirSize
 	}
 	return TheirState
+}
+
+// ownLag is why this core couldn't say what it shares, by the error of state.
+func ownLag(err error) Lag {
+	if m, ok := report.As(err); ok && m.Code == report.LinkTooMuch {
+		return OwnSize
+	}
+	return OwnState
 }
 
 // unusable reports whether err, which apply gave, is that the State itself is

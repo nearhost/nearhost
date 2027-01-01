@@ -1433,6 +1433,12 @@
       "summary": "The other core answers, but this one has not taken all that it shares for over a minute."
     },
     {
+      "code": "link.too-much",
+      "level": "error",
+      "status": 500,
+      "summary": "What a core shares with the one it is linked with is more than fits in one answer, even without notifications."
+    },
+    {
       "code": "link.keys-differ",
       "level": "error",
       "status": 409,

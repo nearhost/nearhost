@@ -171,7 +171,7 @@ func (s *Service) Join(ctx context.Context, link string) (Peer, error) {
 		return Peer{}, err
 	}
 	p.Core, p.Machine, p.Token = out.Core, machineName(out.Machine, p.URL), out.Token
-	p.Accepts, p.Joined, p.Linked = hashToken(accepts), true, s.o.Now()
+	p.Accepts, p.Joined, p.Linked = hashToken(accepts), true, s.clock()
 	if err := s.adopt(p, out); err != nil {
 		return Peer{}, err
 	}

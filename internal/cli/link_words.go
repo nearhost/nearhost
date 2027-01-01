@@ -136,17 +136,30 @@ func linkLag(reason, other string, at linkPlace) (why, fix string) {
 		return "not all that it shares arrives",
 			"check the network between the two and any proxy in front of " + other + ", as long answers are cut off or come too slowly"
 	case link.TheirState:
-		return "it can't read all that it shares", "run `nearhost doctor` on " + other + ", which names the file"
+		return "it can't read all that it shares", "run `nearhost doctor` on " + other + ". If it names no file, core.log there says why"
 	case link.Unusable:
 		return at.machine + " can't use what " + other + " shares", "update Nearhost " + at.on + " and on " + other + " to the same release"
 	case link.NotSaved:
 		return at.machine + " can't save what " + other + " shares", "run `nearhost doctor` " + at.on + ", and check that the disk isn't full"
 	case link.OwnState:
-		return at.machine + " can't read all that it shares itself", "run `nearhost doctor` " + at.on + ", which names the file"
+		return at.machine + " can't read all that it shares itself", "run `nearhost doctor` " + at.on + ". If it names no file, core.log " + at.on + " says why"
+	case link.TooLong:
+		return "its answer is longer than " + at.machine + " takes",
+			"check that no other server answers at the address of " + other + ", and update Nearhost " + at.on + " and on " + other + " to the same release"
+	case link.TheirSize:
+		return "it shares more than fits in an answer, without any notifications", linkLess("on "+other)
+	case link.OwnSize:
+		return at.machine + " shares more than fits in an answer, without any notifications", linkLess(at.on)
 	case link.Busy:
 		return "more comes each time it is taken", "find what sends notifications on " + other + " without a pause, and stop it"
 	}
 	return "not all of it can be taken", "run `nearhost doctor` " + at.on + " and on " + other
+}
+
+// linkLess is what to do when a core shares too much: only its notifications are
+// left out by themselves.
+func linkLess(on string) string {
+	return "remove what is no longer used " + on + ": paired devices, senders' tokens and servers"
 }
 
 // linkReason is why calls to the machine other fail, as LinkInfo.Reason gives it,

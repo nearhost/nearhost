@@ -69,7 +69,7 @@ type LinkInfo struct {
 	InStep      bool      `json:"in_step"`
 	BehindSince time.Time `json:"behind_since,omitzero"`
 	// BehindReason is why, with BehindSince: "cut-off", "their-state", "unusable",
-	// "not-saved", "own-state" or "busy", as link.Lag says.
+	// "not-saved", "own-state", "busy", "too-long", "their-size" or "own-size", as link.Lag says.
 	BehindReason string `json:"behind_reason,omitempty"`
 	// ClockAhead is how many seconds the other core's clock is ahead of this
 	// one's, or behind if it is negative; 0 within a minute, and when not known.
