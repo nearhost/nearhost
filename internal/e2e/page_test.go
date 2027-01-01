@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -248,6 +250,38 @@ func (a *agent) askToShow() docAsked {
 	return docAsked{id: id, approveURL: link, doc: doc}
 }
 
+// showing is a file an agent shows: its name, what it holds and the caption.
+type showing struct{ name, body, caption string }
+
+// askToShowMedia asks, as Claude Code, to show files together under title,
+// from a folder of their own, and returns the id of the request, which waits
+// for the user's answer.
+func (a *agent) askToShowMedia(title string, files []showing) string {
+	a.t.Helper()
+	root := a.t.TempDir()
+	var listed []map[string]string
+	for _, f := range files {
+		p := filepath.Join(root, f.name)
+		if err := os.WriteFile(p, []byte(f.body), 0o600); err != nil {
+			a.t.Fatal(err)
+		}
+		listed = append(listed, map[string]string{"path": p, "caption": f.caption})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), stepWait)
+	defer cancel()
+	status, out, err := a.call(ctx, http.MethodPost, "/v1/media", map[string]any{
+		"title": title, "files": listed, "requester": "claude-code", "session": "e2e",
+	})
+	if err != nil {
+		a.t.Fatalf("ask to show media: %v", err)
+	}
+	id, _ := out["id"].(string)
+	if status != http.StatusAccepted || id == "" {
+		a.t.Fatalf("asking to show media answered %d %v, want 202 with an id", status, out)
+	}
+	return id
+}
+
 // state is what the agent API says of the document request id now.
 func (a *agent) state(id string) string {
 	a.t.Helper()
@@ -395,6 +429,154 @@ func TestAnAgentIsAnsweredFromThePage(t *testing.T) {
 
 	if out, code := sb.nearhost("stop"); code != 0 || out != "Stopped.\n" {
 		t.Fatalf("nearhost stop: exit %d, printed %q", code, out)
+	}
+}
+
+// appScript finds the script in the app's index.html that holds its routes.
+var appScript = regexp.MustCompile(`/_app/immutable/entry/app\.[\w-]+\.js`)
+
+// An agent shows a PNG, an SVG and a video together. Once the user says yes,
+// over the control API, the link it is given leads a browser on this machine
+// that never opened Nearhost's page to the collection's page in the app. What
+// that page asks for is there: the collection in the state, and each file at
+// the address the app makes for it, with the video in parts, as Safari
+// plays it.
+//
+// No browser runs here, so this can't prove that the page draws the files,
+// plays the video or keeps an SVG's script from running. It proves that the
+// app built in has the page, and that the core gives what a browser needs for
+// the rest. The files hold made-up bytes: Nearhost goes by their names.
+func TestMediaFromAgentToPage(t *testing.T) {
+	sb := newSandbox(t, fmt.Sprintf(localShop, t.TempDir(), testutil.Upstream(t, "shop")))
+	sb.servePage()
+	sb.startCore()
+	ag := sb.agent()
+
+	const (
+		// A file opened by itself runs no script, and an SVG, which is a
+		// document, is sandboxed besides and loads nothing.
+		mediaPolicy = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'"
+		svgPolicy   = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+	)
+	shown := []showing{
+		{"hero.png", "\x89PNG\r\n\x1a\nnot a picture", "Option A"},
+		{"logo.svg", `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`, ""},
+		{"first run.mp4", "\x00\x00\x00\x18ftypisom, and no film", "The first run"},
+	}
+	served := []struct{ kind, contentType, policy string }{
+		{"image", "image/png", mediaPolicy},
+		{"image", "image/svg+xml", svgPolicy},
+		{"video", "video/mp4", mediaPolicy},
+	}
+	asked := ag.askToShowMedia("Homepage hero options", shown)
+
+	c, err := control.Dial(filepath.Join(sb.dir, "nearhost", "run"))
+	if err != nil {
+		t.Fatalf("reach the core: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), coreWait)
+	defer cancel()
+	id, err := c.AnswerMedia(ctx, asked, "yes")
+	if err != nil || id == "" {
+		t.Fatalf("Yes over the control API gave the collection %q: %v", id, err)
+	}
+	status, out, err := ag.call(ctx, http.MethodGet, "/v1/media/"+asked, nil)
+	link, _ := out["url"].(string)
+	if want := sb.pageBase() + "/d/" + id + "/"; err != nil || status != http.StatusOK || out["state"] != "open" || link != want {
+		t.Fatalf("after Yes the agent reads %d %v %v, want it open at %s", status, out, err, want)
+	}
+
+	browser := sb.browser()
+	if before := sb.do(browser, http.MethodGet, "/api/v1/state", nil, nil); before.status != http.StatusUnauthorized {
+		t.Fatalf("the state without the cookie answered %d, want 401", before.status)
+	}
+	page := sb.do(browser, http.MethodGet, link, nil, nil)
+	if want := sb.pageBase() + "/files/m/" + id; page.status != http.StatusOK || page.url != want || !strings.HasPrefix(page.header.Get("Content-Type"), "text/html") {
+		t.Fatalf("the link answered %d, %s, at %s; want the app at %s", page.status, page.header.Get("Content-Type"), page.url, want)
+	}
+	// The app answers every path with its index.html, so that says nothing of
+	// the page. Its routes do, in the script the index starts it with.
+	script := appScript.FindString(page.body)
+	if script == "" {
+		t.Fatalf("the app's index.html names no script like %s:\n%s", appScript, page.body)
+	}
+	routes := sb.do(browser, http.MethodGet, script, nil, nil)
+	if routes.status != http.StatusOK || !strings.Contains(routes.body, `"/files/m/[id]":`) {
+		t.Errorf("%s answered %d, and has no route /files/m/[id]: the app built in has no page for a collection", script, routes.status)
+	}
+	// The browser holds the page to the policy in the header and the one in
+	// the index alike.
+	for where, policy := range map[string]string{"header": page.header.Get("Content-Security-Policy"), "index.html": page.body} {
+		if !strings.Contains(policy, "img-src 'self'") || !strings.Contains(policy, "media-src 'self'") {
+			t.Errorf("the policy in the app's %s keeps its page from loading images or video from the core", where)
+		}
+	}
+
+	// The link gave the browser the cookie the app reads the state with.
+	got := sb.do(browser, http.MethodGet, "/api/v1/state", nil, nil)
+	// Opened stays as it is written: the app puts it in the files' addresses.
+	var state struct {
+		Media []struct {
+			ID, Title, Opened string
+			Files             []struct{ Name, Caption, Kind string }
+		} `json:"media"`
+	}
+	if err := json.Unmarshal([]byte(got.body), &state); got.status != http.StatusOK || err != nil {
+		t.Fatalf("the state answered %d: %v", got.status, err)
+	}
+	if len(state.Media) != 1 || state.Media[0].ID != id || state.Media[0].Title != "Homepage hero options" || len(state.Media[0].Files) != len(shown) {
+		t.Fatalf("the state lists the media %+v, want the collection %s of %d files", state.Media, id, len(shown))
+	}
+
+	var video string
+	for i, f := range state.Media[0].Files {
+		want := served[i]
+		if f.Name != shown[i].name || f.Caption != shown[i].caption || f.Kind != want.kind {
+			t.Errorf("the state has file %d as %+v, want %s, %q, %s", i+1, f, shown[i].name, shown[i].caption, want.kind)
+		}
+		// As mediaSrc in the app's src/lib/files/model.ts makes it.
+		src := fmt.Sprintf("/d/%s/%d/%s?v=%s", id, i+1, url.PathEscape(f.Name), url.QueryEscape(state.Media[0].Opened))
+		file := sb.do(browser, http.MethodGet, src, nil, nil)
+		if file.status != http.StatusOK || file.body != shown[i].body {
+			t.Errorf("%s answered %d with %q, want %q", f.Name, file.status, file.body, shown[i].body)
+		}
+		checkMediaHeaders(t, f.Name, file, want.contentType, want.policy)
+		if want.kind == "video" {
+			video = src
+		}
+	}
+
+	film := shown[2].body
+	part := sb.do(browser, http.MethodGet, video, nil, http.Header{"Range": {"bytes=4-11"}})
+	if part.status != http.StatusPartialContent || part.body != film[4:12] || part.header.Get("Content-Range") != fmt.Sprintf("bytes 4-11/%d", len(film)) {
+		t.Errorf("bytes 4 to 11 of the video answered %d, %q with %q, want 206 and %q", part.status, part.header.Get("Content-Range"), part.body, film[4:12])
+	}
+	checkMediaHeaders(t, "a part of the video", part, "video/mp4", mediaPolicy)
+	past := sb.do(browser, http.MethodGet, video, nil, http.Header{"Range": {"bytes=" + strconv.Itoa(len(film)) + "-"}})
+	if past.status != http.StatusRequestedRangeNotSatisfiable || past.header.Get("Content-Range") != fmt.Sprintf("bytes */%d", len(film)) {
+		t.Errorf("a range past the video's end answered %d, %q, want 416 with its size", past.status, past.header.Get("Content-Range"))
+	}
+}
+
+// checkMediaHeaders checks the headers got, the answer for the file called
+// name, came with: its type, which the browser may not guess at, the policy it
+// is held to when opened by itself, and no leave for other sites to read it.
+func checkMediaHeaders(t *testing.T, name string, got pageReply, contentType, policy string) {
+	t.Helper()
+	for header, want := range map[string]string{
+		"Content-Type":            contentType,
+		"Content-Security-Policy": policy,
+		"X-Content-Type-Options":  "nosniff",
+		"Referrer-Policy":         "no-referrer",
+		"Cache-Control":           "no-cache",
+		"Accept-Ranges":           "bytes",
+	} {
+		if v := got.header.Values(header); len(v) != 1 || v[0] != want {
+			t.Errorf("%s came with %s %q, want %q alone", name, header, v, want)
+		}
+	}
+	if v, ok := got.header["Access-Control-Allow-Origin"]; ok {
+		t.Errorf("%s came with Access-Control-Allow-Origin %q, want none", name, v)
 	}
 }
 

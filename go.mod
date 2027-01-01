@@ -24,8 +24,8 @@ require (
 	github.com/kevinburke/ssh_config v1.6.0
 	github.com/klauspost/compress v1.20.5
 	github.com/miekg/dns v1.1.74
-	github.com/nearhost/herdr v0.3.1
-	github.com/nearhost/pwa v0.4.0
+	github.com/nearhost/herdr v0.4.0
+	github.com/nearhost/pwa v0.5.0
 	github.com/pkg/sftp v1.13.13
 	github.com/smallstep/truststore v0.13.0
 	github.com/spf13/cobra v1.10.2
