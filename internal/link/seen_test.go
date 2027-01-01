@@ -283,6 +283,35 @@ func TestSendAndRecordRoutesWaitLittleForTheMachines(t *testing.T) {
 	}
 }
 
+// What was sent before this core had listed its machines is kept by the other
+// core's name for the sender. Sent again once this one has its own name for it,
+// it is still the same. Another sender's with its ID is another.
+func TestSendAgainOnceTheMachinesAreListed(t *testing.T) {
+	leto, mini, release := restartedUnlisted(t)
+	send := func(id string) notify.Result {
+		t.Helper()
+		status, body := leto.call(mini, http.MethodPost, "/send", `{"machine":"mini","input":{"id":"`+id+`","title":"x"}}`)
+		var r notify.Result
+		if err := json.Unmarshal([]byte(body), &r); status != http.StatusOK || err != nil {
+			t.Fatalf("/send = %d %s", status, body)
+		}
+		return r
+	}
+	first := send("s")
+	release()
+	eventually(t, "leto has listed its machines", func() bool { return leto.s.own.Load() != nil })
+	if again := send("s"); again.ID != first.ID {
+		t.Errorf("sent again it is %q, want %q as at first", again.ID, first.ID)
+	}
+	leto.send("hera", notify.Input{ID: "h"})
+	if r := send("h"); r.ID == "h" {
+		t.Error("mini's has the ID of hera's")
+	}
+	if got := leto.ids(); len(got) != 3 {
+		t.Errorf("leto lists %q, want s, h and another", got)
+	}
+}
+
 // A call that outlives the link leaves nothing of it for the next one.
 func TestHelloThatOutlivesTheLink(t *testing.T) {
 	leto, mini, release := restartedUnlisted(t)
@@ -312,7 +341,7 @@ func TestHelloThatOutlivesTheLink(t *testing.T) {
 // has it no more, with nothing to open.
 func TestPushRouteKnowsItsOwnRecords(t *testing.T) {
 	_, leto, mini := linkedCores(t, 20*time.Millisecond) // a record that comes after the State waits for a check
-	leto.ask("l1", "leto") // no device has it yet
+	leto.ask("l1", "leto")                               // no device has it yet
 	leto.pair("phone")
 	inStep(t, leto, mini)
 	for id, want := range map[string]string{

@@ -21,9 +21,9 @@ import (
 // left pending is pushed from here.
 const missedToAdopt = 2
 
-// sendTimeout is how long the other core has to answer a send, which it does
-// within 10 seconds.
-const sendTimeout = 12 * time.Second
+// sendTimeout is how long the other core has to answer a send. It may wait
+// listWithin for its machines, and then answers within 10 seconds.
+const sendTimeout = 15 * time.Second
 
 // heard notes that the other core is there. The caller holds s.mu.
 func (s *Service) heard() { s.seen, s.lost, s.missed = s.clock(), false, 0 }
@@ -264,7 +264,7 @@ func (s *Service) serveSend(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
 		return
 	}
-	result, err := s.o.Notes.Send(r.Context(), s.senderOf(r.Context(), p, in.Machine), in.Input)
+	result, err := s.o.Notes.Send(r.Context(), s.senderOf(r.Context(), p, in.Machine, in.Input.ID), in.Input)
 	if err != nil {
 		s.refuseSend(w, err)
 		return
@@ -273,11 +273,12 @@ func (s *Service) serveSend(w http.ResponseWriter, r *http.Request, p Peer) {
 	_ = json.NewEncoder(w).Encode(result)
 }
 
-// senderOf is the source for what the machine called machine on p sends, as this
-// core calls it. One that p doesn't list, as its name may have changed since, is
-// taken for p's own machine, so that no name can be made up. While this core's
-// machines aren't listed, it is as p calls it.
-func (s *Service) senderOf(ctx context.Context, p Peer, machine string) notify.Source {
+// senderOf is the source for what the machine called machine on p sends as id,
+// as this core calls it. One that p doesn't list, as its name may have changed
+// since, is taken for p's own machine, so that no name can be made up. While
+// this core's machines aren't listed, it is as p calls it, and stays so for that
+// id, or what is sent again would be a second alert.
+func (s *Service) senderOf(ctx context.Context, p Peer, machine, id string) notify.Source {
 	machine = listedName(machine)
 	if !slices.ContainsFunc(p.Machines, func(m Machine) bool { return m.Name == machine }) {
 		machine = p.Machine
@@ -286,10 +287,15 @@ func (s *Service) senderOf(ctx context.Context, p Peer, machine string) notify.S
 		}
 	}
 	src := notify.Source{Kind: notify.FromMachine, Name: machine}
-	if names, ok := s.namesSoon(ctx, p); ok {
-		src = names.ToOwn(src)
+	names, ok := s.namesSoon(ctx, p)
+	if !ok {
+		return src
 	}
-	return src
+	own := names.ToOwn(src)
+	if own != src && !s.o.Notes.Knows(own, id) && s.o.Notes.Knows(src, id) {
+		return src
+	}
+	return own
 }
 
 // refuseSend is refuse for what the notifications' service refused, which says

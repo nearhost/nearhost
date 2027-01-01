@@ -431,6 +431,18 @@ func (s *Service) identify(n Notification) (string, *delivery) {
 	return free, nil
 }
 
+// Knows reports whether src has sent id before, so that Send would take it for
+// the same.
+func (s *Service) Knows(src Source, id string) bool {
+	if id == "" {
+		return false
+	}
+	s.accepting.Lock()
+	defer s.accepting.Unlock()
+	_, d := s.identify(Notification{ID: id, Source: src})
+	return d != nil
+}
+
 // derivedID is the ID for a record that src sent as id, when id is taken. The
 // quotes keep the parts apart, whatever they hold.
 func derivedID(src Source, id string) string {
