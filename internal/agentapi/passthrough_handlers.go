@@ -100,7 +100,7 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 	case !validSession(req.Session):
 		fail(w, http.StatusBadRequest, badSession())
 		return
-	case !plainName(req.Label):
+	case !plainLabel(req.Label):
 		fail(w, http.StatusBadRequest, badLabel())
 		return
 	}
