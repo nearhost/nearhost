@@ -978,9 +978,11 @@ function Get-RemoteInput([string[]]$Arguments) {
 }
 
 # Invoke-Native starts File with Arguments, a command line, and writes Data
-# to its stdin. It gives the process and the tasks reading its stdout and
-# stderr. Data is written as bytes, so no encoding adds a byte order mark or
-# a CR.
+# to its stdin. It gives the process and the tasks writing its stdin and
+# reading its stdout and stderr. Data is written as bytes, so no encoding adds
+# a byte order mark or a CR, and without waiting: nearhost.sh is more than a
+# pipe holds, and an ssh that hangs reads none of it. Close-NativeInput ends
+# stdin once it is written.
 function Invoke-Native([string]$File, [string]$Arguments, [byte[]]$Data) {
 	$psi = New-Object System.Diagnostics.ProcessStartInfo
 	$psi.FileName = $File
@@ -1001,23 +1003,51 @@ function Invoke-Native([string]$File, [string]$Arguments, [byte[]]$Data) {
 	# while its stdin is written.
 	$out = $p.StandardOutput.ReadToEndAsync()
 	$err = $p.StandardError.ReadToEndAsync()
+	$run = @{ Process = $p; In = $null; Out = $out; Err = $err }
 	try {
-		$p.StandardInput.BaseStream.Write($Data, 0, $Data.Length)
+		if ($Data.Length -gt 0) {
+			$run.In = $p.StandardInput.BaseStream.WriteAsync($Data, 0, $Data.Length)
+		} else {
+			$p.StandardInput.Close()
+		}
 	} catch {
 		# A command that fails early reads none of it.
 		$null = $_
 	}
-	try {
-		$p.StandardInput.Close()
-	} catch {
-		$null = $_
+	return $run
+}
+
+# Close-NativeInput ends the stdin of each of Runs, from Invoke-Native, as
+# soon as it is written, waiting up to Limit milliseconds for all of them, or
+# with -1 as long as it takes.
+function Close-NativeInput($Runs, [int]$Limit) {
+	$clock = [Diagnostics.Stopwatch]::StartNew()
+	$left = @($Runs | Where-Object { $null -ne $_.In })
+	while ($left.Count -gt 0) {
+		$ms = -1
+		if ($Limit -ge 0) {
+			$ms = [int][Math]::Max(0, $Limit - $clock.ElapsedMilliseconds)
+		}
+		$n = [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($left | ForEach-Object { $_.In }), $ms)
+		if ($n -lt 0) {
+			return
+		}
+		$run = $left[$n]
+		try {
+			$run.Process.StandardInput.Close()
+		} catch {
+			# A command that failed early read none of it.
+			$null = $_
+		}
+		$run.In = $null
+		$left = @($left | Where-Object { $null -ne $_.In })
 	}
-	return @{ Process = $p; Out = $out; Err = $err }
 }
 
 # Wait-Native waits for Run, from Invoke-Native, to end, and gives its status,
 # stdout and stderr.
 function Wait-Native($Run) {
+	Close-NativeInput $Run -1
 	$Run.Process.WaitForExit()
 	return @{ Code = $Run.Process.ExitCode; Out = $Run.Out.Result; Err = $Run.Err.Result }
 }
@@ -1560,6 +1590,8 @@ function Close-Session([string]$Id) {
 	foreach ($o in $others) {
 		$null = Close-Socket $o.FullName $Id
 	}
+	$runs = @($keep | Where-Object { $_ -is [hashtable] })
+	Close-NativeInput $runs ([int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds))
 	for ($i = 0; $i -lt $lines.Count; $i++) {
 		$run = $keep[$i]
 		if ($run -isnot [hashtable]) {
