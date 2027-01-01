@@ -191,6 +191,26 @@ func inStep(t *testing.T, a, b *testCore) {
 	eventually(t, a.self.Machine+" and "+b.self.Machine+" are in step", func() bool { return holds(a, b) && holds(b, a) && holds(a, b) })
 }
 
+// cutOff has no core reach another, and returns once nothing from before is on
+// its way between a and b. Each makes one call at a time, so one that has
+// called twice since has dealt with what it was answered before. They must ask
+// each other often.
+func (c *testCores) cutOff(a, b *testCore) {
+	c.t.Helper()
+	c.cut.Store(true)
+	hellos := [2]int{a.count("POST /hello"), b.count("POST /hello")}
+	eventually(c.t, "both have called in vain", func() bool {
+		return a.count("POST /hello") > hellos[0]+1 && b.count("POST /hello") > hellos[1]+1
+	})
+}
+
+// toldRead is what k told its apps was read on the other core.
+func (k *testCore) toldRead() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.shared.read)
+}
+
 // every has the cores ask each other so often.
 func every(t *testing.T, d time.Duration) {
 	was := syncEvery
@@ -231,22 +251,24 @@ func TestSyncOneHistory(t *testing.T) {
 	leto.send("leto", notify.Input{ID: "from-leto"})
 	want := []string{"from-leto from leto read false delivered 1", "from-mini from mini read false delivered 1"}
 	eventually(t, "mini lists leto's", func() bool { return slices.Equal(mini.list(), want) })
-	if got := append(leto.pushed(), mini.pushed()...); !slices.Equal(got, []string{"phone from-leto", "phone from-mini"}) {
-		t.Errorf("the pushes are %v, want one of each", got)
-	}
 	for _, k := range []*testCore{leto, mini} {
-		k.mu.Lock()
-		told := map[string]bool{}
-		for _, n := range k.shared.published {
-			told[n.ID] = true
-		}
-		k.mu.Unlock()
-		if !told["from-leto"] || !told["from-mini"] {
-			t.Errorf("%s told its apps of %v", k.self.Machine, told)
-		}
+		// The apps are told once the list has changed.
+		eventually(t, k.self.Machine+" has told its apps of both", func() bool {
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			told := map[string]bool{}
+			for _, n := range k.shared.published {
+				told[n.ID] = true
+			}
+			return told["from-leto"] && told["from-mini"]
+		})
 	}
 	// Each was sent by itself, though a State may have brought it first.
 	eventually(t, "each has sent its record", func() bool { return leto.count("POST /record") > 0 && mini.count("POST /record") > 0 })
+	// Last, when each has dealt with the other's.
+	if got := append(leto.pushed(), mini.pushed()...); !slices.Equal(got, []string{"phone from-leto", "phone from-mini"}) {
+		t.Errorf("the pushes are %v, want one of each", got)
+	}
 }
 
 func TestSyncRecoveryOnTheOtherCore(t *testing.T) {
@@ -289,14 +311,13 @@ func TestSyncRead(t *testing.T) {
 	}
 	mark(mini, "a")
 	eventually(t, "leto's own is read there", func() bool { return read(leto, "a") })
-	leto.mu.Lock()
-	told := slices.Clone(leto.shared.read)
-	leto.mu.Unlock()
-	if !slices.Equal(told, []string{"a"}) {
+	// The apps are told once the list has changed.
+	eventually(t, "leto has told its apps", func() bool { return len(leto.toldRead()) > 0 })
+	if told := leto.toldRead(); !slices.Equal(told, []string{"a"}) {
 		t.Errorf("leto told its apps that %v are read", told)
 	}
 
-	c.cut.Store(true)
+	c.cutOff(leto, mini)
 	leto.send("leto", notify.Input{ID: "c"})
 	mark(leto, "b")
 	mark(leto, "c")
@@ -306,11 +327,14 @@ func TestSyncRead(t *testing.T) {
 	if !read(leto, "a", "b", "c") || !read(mini, "a", "b", "c") {
 		t.Error("one is unread again")
 	}
-	// What was told has been forgotten.
+	// b and c were read on leto itself, so its apps need no telling.
+	if told := leto.toldRead(); !slices.Equal(told, []string{"a"}) {
+		t.Errorf("in the end leto has told its apps that %v are read", told)
+	}
+	// What was told is forgotten. A record from before, still on its way when
+	// the two were in step, has it told once more.
 	for _, k := range []*testCore{leto, mini} {
-		if ids, _ := k.store.ReadAndPushed(); len(ids) != 0 {
-			t.Errorf("%s still tells of %v", k.self.Machine, ids)
-		}
+		eventually(t, k.self.Machine+" tells of none that are read", func() bool { ids, _ := k.store.ReadAndPushed(); return len(ids) == 0 })
 	}
 }
 
@@ -341,7 +365,7 @@ func TestSyncAfterAnOutage(t *testing.T) {
 		t.Fatalf("leto's token on mini = %q, %v", name, ok)
 	}
 
-	c.cut.Store(true)
+	c.cutOff(leto, mini)
 	for i := range 20 {
 		leto.send("leto", notify.Input{ID: fmt.Sprint("leto-", i), App: "backup"})
 		began := time.Now()
@@ -382,7 +406,7 @@ func TestSyncSubscriptionEnded(t *testing.T) {
 	mini.mu.Lock()
 	mini.shared.ended = map[string]bool{pushBase + "phone": true, pushBase + "tablet": true}
 	mini.mu.Unlock()
-	c.cut.Store(true)
+	c.cutOff(leto, mini)
 	mini.send("mini", notify.Input{ID: "a"})
 	leto.subscribe("tablet", pushBase+"tablet-new")
 	c.cut.Store(false)
@@ -478,8 +502,6 @@ func TestSyncRestart(t *testing.T) {
 	leto.send("build-mac", notify.Input{ID: "a"})
 	mini.send("mini", notify.Input{ID: "b"})
 	inStep(t, leto, mini)
-	// A record that is on its way yet has the State taken once more. Each core
-	// makes one call at a time, so it has gone by the next hello.
 	asked := func() {
 		t.Helper()
 		hellos := [2]int{leto.count("POST /hello"), mini.count("POST /hello")}
@@ -487,10 +509,17 @@ func TestSyncRestart(t *testing.T) {
 			return leto.count("POST /hello") > hellos[0]+2 && mini.count("POST /hello") > hellos[1]+2
 		})
 	}
-	asked()
-	lists := [][]string{leto.list(), mini.list()}
 	states := func() int { return leto.count("GET /state") + mini.count("GET /state") }
-	before := states()
+	// A record that is on its way yet has the State taken once more. Once both
+	// have asked twice over and taken none, there is no such record.
+	before := -1
+	eventually(t, "nothing is on its way", func() bool {
+		before = states()
+		asked()
+		asked()
+		return states() == before
+	})
+	lists := [][]string{leto.list(), mini.list()}
 	for _, k := range []*testCore{leto, mini} {
 		k.restart(c)
 		asked()
@@ -574,7 +603,7 @@ func TestSyncStates(t *testing.T) {
 	leto.send("leto", notify.Input{ID: "a"})
 	mini.send("mini", notify.Input{ID: "own"})
 	inStep(t, leto, mini)
-	c.cut.Store(true) // only this test speaks for leto
+	c.cutOff(leto, mini) // only this test speaks for leto
 	body, _, err := leto.s.state(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -845,6 +874,28 @@ func TestSyncRefusedStatesMakeNoStorm(t *testing.T) {
 		}
 		return time.Since(since) > 200*time.Millisecond
 	})
+	// Nor do they ask when they hear the same digest again. Each loop takes
+	// things in turn: a hello would come before its second record.
+	for k, from := range map[*testCore]*testCore{leto: mini, mini: leto} {
+		_, digest, err := from.s.state(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, got := k.call(from, http.MethodPost, "/hello", fmt.Sprintf(`{"digest": %q}`, digest)); status != http.StatusOK {
+			t.Fatalf("/hello = %d %s", status, got)
+		}
+	}
+	for k, to := range map[*testCore]*testCore{leto: mini, mini: leto} {
+		for _, id := range []string{"first", "second"} {
+			id = k.self.Machine + "-" + id
+			k.send(k.self.Machine, notify.Input{ID: id})
+			eventually(t, id+" has come", func() bool { return slices.Contains(to.ids(), id) })
+		}
+	}
+	// The two of the calls above are this test's.
+	if n := leto.count("POST /hello") + mini.count("POST /hello"); n != last+2 {
+		t.Errorf("the two asked %d times more", n-last-2)
+	}
 }
 
 // Only the other core's own records come in by /record.
@@ -1053,9 +1104,8 @@ func TestSyncTokensDeletedMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	inStep(t, leto, mini)
-	if err := os.Remove(mini.tokensPath()); err != nil {
-		t.Fatal(err)
-	}
+	// Windows refuses while mini reads the file, as each round does.
+	eventually(t, "the file is deleted", func() bool { return os.Remove(mini.tokensPath()) == nil })
 	eventually(t, "leto's token passes again", func() bool { _, ok := mini.tokens.Check(token); return ok })
 }
 
@@ -1068,7 +1118,7 @@ func TestSyncAfterAPartialApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	inStep(t, leto, mini)
-	c.cut.Store(true)
+	c.cutOff(leto, mini)
 	tokens, err := os.ReadFile(mini.tokensPath())
 	if err != nil {
 		t.Fatal(err)
@@ -1108,7 +1158,7 @@ func TestSyncAfterAFailedUnlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	inStep(t, leto, mini)
-	c.cut.Store(true)
+	c.cutOff(leto, mini)
 	tokens, err := os.ReadFile(mini.tokensPath())
 	if err != nil {
 		t.Fatal(err)
@@ -1134,7 +1184,7 @@ func TestSyncAfterAFailedUnlink(t *testing.T) {
 func TestSyncOneIDTwoAlerts(t *testing.T) {
 	c, leto, mini := linkedCores(t, 20*time.Millisecond)
 	inStep(t, leto, mini)
-	c.cut.Store(true)
+	c.cutOff(leto, mini)
 	leto.send("leto", notify.Input{ID: "cron"})
 	mini.send("mini", notify.Input{ID: "cron"})
 	c.cut.Store(false)
@@ -1173,7 +1223,7 @@ func TestSyncOneIDTwoAlerts(t *testing.T) {
 func TestSyncOneIDOneAlert(t *testing.T) {
 	c, leto, mini := linkedCores(t, 20*time.Millisecond)
 	inStep(t, leto, mini)
-	c.cut.Store(true)
+	c.cutOff(leto, mini)
 	leto.send("build-mac", notify.Input{ID: "cron"})
 	mini.send("mini", notify.Input{ID: "cron"})
 	c.cut.Store(false)
@@ -1323,9 +1373,12 @@ func TestSyncLateRecord(t *testing.T) {
 		t.Errorf("mini lists %v, want %v", got, want)
 	}
 	inStep(t, leto, mini)
-	read, pushed := mini.store.ReadAndPushed()
-	if got := mini.list(); !slices.Equal(got, want) || len(read)+len(pushed) != 0 {
-		t.Errorf("mini lists %v and tells of %v and %v", got, read, pushed)
+	eventually(t, "mini tells of none that are read or pushed", func() bool {
+		read, pushed := mini.store.ReadAndPushed()
+		return len(read)+len(pushed) == 0
+	})
+	if got := mini.list(); !slices.Equal(got, want) {
+		t.Errorf("in the end mini lists %v, want %v", got, want)
 	}
 }
 
@@ -1343,7 +1396,7 @@ func TestSyncAfterTheLinkEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.cut.Store(true)
+	c.cutOff(leto, mini)
 	if _, err := mini.s.Unlink(); err != nil {
 		t.Fatal(err)
 	}
