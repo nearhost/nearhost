@@ -370,17 +370,12 @@ func (s *Service) loop(ctx context.Context, delay time.Duration) {
 			return
 		}
 		w.ask = w.ask || due
-		if due {
-			s.mu.Lock()
-			s.look()
-			s.mu.Unlock()
-		}
+		s.mu.Lock()
+		s.look() // a call may end a sleep before a check is due
+		s.mu.Unlock()
 		var err error
 		if told, err = s.round(ctx, w, told); err != nil && ctx.Err() == nil {
 			s.failed(err)
-		}
-		if ctx.Err() == nil {
-			s.noteStep(err)
 		}
 		if due && ctx.Err() == nil {
 			// The other core has said what it pushed, or didn't answer.
@@ -422,7 +417,10 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	_, digest, err := s.state(ctx)
 	if err != nil {
 		if w.ask {
-			s.ping(ctx, c, p) // whether the other core is there is to be known all the same
+			// Whether the other core is there is to be known all the same.
+			if s.ping(ctx, c, p) {
+				s.noteStep(p, OwnState)
+			}
 		}
 		return told, err
 	}
@@ -431,9 +429,16 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	}
 	out, err := s.hello(ctx, c, p, digest)
 	if err != nil {
+		if isThere(err) && ctx.Err() == nil {
+			s.noteStep(p, TheirState)
+		}
 		return "", err
 	}
-	return digest, s.catchUp(ctx, c, p, out)
+	why, err := s.catchUp(ctx, c, p, out)
+	if ctx.Err() == nil {
+		s.noteStep(p, why)
+	}
+	return digest, err
 }
 
 // still reports whether p is the core this one is linked with yet, by the same
@@ -444,17 +449,20 @@ func (s *Service) still(p Peer) bool {
 }
 
 // catchUp takes the State of p if it isn't the one that is held, as p answered
-// in says.
-func (s *Service) catchUp(ctx context.Context, c *Client, p Peer, says helloAnswer) error {
+// in says. why is why all of it isn't held then, or "" when it is.
+func (s *Service) catchUp(ctx context.Context, c *Client, p Peer, says helloAnswer) (why Lag, err error) {
 	if says.Machine != "" {
 		p.Machine = machineName(says.Machine, p.URL)
 	}
 	named := s.namedBy(ctx, p)
 	s.mu.Lock()
-	need := s.needs(p, named, says.Digest)
+	held, refused := s.holds(p, named, says.Digest), says.Digest == s.refused
 	s.mu.Unlock()
-	if !need {
-		return nil
+	switch {
+	case held:
+		return "", nil
+	case refused: // and it would be again
+		return Unusable, nil
 	}
 	long := *c
 	long.timeout = stateTimeout
@@ -463,35 +471,36 @@ func (s *Service) catchUp(ctx context.Context, c *Client, p Peer, says helloAnsw
 		came := s.came
 		s.mu.Unlock()
 		status, body, err := long.ask(ctx, http.MethodGet, Prefix+"/state", nil)
+		if err == nil && !success(status) {
+			err = long.problem(status, body)
+		}
 		if err != nil {
-			return err
+			return lagOf(err), err
 		}
-		if !success(status) {
-			return long.problem(status, body)
-		}
-		if done, err := s.apply(ctx, p, body, says.Digest, came); done || err != nil {
-			return err
+		switch done, err := s.apply(ctx, p, body, says.Digest, came); {
+		case err != nil && unusable(err):
+			return Unusable, err
+		case err != nil:
+			return NotSaved, err
+		case done:
+			return "", nil
 		}
 	}
-	return nil // records keep coming; the next round asks again
+	return Busy, nil // records keep coming; the next round asks again
 }
 
-// needs reports whether the State of p with digest is to be taken: it isn't the
-// one last applied, the names it was given have changed, or a record has come
-// since, which may have been older than that State. What is held of it is in
-// three files, each with the State's digest. One that has another, or none,
-// lost its part, or the State was applied or dropped only in part. One that was
-// refused stays so. The caller holds s.mu.
-func (s *Service) needs(p Peer, named, digest string) bool {
-	if digest == s.refused {
-		return false
-	}
+// holds reports whether all of the State of p with digest is held: it is the one
+// last applied, the names it was given are the same, and no record has come since,
+// which may have been older than that State. What is held of it is in three files,
+// each with the State's digest. One that has another, or none, lost its part, or
+// the State was applied or dropped only in part. The caller holds s.mu.
+func (s *Service) holds(p Peer, named, digest string) bool {
 	// With a file that can't be read this core's own State can't be had
 	// either, which is said then.
 	push, pushErr := s.o.Push.PeerDigest()
 	tokens, tokensErr := s.o.Tokens.PeerDigest()
-	return digest != p.Digest || named != p.Named || s.came != s.applied ||
-		s.o.Store.PeerDigest() != digest || pushErr != nil || push != digest || tokensErr != nil || tokens != digest
+	return digest == p.Digest && named == p.Named && s.came == s.applied &&
+		s.o.Store.PeerDigest() == digest && pushErr == nil && push == digest && tokensErr == nil && tokens == digest
 }
 
 // apply makes body, the State of p, all that is held of it. said is the digest
@@ -553,7 +562,6 @@ func (s *Service) apply(ctx context.Context, p Peer, body []byte, said string, c
 		return true, err
 	}
 	s.applied, s.refused = came, ""
-	s.how.says = digest
 	if digest == said {
 		s.failedOn = ""
 	}
@@ -789,7 +797,7 @@ func (s *Service) serveHello(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.mu.Lock()
 		// One that could not be applied is tried again every syncEvery, and not
 		// each time the other core says so: two that can't would never rest.
-		ask := in.Digest != s.failedOn && s.needs(p, named, in.Digest)
+		ask := in.Digest != s.failedOn && in.Digest != s.refused && !s.holds(p, named, in.Digest)
 		s.mu.Unlock()
 		if ask {
 			s.wake(func(w *work) { w.ask = true })

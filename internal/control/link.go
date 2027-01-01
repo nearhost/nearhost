@@ -68,14 +68,17 @@ type LinkInfo struct {
 	// since when it hasn't though the other answers, or zero.
 	InStep      bool      `json:"in_step"`
 	BehindSince time.Time `json:"behind_since,omitzero"`
+	// BehindReason is why, with BehindSince: "cut-off", "their-state", "unusable",
+	// "not-saved", "own-state" or "busy", as link.Lag says.
+	BehindReason string `json:"behind_reason,omitempty"`
 	// ClockAhead is how many seconds the other core's clock is ahead of this
 	// one's, or behind if it is negative; 0 within a minute, and when not known.
 	ClockAhead int `json:"clock_ahead,omitempty"`
 	// KeysDiffer is whether the two have different push keys, so that neither can
 	// push to the other's devices.
 	KeysDiffer bool `json:"keys_differ,omitempty"`
-	// Problem is what is wrong with the link and what to do, or "". It holds no
-	// path and no text of an error, as paired devices get it with the status.
+	// Problem is what is wrong with the link and what to do, or "". It names
+	// this core's machine, as it is read on other devices. It holds no path and no text of an error, as paired devices get it with the status.
 	Problem string `json:"problem,omitempty"`
 }
 

@@ -50,7 +50,7 @@ func checkLink(b doctorBackend, answered bool, status func() (control.Status, er
 // linkRows are the rows of l, which is linked. push is how this core's pushes go.
 func linkRows(l control.LinkInfo, push *control.PushStatus) []check {
 	var rows []check
-	for i, w := range linkSays(l, linkNow()) {
+	for i, w := range linkSays(l, linkNow(), linkHere) {
 		c := w.check
 		if i == 0 {
 			c.detail = linkedWithRow(l.Machine) + c.detail

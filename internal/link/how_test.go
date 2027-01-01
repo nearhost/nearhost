@@ -2,9 +2,11 @@ package link
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -417,7 +419,7 @@ func TestHowOneThatComesBackIsCalledAtOnce(t *testing.T) {
 // A call that only asks whether the other core is there is told nothing of what
 // it shares, so what was known of that stands.
 func TestHowAPingLeavesThemInStep(t *testing.T) {
-	_, _, mini := linkedCores(t, time.Hour)
+	_, leto, mini := linkedCores(t, time.Hour)
 	eventually(t, "they are in step", func() bool { return mini.how().InStep })
 	c, err := mini.s.client(mini.peer())
 	if err != nil {
@@ -426,8 +428,209 @@ func TestHowAPingLeavesThemInStep(t *testing.T) {
 	if !mini.s.ping(t.Context(), c, mini.peer()) {
 		t.Fatal("leto doesn't answer")
 	}
-	mini.s.noteStep(nil) // as a round that had nothing to do ends
+	mini.idle(leto)
 	if h := mini.how(); !h.InStep || !h.Behind.IsZero() {
 		t.Errorf("after a ping mini has the link as %+v, want it in step", h)
+	}
+}
+
+// idle has k's loop make a round in which it asks other nothing, as k has nothing
+// new, and waits until it has ended.
+func (k *testCore) idle(other *testCore) {
+	k.t.Helper()
+	taken := func() bool {
+		k.s.workMu.Lock()
+		defer k.s.workMu.Unlock()
+		return !k.s.waiting.changed
+	}
+	// A late call of other may have k ask all the same: then it is tried again.
+	eventually(k.t, k.self.Machine+" makes a round that asks nothing", func() bool {
+		asked := other.count("POST /hello")
+		// The second is taken up once the round for the first has ended.
+		for range 2 {
+			k.s.changed()
+			eventually(k.t, "the loop takes up what waits", taken)
+		}
+		return other.count("POST /hello") == asked
+	})
+}
+
+// stateFails has k answer all but what it shares, for which it does f.
+func (k *testCore) stateFails(f func(http.ResponseWriter, *http.Request) bool) {
+	k.setBefore(func(w http.ResponseWriter, r *http.Request) bool { return r.URL.Path == Prefix+"/state" && f(w, r) })
+}
+
+// Only a round that compared what is held with what the other core has, or took
+// it, says that the two are in step. What is held may be incomplete though its
+// digest is the one that the other core gave.
+func TestHowARoundThatAsksNothingChangesNothing(t *testing.T) {
+	c, leto, mini := linkedCores(t, time.Hour)
+	c.frozen.Store(time.Now().UnixNano())
+	eventually(t, "they are in step", func() bool { return mini.how().InStep })
+	leto.stateFails(hangUp)
+	mini.s.mu.Lock()
+	mini.s.came++ // as when a record comes that the State may have lacked
+	mini.s.mu.Unlock()
+	began := c.now()
+	ask := func() {
+		asked := leto.count("GET /state")
+		mini.s.wake(func(w *work) { w.ask = true })
+		eventually(t, "what leto shares is asked for", func() bool { return leto.count("GET /state") > asked })
+	}
+	ask()
+	eventually(t, "mini is behind", func() bool { return !mini.how().Behind.IsZero() })
+	for range 3 {
+		c.ahead.Add(int64(20 * time.Second))
+		mini.idle(leto)
+		if h := mini.how(); h.InStep || !h.Behind.Equal(began) {
+			t.Fatalf("after a round that asked nothing it is %+v, want it behind since %v", h, began)
+		}
+		ask()
+		if h := mini.how(); h.InStep || !h.Behind.Equal(began) {
+			t.Fatalf("after one that asked in vain it is %+v, want it behind since %v", h, began)
+		}
+	}
+	leto.setBefore(nil)
+	ask()
+	eventually(t, "they are in step again", func() bool { h := mini.how(); return h.InStep && h.Behind.IsZero() && h.Lag == "" })
+}
+
+func TestHowWhyItIsBehind(t *testing.T) {
+	const arrived = "but not all that it shares arrives"
+	for what, tc := range map[string]struct {
+		do   func(t *testing.T, leto, mini *testCore)
+		want Lag
+	}{
+		"cut off": {func(_ *testing.T, leto, _ *testCore) { leto.stateFails(hangUp) }, CutOff},
+		"cut off on the way": {func(_ *testing.T, leto, _ *testCore) {
+			leto.stateFails(func(w http.ResponseWriter, _ *http.Request) bool {
+				w.Header().Set("Content-Length", "1000")
+				io.WriteString(w, "s3cret")
+				return true
+			})
+		}, CutOff},
+		"leto can't say": {func(_ *testing.T, leto, _ *testCore) {
+			leto.stateFails(func(w http.ResponseWriter, _ *http.Request) bool {
+				report.WriteProblem(w, report.Errorf(report.NotifyPushFile, "No."), nil)
+				return true
+			})
+		}, TheirState},
+		"leto can't say, and so not whether it has more": {func(_ *testing.T, leto, _ *testCore) {
+			leto.mu.Lock()
+			defer leto.mu.Unlock()
+			leto.shared.pairedErr = report.Errorf(report.NotifyPushFile, "No.")
+		}, TheirState},
+		"not usable": {func(_ *testing.T, leto, _ *testCore) {
+			leto.stateFails(func(w http.ResponseWriter, _ *http.Request) bool {
+				io.WriteString(w, "{}")
+				return true
+			})
+		}, Unusable},
+		"mini can't say": {func(_ *testing.T, _, mini *testCore) {
+			mini.mu.Lock()
+			defer mini.mu.Unlock()
+			mini.shared.pairedErr = errors.New("s3cret")
+		}, OwnState},
+		"not saved": {func(t *testing.T, _, mini *testCore) {
+			t.Cleanup(func() {
+				mini.close() // which makes it private, as it would a file
+				os.Chmod(mini.historyPath(), 0o700)
+			})
+			// Nothing takes the place of a folder that holds a file.
+			eventually(t, "the history gives way", func() bool {
+				return os.RemoveAll(mini.historyPath()) == nil && os.MkdirAll(filepath.Join(mini.historyPath(), "in-the-way"), 0o700) == nil
+			})
+		}, NotSaved},
+	} {
+		t.Run(what, func(t *testing.T) {
+			c, leto, mini := watched(t)
+			tc.do(t, leto, mini)
+			leto.send("leto", notify.Input{ID: "a"})
+			eventually(t, "the reason is known", func() bool {
+				h := mini.how()
+				return h.State == Answering && !h.InStep && !h.Behind.IsZero() && h.Lag == tc.want
+			})
+			c.pass(logAgain+time.Minute, leto)
+			want := 0
+			if tc.want == CutOff {
+				want = 1 // for the spell, not for each check
+			}
+			if got := strings.Count(mini.logs(), arrived); got != want {
+				t.Errorf("it is logged %d times, want %d:\n%s", got, want, mini.logs())
+			}
+			if tc.want == CutOff && strings.Contains(mini.logs(), leto.url) {
+				t.Errorf("the log holds the error:\n%s", mini.logs())
+			}
+			if tc.want != CutOff {
+				return
+			}
+			leto.setBefore(nil)
+			eventually(t, "they are in step again", func() bool { h := mini.how(); return h.InStep && h.Lag == "" })
+			leto.stateFails(hangUp)
+			leto.send("leto", notify.Input{ID: "b"})
+			eventually(t, "the next spell is logged", func() bool { return strings.Count(mini.logs(), arrived) == 2 })
+		})
+	}
+}
+
+// Nothing was asked while this machine slept, so none of that counts.
+func TestHowBehindAfterASleep(t *testing.T) {
+	c, leto, mini := watched(t)
+	leto.stateFails(hangUp)
+	leto.send("leto", notify.Input{ID: "a"})
+	eventually(t, "mini is behind", func() bool { return !mini.how().Behind.IsZero() })
+	c.ahead.Add(int64(8 * time.Hour))
+	c.checks(leto)
+	if h := mini.how(); h.InStep || !h.Behind.Equal(c.now()) {
+		t.Errorf("as it wakes it is %+v, want it behind since %v", h, c.now())
+	}
+}
+
+// A core that was to be back by now is tried from when this machine wakes.
+func TestHowAfterASleepPastTheGrace(t *testing.T) {
+	c, leto, mini := watched(t)
+	leto.stop(c, false)
+	mini.wantHow("restarting", Restarting, "")
+	c.ahead.Add(int64(8 * time.Hour))
+	c.checks(leto)
+	woke := c.now()
+	if h := mini.wantHow("awake", NotAnswering, Unreachable); !h.Since.Equal(woke) {
+		t.Errorf("as it wakes it is %+v, want it since %v", h, woke)
+	}
+	c.pass(2*time.Minute, leto)
+	if h := mini.how(); !h.Since.Equal(woke) {
+		t.Errorf("later it is %+v, want it since %v", h, woke)
+	}
+}
+
+// What came after the time it is now says nothing of whether the other core calls.
+func TestHowAfterTheClockWasSetBack(t *testing.T) {
+	c, leto, mini := watched(t)
+	leto.setBefore(hangUp)
+	mini.wantHow("cut", OneWay, Unreachable)
+	leto.close()
+	c.ahead.Add(-int64(time.Hour))
+	c.pass(2*time.Minute, leto) // a call that leto made before it died may come late
+	if h := mini.how(); h.State != NotAnswering || h.Since.After(c.now()) {
+		t.Errorf("once leto is dead and the clock went back it is %+v, want it not answering", h)
+	}
+}
+
+// The other core's call may have this one make a round before its next check is
+// due. That round sees the sleep too.
+func TestHowBehindAfterASleepThatACallEnds(t *testing.T) {
+	c, leto, mini := linkedCores(t, time.Hour)
+	c.frozen.Store(time.Now().UnixNano())
+	leto.stateFails(hangUp)
+	leto.send("leto", notify.Input{ID: "a"})
+	mini.s.wake(func(w *work) { w.ask = true })
+	eventually(t, "mini is behind", func() bool { return !mini.how().Behind.IsZero() })
+	c.ahead.Add(int64(8 * time.Hour))
+	asked := leto.count("GET /state")
+	mini.s.wake(func(w *work) { w.ask = true })
+	eventually(t, "mini asks again", func() bool { return leto.count("GET /state") > asked })
+	mini.idle(leto) // so that round has ended
+	if h := mini.how(); !h.Behind.Equal(c.now()) {
+		t.Errorf("as it wakes it is %+v, want it behind since %v", h, c.now())
 	}
 }

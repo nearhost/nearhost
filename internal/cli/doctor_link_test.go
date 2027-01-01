@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -76,6 +77,13 @@ func silent(state link.Standing, reason link.Reason) func(*control.LinkInfo) {
 	}
 }
 
+// behind is a link that lacks some of what leto shares, for this reason.
+func behind(why string) func(*control.LinkInfo) {
+	return func(l *control.LinkInfo) {
+		l.InStep, l.BehindSince, l.BehindReason = false, past(5*time.Minute), why
+	}
+}
+
 // linkStates are the states a link can be in, with what status and doctor say.
 var linkStates = []struct {
 	name   string
@@ -90,17 +98,65 @@ var linkStates = []struct {
 	{"just linked", linkedWith(func(l *control.LinkInfo) { l.InStep, l.BehindSince = false, past(10*time.Second) }),
 		"Link: leto (answered 12 seconds ago, notifications not in step yet)",
 		[]string{"ok    Link             Linked with leto — answered 12 seconds ago, notifications not in step yet"}},
-	{"behind", linkedWith(func(l *control.LinkInfo) { l.InStep, l.BehindSince = false, past(5*time.Minute) }),
-		"Link: leto (answered 12 seconds ago, notifications out of step for 5 minutes)",
+	{"behind, cut-off", linkedWith(behind("cut-off")),
+		"Link: leto (answered 12 seconds ago, notifications out of step for 5 minutes: not all that it shares arrives)",
 		[]string{
-			"warn  Link             Linked with leto — answered 12 seconds ago, notifications out of step for 5 minutes",
-			"      fix: See why in core.log, here and on leto",
+			"warn  Link             Linked with leto — answered 12 seconds ago, notifications out of step for 5 minutes: not all that it shares arrives",
+			"      fix: Check the network between the two and any proxy in front of leto, as long answers are cut off or come too slowly",
 		}},
+	{"behind, their-state", linkedWith(behind("their-state")),
+		"Link: leto (answered 12 seconds ago, notifications out of step for 5 minutes: it can't read all that it shares)",
+		[]string{
+			"warn  Link             Linked with leto — answered 12 seconds ago, notifications out of step for 5 minutes: it can't read all that it shares",
+			"      fix: Run `nearhost doctor` on leto, which names the file",
+		}},
+	{"behind, unusable", linkedWith(behind("unusable")),
+		"Link: leto (answered 12 seconds ago, notifications out of step for 5 minutes: this machine can't use what leto shares)",
+		[]string{
+			"warn  Link             Linked with leto — answered 12 seconds ago, notifications out of step for 5 minutes: this machine can't use what leto shares",
+			"      fix: Update Nearhost here and on leto to the same release",
+		}},
+	{"behind, not-saved", linkedWith(behind("not-saved")),
+		"Link: leto (answered 12 seconds ago, notifications out of step for 5 minutes: this machine can't save what leto shares)",
+		[]string{
+			"warn  Link             Linked with leto — answered 12 seconds ago, notifications out of step for 5 minutes: this machine can't save what leto shares",
+			"      fix: Run `nearhost doctor` here, and check that the disk isn't full",
+		}},
+	{"behind, own-state", linkedWith(behind("own-state")),
+		"Link: leto (answered 12 seconds ago, notifications out of step for 5 minutes: this machine can't read all that it shares itself)",
+		[]string{
+			"warn  Link             Linked with leto — answered 12 seconds ago, notifications out of step for 5 minutes: this machine can't read all that it shares itself",
+			"      fix: Run `nearhost doctor` here, which names the file",
+		}},
+	{"behind, busy", linkedWith(behind("busy")),
+		"Link: leto (answered 12 seconds ago, notifications out of step for 5 minutes: more comes each time it is taken)",
+		[]string{
+			"warn  Link             Linked with leto — answered 12 seconds ago, notifications out of step for 5 minutes: more comes each time it is taken",
+			"      fix: Find what sends notifications on leto without a pause, and stop it",
+		}},
+	{"behind, tired", linkedWith(behind("tired")),
+		"Link: leto (answered 12 seconds ago, notifications out of step for 5 minutes: not all of it can be taken)",
+		[]string{
+			"warn  Link             Linked with leto — answered 12 seconds ago, notifications out of step for 5 minutes: not all of it can be taken",
+			"      fix: Run `nearhost doctor` here and on leto",
+		}},
+	{"behind, and not checked since", linkedWith(func(l *control.LinkInfo) {
+		behind("cut-off")(l)
+		l.LastAnswered = past(91 * time.Second)
+	}),
+		"Link: leto (last answered 1 minute ago, and not checked since)",
+		[]string{"info  Link             Linked with leto — last answered 1 minute ago, and not checked since"}},
+	{"in step, and not checked since", linkedWith(func(l *control.LinkInfo) { l.LastAnswered = past(8 * time.Hour) }),
+		"Link: leto (last answered 8 hours ago, and not checked since)",
+		[]string{"info  Link             Linked with leto — last answered 8 hours ago, and not checked since"}},
+	{"in step, as long ago as it may be", linkedWith(func(l *control.LinkInfo) { l.LastAnswered = past(90 * time.Second) }),
+		"Link: leto (answered 1 minute ago, notifications in step)",
+		[]string{"ok    Link             Linked with leto — answered 1 minute ago, notifications in step"}},
 	{"not checked yet", linkedWith(func(l *control.LinkInfo) {
 		l.State, l.InStep, l.LastAnswered, l.LastCalled = string(link.Unchecked), false, time.Time{}, time.Time{}
 	}),
-		"Link: leto (not checked yet, as Nearhost has just started)",
-		[]string{"info  Link             Linked with leto — not checked yet, as Nearhost has just started"}},
+		"Link: leto (not checked yet)",
+		[]string{"info  Link             Linked with leto — not checked yet"}},
 	{"its first check failed", linkedWith(func(l *control.LinkInfo) {
 		silent(link.NotAnswering, link.Unreachable)(l)
 		l.Since = linkAt
@@ -117,16 +173,16 @@ var linkStates = []struct {
 			"      fix: Run `nearhost doctor` on leto. If it has a new certificate authority since the two were linked, run `nearhost unlink` here, then link them again",
 		}},
 	{"unlinked there", linkedWith(silent(link.NotAnswering, link.NotLinked)),
-		"Link: leto (no answer for 5 minutes: it says that it isn't linked with this one any more)",
+		"Link: leto (no answer for 5 minutes: it says that it isn't linked with this machine any more)",
 		[]string{
-			"warn  Link             Linked with leto — no answer for 5 minutes: it says that it isn't linked with this one any more",
+			"warn  Link             Linked with leto — no answer for 5 minutes: it says that it isn't linked with this machine any more",
 			"      fix: Run `nearhost unlink` here, then link the two again",
 		}},
 	{"another 401", linkedWith(silent(link.NotAnswering, link.NotKnown)),
-		"Link: leto (no answer for 5 minutes: what answers at its address doesn't know this Nearhost)",
+		"Link: leto (no answer for 5 minutes: what answers at its address doesn't know this machine's Nearhost)",
 		[]string{
-			"warn  Link             Linked with leto — no answer for 5 minutes: what answers at its address doesn't know this Nearhost",
-			"      fix: Check that its address leads to leto, and that Nearhost there is as new as this one",
+			"warn  Link             Linked with leto — no answer for 5 minutes: what answers at its address doesn't know this machine's Nearhost",
+			"      fix: Check that its address leads to leto, and that Nearhost there is as new as here",
 		}},
 	{"refused", linkedWith(silent(link.NotAnswering, link.Refused)),
 		"Link: leto (no answer for 5 minutes: what answers at its address isn't its Nearhost, or can't do what it is asked)",
@@ -332,7 +388,7 @@ func TestDoctorLinkFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		if running {
-			m.core(t, control.Status{Link: &control.LinkInfo{Problem: "Nearhost can't read the file."}})
+			m.core(t, control.Status{Link: &control.LinkInfo{Problem: "Nearhost on mini can't read the file."}})
 		}
 		out := m.run(t, m.backend(), nil)
 		wantLinkLines(t, out,
@@ -349,8 +405,8 @@ func TestDoctorLinkFile(t *testing.T) {
 		}
 	}
 	var out strings.Builder
-	st := control.Status{Info: testStatus.Info, Link: &control.LinkInfo{Problem: "Nearhost can't read the file."}}
-	if err := printStatus(&out, st, "", &report.Collector{}); err != nil || !strings.HasSuffix(out.String(), "Link: not known (Nearhost can't read the file.)\n") {
+	st := control.Status{Info: testStatus.Info, Link: &control.LinkInfo{Problem: "Nearhost on mini can't read the file."}}
+	if err := printStatus(&out, st, "", &report.Collector{}); err != nil || !strings.HasSuffix(out.String(), "Link: not known (Nearhost here can't read or understand the file that holds the link to another core. Run `nearhost doctor` here, which names the file to repair, or `nearhost unlink` and then link the two again.)\n") {
 		t.Errorf("status prints %v\n%s", err, out.String())
 	}
 }
@@ -429,7 +485,7 @@ func TestCoreStatusSaysHowTheLinkIs(t *testing.T) {
 	check("before it starts", link.Unchecked, "", "different push keys")
 	notes.link.Start(func(context.Context) ([]link.Machine, error) { return []link.Machine{{Name: "mini"}}, nil })
 	check("once it has called", link.NotAnswering, link.TheirFile,
-		"The Nearhost on leto doesn't answer: it can't use the file that holds its link. Run `nearhost doctor` on leto", "different push keys")
+		"The Nearhost on leto doesn't answer: it can't use the file that holds its link. Run `nearhost doctor` on leto", "mini and leto have different push keys")
 
 	path, err := config.LinkPath()
 	if err != nil {
@@ -439,7 +495,63 @@ func TestCoreStatusSaysHowTheLinkIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := c.Status().Link
-	if l == nil || l.Linked || l.Problem == "" || strings.Contains(l.Problem, path) || strings.Contains(l.Problem, "s3cret") {
+	if l == nil || l.Linked || !strings.HasPrefix(l.Problem, "Nearhost on mini can't read") || strings.Contains(l.Problem, path) || strings.Contains(l.Problem, "s3cret") {
 		t.Errorf("with a broken file status = %+v", l)
+	}
+}
+
+// LinkInfo.Problem is read on a phone too, where no machine is this one: it names
+// the machines. What status and doctor print is read on this one.
+func TestLinkProblemNamesTheMachines(t *testing.T) {
+	stopLinkClock(t)
+	local := regexp.MustCompile(`(?i)\b(here|this machine|this one|this nearhost|this core)\b`)
+	check := func(name, problem string, faulty bool) {
+		t.Helper()
+		if (problem != "") != faulty {
+			t.Errorf("%s: the problem is %q", name, problem)
+		}
+		if m := local.FindString(problem); m != "" {
+			t.Errorf("%s: %q says %q", name, problem, m)
+		}
+		if faulty && !strings.Contains(problem, "mini") && !strings.Contains(problem, "leto") {
+			t.Errorf("%s: %q names no machine", name, problem)
+		}
+	}
+	seen := map[string]bool{}
+	for _, tc := range linkStates {
+		if tc.link == nil {
+			continue
+		}
+		faulty := false
+		for _, line := range tc.doctor {
+			faulty = faulty || strings.HasPrefix(line, "warn") || strings.HasPrefix(line, "FAIL")
+		}
+		check(tc.name, linkProblem(*tc.link, "mini"), faulty)
+		seen[tc.link.Reason], seen[tc.link.BehindReason] = true, true
+	}
+	check("the file", linkFileProblem("mini"), true)
+	// Every reason, both ways: a one-way link has words of its own.
+	for _, why := range []link.Reason{link.Unreachable, link.Certificate, link.Refused, link.NotLinked, link.NotKnown, link.TheirFile} {
+		if !seen[string(why)] {
+			t.Errorf("no state above has the reason %q", why)
+		}
+		check("one way, "+string(why), linkProblem(*linkedWith(silent(link.OneWay, why)), "mini"), true)
+	}
+	for _, why := range []link.Lag{link.CutOff, link.TheirState, link.Unusable, link.NotSaved, link.OwnState, link.Busy} {
+		if !seen[string(why)] {
+			t.Errorf("no state above is behind by %q", why)
+		}
+	}
+	for _, tc := range []struct {
+		change func(*control.LinkInfo)
+		want   string
+	}{
+		{silent(link.OneWay, link.NotLinked), "Calls from mini to leto fail, though leto's reach mini: it says that it isn't linked with mini any more. Run `nearhost unlink` on mini, then link the two again."},
+		{func(l *control.LinkInfo) { l.ClockAhead = 90 }, "The clock of leto is ahead of mini's, so an older notification can replace a newer one. Have both machines set their clocks from the internet."},
+		{behind("own-state"), "The Nearhost on mini doesn't have all that leto shares: mini can't read all that it shares itself. Run `nearhost doctor` on mini, which names the file."},
+	} {
+		if got := linkProblem(*linkedWith(tc.change), "mini"); got != tc.want {
+			t.Errorf("the problem is %q, want %q", got, tc.want)
+		}
 	}
 }

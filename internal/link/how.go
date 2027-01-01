@@ -39,6 +39,20 @@ const (
 	TheirFile   Reason = "link-file"   // it can't read its own half of the link
 )
 
+// Lag is why this core lacks some of what the other one shares, though that one
+// answers.
+type Lag string
+
+// The lags.
+const (
+	CutOff     Lag = "cut-off"     // what it shares doesn't arrive whole, or in time
+	TheirState Lag = "their-state" // it can't say what it shares
+	Unusable   Lag = "unusable"    // what it shares can't be used here
+	NotSaved   Lag = "not-saved"   // this core can't save it
+	OwnState   Lag = "own-state"   // this core can't say what it shares itself, and so asks for nothing
+	Busy       Lag = "busy"        // more came each time it was taken
+)
+
 // How is how the link to the other core is.
 type How struct {
 	State  Standing
@@ -50,9 +64,10 @@ type How struct {
 	// NotAnswering and OneWay that is the first call in a row that failed.
 	Since time.Time
 	// InStep is whether this core has all that the other one shares. Behind is
-	// since when it hasn't though the other one answers, or zero.
+	// since when it hasn't though the other one answers, or zero, and Lag is why.
 	InStep bool
 	Behind time.Time
+	Lag    Lag
 	// Ahead is how far the other core's clock is ahead of this one's, or behind if
 	// it is negative; 0 when that is within maxApart or isn't known.
 	Ahead time.Duration
@@ -69,9 +84,11 @@ type health struct {
 	reason           Reason    // why the last one did
 	heardSince       bool      // the other core has called since failing
 	oneWay           bool      // and a call to it has failed after that
-	says             string    // the digest that the other core last gave, or that of the State applied since
-	inStep           bool
-	behind           time.Time
+	inStep           bool      // as in How, when the other core was last asked what it has
+	behind           time.Time // as in How; what is missing is missing too while it doesn't answer
+	lag              Lag
+	cutSaid          bool      // the log has that this core is behind by CutOff
+	tried            time.Time // since when the other core is tried: this machine was off or asleep before
 	ahead            time.Duration
 }
 
@@ -90,10 +107,16 @@ func (h *health) fails(now time.Time, why Reason) {
 		h.failing = now
 	}
 	h.reason, h.oneWay = why, h.oneWay || h.heardSince
+	h.inStep = false // until it is asked again what it has
 }
 
-// slept notes that this machine slept until now: nothing was tried meanwhile.
-func (h *health) slept(now time.Time) {
+// awake notes that the other core is tried from now on, as this core has started or
+// its machine has slept: nothing was tried before.
+func (h *health) awake(now time.Time) {
+	h.tried = now
+	if !h.behind.IsZero() {
+		h.behind = now
+	}
 	if !h.failing.IsZero() {
 		h.failing = now
 	}
@@ -144,37 +167,59 @@ func (s *Service) How(p Peer) How {
 		out.State = Unchecked
 		return out
 	case h.failing.IsZero():
-		out.InStep, out.Behind, out.Ahead = h.inStep, h.behind, h.ahead
+		out.InStep, out.Behind, out.Lag, out.Ahead = h.inStep, h.behind, h.lag, h.ahead
 		return out
 	}
 	out.State, out.Reason, out.Since = NotAnswering, reason, h.failing
-	if !left.Left.IsZero() && left.Left.Before(h.failing) {
+	if !left.Left.Before(h.tried) && !left.Left.IsZero() && left.Left.Before(h.failing) {
 		out.Since = left.Left
 	}
-	if h.oneWay && now.Sub(h.called) <= sleptAfter {
+	// One that called later than now did before the clock was set back.
+	if passed := now.Sub(h.called); h.oneWay && passed >= 0 && passed <= sleptAfter {
 		out.State, out.Ahead = OneWay, h.ahead
 	}
 	return out
 }
 
-// noteStep notes, after a round that ended with err, whether this core has all
-// that the other one shares.
-func (s *Service) noteStep(err error) {
+// noteStep notes, after p answered a round that asked what it has, why this core
+// doesn't hold all of it, or "" when it does. No other round says anything of that.
+func (s *Service) noteStep(p Peer, why Lag) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, linked, fileErr := s.o.File.Peer()
-	h := &s.how
-	switch {
-	case fileErr != nil || !linked || !h.failing.IsZero() || h.answered.IsZero():
-		h.inStep, h.behind = false, time.Time{}
-	case err == nil && h.says != "" && h.says == p.Digest:
-		h.inStep, h.behind = true, time.Time{}
-	default:
-		h.inStep = false
-		if h.behind.IsZero() {
-			h.behind = s.o.Now()
-		}
+	if s.running.Err() != nil || !s.still(p) {
+		return
 	}
+	h := &s.how
+	h.inStep, h.lag = why == "", why
+	if h.inStep {
+		h.behind, h.cutSaid = time.Time{}, false
+		return
+	}
+	if h.behind.IsZero() {
+		h.behind = s.clock()
+	}
+	if why == CutOff && !h.cutSaid {
+		// The others are logged as the errors that they are. This is a core that
+		// can't be reached, which is no news but for one that has just answered.
+		h.cutSaid = true
+		s.log(report.Warnf(report.LinkBehind, "%s answers, but not all that it shares arrives, so this core may lack some of its notifications.", p.Machine))
+	}
+}
+
+// lagOf is why the State of the other core, which has just answered, couldn't be
+// had, by the error that asking for it gave.
+func lagOf(err error) Lag {
+	if m, ok := report.As(err); !ok || m.Code == report.LinkUnreachable || m.Code == report.LinkCertificate {
+		return CutOff
+	}
+	return TheirState
+}
+
+// unusable reports whether err, which apply gave, is that the State itself is
+// wrong, and not that it couldn't be kept.
+func unusable(err error) bool {
+	m, ok := report.As(err)
+	return ok && m.Code == report.LinkRefused
 }
 
 // heardTime notes what p, which calls, has its clock at. This core's own calls

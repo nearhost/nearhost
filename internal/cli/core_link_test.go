@@ -683,7 +683,7 @@ func TestLinkInfoSaysThatTheOtherCoreHasNoLink(t *testing.T) {
 		info, err = o.LinkInfo()
 		return err == nil && info.Problem != ""
 	}, "a problem")
-	if !info.Linked || !strings.Contains(info.Problem, "mini") || !strings.Contains(info.Problem, "isn't linked with this one any more") || !strings.Contains(info.Problem, "nearhost unlink") || strings.Contains(info.Problem, srv.URL) {
+	if !info.Linked || !strings.Contains(info.Problem, "mini") || !strings.Contains(info.Problem, "isn't linked with leto any more") || !strings.Contains(info.Problem, "nearhost unlink") || strings.Contains(info.Problem, srv.URL) {
 		t.Errorf("LinkInfo = %+v", info)
 	}
 }

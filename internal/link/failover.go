@@ -117,7 +117,7 @@ func (s *Service) hello(ctx context.Context, c *Client, p Peer, digest string) (
 	}
 	s.noteCall(ctx, p, err)
 	if err == nil {
-		s.answered(p, out, ahead)
+		s.answered(p, out.Run, ahead)
 	}
 	return out, err
 }

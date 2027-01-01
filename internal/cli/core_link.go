@@ -13,6 +13,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/hostname"
 	"github.com/nearhost/nearhost/internal/link"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/proxy"
@@ -133,8 +134,7 @@ func (o *coreOps) JoinLink(ctx context.Context, url string) (control.LinkInfo, e
 func (o *coreOps) LinkInfo() (control.LinkInfo, error) {
 	p, seen, linked, err := o.notes.link.Other()
 	if linkFileBad(err) {
-		return control.LinkInfo{Problem: "Nearhost can't read or understand the file that holds the link to another core. " +
-			"Run `nearhost unlink`, then link the two cores again."}, nil
+		return control.LinkInfo{Problem: linkFileProblem(o.ownMachine())}, nil
 	}
 	if err != nil || !linked {
 		return control.LinkInfo{}, err
@@ -143,10 +143,20 @@ func (o *coreOps) LinkInfo() (control.LinkInfo, error) {
 	info := control.LinkInfo{
 		Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen, Watch: !p.Unwatched,
 		State: string(h.State), Reason: string(h.Reason), Since: h.Since, LastAnswered: h.Answered, LastCalled: h.Called,
-		InStep: h.InStep, BehindSince: h.Behind, ClockAhead: int(h.Ahead / time.Second), KeysDiffer: o.notes.link.KeysDiffer(p),
+		InStep: h.InStep, BehindSince: h.Behind, BehindReason: string(h.Lag), ClockAhead: int(h.Ahead / time.Second), KeysDiffer: o.notes.link.KeysDiffer(p),
 	}
-	info.Problem = linkProblem(info)
+	info.Problem = linkProblem(info, o.ownMachine())
 	return info, nil
+}
+
+// ownMachine is what this core's machine is called on other devices, as in the
+// alerts about the link.
+func (o *coreOps) ownMachine() string {
+	if name := o.notes.link.OwnName(); name != "" {
+		return name
+	}
+	host, _ := osHostname()
+	return cmp.Or(hostname.Short(host), "the other machine")
 }
 
 // linkStatus is LinkInfo for status; nil when there is no link, and its file can be

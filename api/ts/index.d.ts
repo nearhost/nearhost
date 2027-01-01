@@ -2353,14 +2353,25 @@ export interface components {
             in_step: boolean;
             /**
              * Format: date-time
-             * @description Since when this core hasn't, though the other one answers.
+             * @description Since when this core hasn't, though the other one answers. It may take a minute without a fault.
              */
             behind_since?: string;
+            /**
+             * @description Why this core hasn't, with `behind_since`. A newer core may give another.
+             *
+             *     - `cut-off`: what the other core shares doesn't arrive whole, or in time.
+             *     - `their-state`: the other core can't read all that it shares.
+             *     - `unusable`: this core can't use what the other one shares.
+             *     - `not-saved`: this core can't save it.
+             *     - `own-state`: this core can't read all that it shares itself.
+             *     - `busy`: more came each time it was taken.
+             */
+            behind_reason?: string;
             /** @description How many seconds the other core's clock is ahead of this one's, or behind if it is negative. Absent when the two are within a minute of each other, and when it isn't known. */
             clock_ahead?: number;
             /** @description Whether the two cores have different push keys, so that neither can push to the other's devices. */
             keys_differ?: boolean;
-            /** @description What is wrong with the link and what to do about it, in words for the user; absent when nothing is known to be. With `linked` false it is that the file which holds the link can't be read. */
+            /** @description What is wrong with the link and what to do about it, in words for the user that name both machines, so they can be shown on any device; absent when nothing is known to be. With `linked` false it is that the file which holds the link can't be read. */
             problem?: string;
         };
         /** @description How a link ended. */
