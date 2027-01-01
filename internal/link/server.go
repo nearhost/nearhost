@@ -107,7 +107,7 @@ type Service struct {
 	first    *firstList                               // nil until a push waits for it
 	came     int                                      // how many records the other core has sent singly
 	applied  int                                      // what came was when its State last applied was asked for
-	failedOn string                                   // the digest it gave last, if what it then sent wasn't that or could not be applied
+	failedOn string                                   // the digest it gave last, if what it then sent wasn't that, never came or could not be applied
 	refused  string                                   // the same, if it never can be applied: it isn't valid
 
 	listing  sync.Mutex                // held while machines is called; never taken with mu held

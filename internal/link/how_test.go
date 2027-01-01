@@ -688,3 +688,24 @@ func TestHowGivesTimesOfTheWallClock(t *testing.T) {
 	mini.wantHow("cut", OneWay, Unreachable)
 	check("cut")
 }
+
+// Two cores that can't take what the other shares each try again at the next
+// check, and not each time that the other calls: they would never rest.
+func TestTwoThatAreBehindRest(t *testing.T) {
+	_, leto, mini := linkedCores(t, time.Hour)
+	for _, k := range []*testCore{leto, mini} {
+		k.stateFails(func(w http.ResponseWriter, _ *http.Request) bool {
+			w.WriteHeader(http.StatusBadGateway)
+			return true
+		})
+	}
+	leto.pair("phone")
+	mini.pair("tablet")
+	eventually(t, "both are behind", func() bool { return leto.how().Lag == CutOff && mini.how().Lag == CutOff })
+	calls := func() int { return leto.count("POST /hello") + mini.count("POST /hello") }
+	eventually(t, "they rest", func() bool {
+		before := calls()
+		time.Sleep(100 * time.Millisecond)
+		return calls() == before
+	})
+}

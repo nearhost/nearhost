@@ -476,6 +476,13 @@ func (s *Service) catchUp(ctx context.Context, c *Client, p Peer, says helloAnsw
 		if err == nil && !success(status) {
 			err = long.problem(status, body)
 		}
+		if err != nil || !json.Valid(body) {
+			s.mu.Lock()
+			if s.still(p) {
+				s.failedOn = says.Digest // as in apply
+			}
+			s.mu.Unlock()
+		}
 		if err != nil {
 			return lagOf(err), err
 		}
