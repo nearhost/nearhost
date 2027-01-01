@@ -42,22 +42,39 @@ func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
 	case !s.still(p):
 	case there:
 		s.heard()
-		s.disowned = isDisowned(err)
+		s.disowned = false
 	default:
 		s.lost = true
+		if isRefusal(err) {
+			s.disowned = isDisowned(err)
+		}
 	}
 }
 
 // isThere reports whether a call that gave err was answered by a core that
-// runs: it did what it was asked, or said why not in Nearhost's own words. What
-// stands before a dead one may answer too, but not with those. One that can't
-// read its link does nothing that is asked of it, so it is as good as none.
+// runs and knows the link: it did what it was asked, or said why not in
+// Nearhost's own words. What stands before a dead one may answer too, but not
+// with those. One that can't read its link, or refuses this core, can't say what
+// it pushed and does nothing that is asked of it, so it is as good as none. If it
+// was only unlinked it may push still, and a device then gets that twice.
 func isThere(err error) bool {
 	if err == nil {
 		return true
 	}
 	m, ok := report.As(err)
-	return ok && !slices.Contains([]report.Code{report.LinkUnreachable, report.LinkCertificate, report.LinkRefused, report.LinkFile}, m.Code)
+	return ok && !isRefusal(err) &&
+		!slices.Contains([]report.Code{report.LinkUnreachable, report.LinkCertificate, report.LinkRefused, report.LinkFile}, m.Code)
+}
+
+// isRefusal reports whether err is a 401 in Nearhost's own words: what answered
+// doesn't know this core. Any other 401 is a report.LinkRefused.
+func isRefusal(err error) bool {
+	m, ok := report.As(err)
+	if !ok {
+		return false
+	}
+	e, _ := report.Lookup(m.Code)
+	return e.Status == http.StatusUnauthorized
 }
 
 // isDisowned reports whether err is the other core saying that it isn't linked

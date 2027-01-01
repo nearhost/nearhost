@@ -87,7 +87,7 @@ type Service struct {
 	joining bool // one core is joining another: this one, or one this one gave a code
 	codes   map[string]*codeState
 	seen    time.Time  // when the other core last called or answered
-	lost    bool       // it didn't answer when it was last called, and hasn't been heard from since
+	lost    bool       // it didn't answer when it was last called, or refused this core, and hasn't been heard from since
 	missed  int        // how many checks in a row it has missed: see checked
 	usedFor *codeState // the code that the link was made with, if this core gave it
 
