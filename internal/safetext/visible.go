@@ -175,8 +175,9 @@ var joined = []*unicode.RangeTable{
 
 // joins reports whether the joiner at i does what it is for: it is between two
 // pictographs (the first with its skin tone or selector), or between two
-// letters of one script that uses joiners (with their marks). Anywhere else
-// nothing shows that it is there.
+// letters of one script that uses joiners (with their marks). Not every joiner
+// it keeps changes what is drawn: two pictographs that make no emoji together,
+// or two letters that join anyway, look the same without it.
 func (t text) joins(i int) bool {
 	before, after := i-1, i+1
 	if pictograph(t.at(after)) {

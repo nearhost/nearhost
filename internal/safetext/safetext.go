@@ -30,8 +30,9 @@ func keep(r rune) bool {
 
 // Clean returns s with its control characters removed: a tab, line feed or
 // carriage return becomes a space, so the words around it stay apart, and
-// the rest that keep refuses goes, but for the tags in a flag. Text without such characters comes back
-// as it was, which keeps the hash of a cleaned value stable.
+// the rest that keep refuses goes, but for the tags in a flag. Text without
+// such characters comes back as it was, which keeps the hash of a cleaned
+// value stable.
 func Clean(s string) string {
 	return replace(s, func(t text, i int) rune {
 		switch r := t[i]; {
