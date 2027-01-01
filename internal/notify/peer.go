@@ -602,13 +602,11 @@ func (s *Service) ApplyOwn(read []string, pushed map[string]int, reached map[str
 // publishChanges tells the open apps of changed, records that are new or not as
 // they were when the list was was, oldest first: of those that were only read
 // all at once. Those that the list doesn't show are left out. A record that has
-// another ID in the list than before is told of by the new one. One that is
+// another ID in the list than before is told of by the new one, as when its twin
+// has gone, which is no change to any that is left. One that is
 // only shown again, as what hid it has gone, is no news. The caller holds
 // s.accepting.
 func (s *Service) publishChanges(was []listed, changed []Notification) {
-	if len(changed) == 0 {
-		return
-	}
 	news := map[keptAt]bool{}
 	for _, n := range changed {
 		news[keptAt{n.Core, n.ID}] = true

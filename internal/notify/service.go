@@ -284,9 +284,9 @@ func (s *Service) SendOwn(n Notification) {
 
 // End stops the pushes of the one of Nearhost's own notifications that SendOwn
 // was given with id, once what it asks has been answered. It stays in the
-// history, delivered or not as it is by then. End returns at once, and does
-// nothing for an ID that is not on its way. A push already under way can't be
-// called back.
+// history, delivered or not as it is by then. One that an earlier run was
+// pushing is not taken up again. End returns at once, and does nothing for an ID
+// that is not on its way. A push already under way can't be called back.
 func (s *Service) End(id string) { s.queueOwn(ownStep{end: id}) }
 
 // queueOwn has drain deal with step after those queued before it, so that End
@@ -316,20 +316,35 @@ func (s *Service) drain() {
 		}
 		step := s.own[0]
 		s.own = s.own[1:]
+		s.mu.Unlock()
 		if step.end != "" {
-			if d := s.active[keptAt{s.o.Core, step.end}]; d != nil && d.group.source.Kind == FromNearhost {
-				d.endPushes()
-			}
-			s.mu.Unlock()
+			s.endOwn(step.end)
 			continue
 		}
-		s.mu.Unlock()
 
 		// Only a limit is an error, and none applies.
 		if d, known, _ := s.accept(step.n, false); !known {
 			targets := s.publish(d)
 			s.work.Go(func() { s.deliver(d, targets) })
 		}
+	}
+}
+
+// endOwn is End, once what was queued before it has been dealt with.
+func (s *Service) endOwn(id string) {
+	s.accepting.Lock() // so that TakeUp doesn't go on with it meanwhile
+	defer s.accepting.Unlock()
+	s.mu.Lock()
+	d := s.active[keptAt{s.o.Core, id}]
+	if d != nil && d.group.source.Kind == FromNearhost {
+		d.endPushes()
+	}
+	s.mu.Unlock()
+	if d != nil {
+		return
+	}
+	if n, ok := s.o.Store.endLost(id); ok {
+		s.publishShown(n)
 	}
 }
 

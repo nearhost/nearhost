@@ -480,18 +480,28 @@ func TestWatchRefused(t *testing.T) {
 
 // What is not to be told any more is not pushed any more either.
 func TestWatchEndsThePushOfItsAlert(t *testing.T) {
-	for what, end := range map[string]func(t *testing.T, mini *testCore, token string){
-		"turned off": func(t *testing.T, mini *testCore, _ string) {
+	for what, end := range map[string]func(t *testing.T, c *testCores, mini *testCore, token string){
+		"turned off": func(t *testing.T, c *testCores, mini *testCore, _ string) {
 			if err := mini.s.SetWatch(false); err != nil {
 				t.Fatal(err)
 			}
 		},
-		"unlinked here": func(t *testing.T, mini *testCore, _ string) {
+		"turned off before it is taken up again": func(t *testing.T, c *testCores, mini *testCore, _ string) {
+			mini.close()
+			release := mini.holdList() // the first check waits for it
+			mini.open(c, "mini")
+			mini.start()
+			if err := mini.s.SetWatch(false); err != nil {
+				t.Fatal(err)
+			}
+			release()
+		},
+		"unlinked here": func(t *testing.T, c *testCores, mini *testCore, _ string) {
 			if _, err := mini.s.Unlink(); err != nil {
 				t.Fatal(err)
 			}
 		},
-		"unlinked there": func(t *testing.T, mini *testCore, token string) {
+		"unlinked there": func(t *testing.T, c *testCores, mini *testCore, token string) {
 			if status, body := mini.unlinkWith(token); status != http.StatusNoContent {
 				t.Fatalf("POST /unlink = %d %s", status, body)
 			}
@@ -517,7 +527,7 @@ func TestWatchEndsThePushOfItsAlert(t *testing.T) {
 				t.Fatal("it is not tried again")
 			}
 			ended := time.Now()
-			end(t, mini, token)
+			end(t, c, mini, token)
 			eventually(t, "it is pushed no more", func() bool { return mini.has(id, notify.ReasonPushFailed) })
 			// The first retry, which finds no device once the keys have gone, comes later.
 			if took := time.Since(ended); took > 3*time.Second {

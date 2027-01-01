@@ -509,3 +509,61 @@ func TestOtherCoreReachesOneDevice(t *testing.T) {
 		w.wantRecord("a", 2, ReasonDelivered)
 	})
 }
+
+// An older core says only that it pushed the same alert, and not to whom. So this
+// one goes on with its own, which the apps are told has reached somebody, whatever
+// becomes of that.
+func TestTakeUpPublishesWhatReachedSomebody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		w.linkTo(&fakeLinked{})
+		w.pusher.answer = retrying(-1)
+		w.sendAside(Input{ID: "a", Title: "x"})
+		time.Sleep(time.Second)
+		w.restart(&fakeLinked{})
+		twin := theirs("a", time.Now())
+		twin.Delivered = 1
+		w.fromPeer(twin)
+		w.mu.Lock()
+		w.published = nil
+		w.mu.Unlock()
+		w.TakeUp()
+		time.Sleep(time.Second)
+		if w.underWay() != 1 {
+			t.Fatal("it doesn't go on")
+		}
+		w.wantPublished("a 1 ")
+		time.Sleep(retryFor)
+		synctest.Wait()
+		w.wantPublished("a 1 ")
+	})
+}
+
+// What is ended before TakeUp goes on with it is pushed no more, and that is told
+// of. Only Nearhost's own can be ended.
+func TestEndBeforeTakeUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		w.linkTo(&fakeLinked{})
+		w.pusher.answer = retrying(-1)
+		w.SendOwn(Notification{ID: "own", Title: "x"})
+		w.sendAside(Input{ID: "a", Title: "x"})
+		time.Sleep(time.Second)
+		w.restart(&fakeLinked{})
+		w.mu.Lock()
+		w.published = nil
+		w.mu.Unlock()
+		w.pusher.setAnswer(nil)
+		w.End("own")
+		w.End("a")
+		synctest.Wait()
+		w.wantRecord("own", 0, ReasonPushFailed)
+		w.wantRecord("a", 0, ReasonPending)
+		w.wantPublished("own 0 push-failed")
+		w.TakeUp()
+		synctest.Wait()
+		w.wantRecord("own", 0, ReasonPushFailed)
+		w.wantRecord("a", 1, ReasonDelivered)
+		w.wantLeft("own")
+	})
+}

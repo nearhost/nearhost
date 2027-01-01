@@ -92,12 +92,16 @@ func (s *Service) takeUp(id string) {
 	if s.isActive(keptAt{s.o.Core, id}) {
 		return
 	}
+	was, _ := s.o.Store.own(id)
 	n, until, ok := s.o.Store.takeUp(id)
 	if !ok {
 		if n.ID != "" {
 			s.publishShown(n)
 		}
 		return
+	}
+	if was.Reason == ReasonPending && n.Reason != ReasonPending {
+		s.publishShown(n) // it has reached somebody already, which nothing below tells
 	}
 	d := newDelivery(n, answerWithin)
 	d.resumed, d.until = true, until
