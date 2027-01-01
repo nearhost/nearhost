@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/nearhost/nearhost/internal/control"
+	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/testutil"
 )
 
@@ -112,6 +113,30 @@ func (n *networked) call(method, path, token string, in, out any) {
 	}
 }
 
+// notifications are those that the core lists, newest first.
+func (n *networked) notifications() []notify.Seen {
+	n.t.Helper()
+	c, err := control.Dial(filepath.Join(n.dir, "nearhost", "run"))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	list, err := c.Notifications(context.Background())
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return list.Notifications
+}
+
+// listed is notifications to print, with what became of each.
+func (n *networked) listed() string {
+	n.t.Helper()
+	var b strings.Builder
+	for _, l := range n.notifications() {
+		fmt.Fprintf(&b, "  %q delivered to %d %s\n", l.Title, l.Delivered, l.Reason)
+	}
+	return b.String()
+}
+
 // pairDevice pairs a device with the core and has it take pushes at endpoint. It
 // returns the device's token.
 func (n *networked) pairDevice(name, endpoint string) string {
@@ -126,6 +151,14 @@ func (n *networked) pairDevice(name, endpoint string) string {
 	}
 	var paired struct{ Token string }
 	n.call("POST", "/v1/devices/pair", "", map[string]string{"code": pair.Code, "name": name}, &paired)
+	// The core tells that it was paired, and to a device that subscribes at once
+	// too, which would be a push more. That it had nobody to push to is set once
+	// that is decided: the record is pending until then.
+	testutil.WaitUntil(n.t, coreWait, func() bool {
+		return slices.ContainsFunc(n.notifications(), func(l notify.Seen) bool {
+			return l.Event == notify.EventDevices && l.Title == name+" was paired" && l.Reason == notify.ReasonNoDevices
+		})
+	}, "the pairing to be told")
 	key, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
 		n.t.Fatal(err)
@@ -306,7 +339,7 @@ func TestTwoLinkedCores(t *testing.T) {
 		}
 	}
 	if got, want := push.pushes(), slices.Repeat([]string{"POST " + endpoint}, 3); !slices.Equal(got, want) {
-		t.Errorf("the pushes are %q, want one for each alert: %q", got, want)
+		t.Errorf("the pushes are %q, want one for each alert: %q\nleto lists:\n%smini lists:\n%s", got, want, leto.listed(), mini.listed())
 	}
 
 	secrets := append(leto.secrets(), mini.secrets()...)
