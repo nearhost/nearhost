@@ -237,13 +237,13 @@ func (q *approvals) close() {
 
 // approvalSummary says what a request asks, in a sentence without its full
 // stop: "Claude Code on mini asks to open port 5173". What the agent sent
-// is made safe to print.
+// is made safe to print, with nothing hidden in the name of what it shows.
 func approvalSummary(a control.Approval) string {
 	switch {
 	case a.Pass != nil:
 		return fmt.Sprintf("%s %s asks to open port %d", tui.RequesterName(a.Pass.Requester), onOrigin(a.Pass.Origin), a.Pass.Remote)
 	case a.Doc != nil:
-		return fmt.Sprintf("%s %s asks to show %s", tui.RequesterName(a.Doc.Requester), onOrigin(a.Doc.Origin), printable(a.Doc.Doc))
+		return fmt.Sprintf("%s %s asks to show %s", tui.RequesterName(a.Doc.Requester), onOrigin(a.Doc.Origin), safetext.Visible(a.Doc.Doc))
 	case a.Media != nil:
 		return fmt.Sprintf("%s %s asks to show %s", tui.RequesterName(a.Media.Requester), onOrigin(a.Media.Origin), mediaSummary(a.Media))
 	case a.Proposal != nil:

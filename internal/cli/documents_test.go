@@ -91,6 +91,11 @@ func TestShowerResolvesLocal(t *testing.T) {
 	if _, err := s.Resolve(ctx, config.LocalServer, filepath.Join(repo, "notes.txt"), repo); !errors.Is(err, agentapi.ErrBadDocument) {
 		t.Fatalf("a .txt: %v", err)
 	}
+	// Its name is shown whole.
+	writeFile(t, filepath.Join(repo, "no\u200btes.txt"), "x")
+	if _, err := s.Resolve(ctx, config.LocalServer, filepath.Join(repo, "no\u200btes.txt"), repo); err == nil || !strings.Contains(err.Error(), "no<U+200B>tes.txt isn't markdown") {
+		t.Fatalf("a hidden character: %v", err)
+	}
 	if _, err := s.Resolve(ctx, config.LocalServer, filepath.Join(repo, "docs"), repo); !errors.Is(err, agentapi.ErrBadDocument) {
 		t.Fatalf("a folder: %v", err)
 	}

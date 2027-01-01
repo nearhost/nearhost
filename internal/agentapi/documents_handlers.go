@@ -14,6 +14,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // maxDocPath bounds the path and root of a document request.
@@ -154,7 +155,7 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		s.notConnected(w, o)
 		return
 	case errors.Is(err, fs.ErrNotExist):
-		fail(w, http.StatusNotFound, report.Errorf(report.AgentDocumentNotThere, "%s isn't there on %s", remotepath.Display(doc), s.machine(o)).With("path", doc).Wrap(err))
+		fail(w, http.StatusNotFound, report.Errorf(report.AgentDocumentNotThere, "%s isn't there on %s", safetext.Visible(remotepath.Display(doc)), s.machine(o)).With("path", doc).Wrap(err))
 		return
 	case errors.Is(err, ErrBadDocument):
 		fail(w, http.StatusBadRequest, failed(report.AgentNotADocument, err))

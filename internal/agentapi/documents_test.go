@@ -1212,3 +1212,27 @@ func TestDocumentSaysWhetherItOpened(t *testing.T) {
 		})
 	}
 }
+
+// A character of a path that isn't drawn is shown as its code to people and
+// agents, and the path that is opened stays as it is.
+func TestDocumentShowsHiddenCharacters(t *testing.T) {
+	const doc, shown = "pl\u200ban.md", "pl<U+200B>an.md"
+	e := newDocServer(t, true)
+	st, out := e.ask(t, docBody(doc, "claude-code", ""))
+	if st != 202 {
+		t.Fatalf("%d %v", st, out)
+	}
+	if got := e.r.docPrompts(); len(got) != 1 || got[0].Doc != doc {
+		t.Fatalf("prompts: %+v", got)
+	}
+	id := out["id"].(string)
+	if err := e.s.AnswerDocument(context.Background(), id, AnswerYes); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.sh.showed(); len(got) != 1 || got[0].Doc != doc {
+		t.Errorf("showed %+v, want %+q", got, doc)
+	}
+	if err := e.s.AnswerDocument(context.Background(), id, AnswerYes); err == nil || err.Error() != "the request for "+shown+" has ended: open" {
+		t.Errorf("answered again: %v", err)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
@@ -114,11 +115,12 @@ func (s *shower) Resolve(ctx context.Context, origin, p, root string) (agentapi.
 	if err != nil {
 		return agentapi.Resolved{}, notConnected(err)
 	}
+	shown := safetext.Visible(p)
 	if !info.Mode().IsRegular() {
-		return agentapi.Resolved{}, badDocument(p + " isn't a file")
+		return agentapi.Resolved{}, badDocument(shown + " isn't a file")
 	}
 	if !documents.IsDocument(doc) {
-		return agentapi.Resolved{}, badDocument(fmt.Sprintf("%s isn't markdown or HTML: Nearhost shows .md, .markdown, .html and .htm files", p))
+		return agentapi.Resolved{}, badDocument(fmt.Sprintf("%s isn't markdown or HTML: Nearhost shows .md, .markdown, .html and .htm files", shown))
 	}
 	home, err := fsys.Home(ctx)
 	if err != nil {
@@ -150,11 +152,11 @@ func (s *shower) Resolve(ctx context.Context, origin, p, root string) (agentapi.
 	}
 	rel, ok := documents.Below(chosen, doc)
 	if !ok {
-		return agentapi.Resolved{}, badDocument(p + " is a dotfile, which Nearhost doesn't serve")
+		return agentapi.Resolved{}, badDocument(shown + " is a dotfile, which Nearhost doesn't serve")
 	}
 	// The served pages refuse a backslash in a name, so its URL would only 404.
 	if strings.Contains(rel, "\\") {
-		return agentapi.Resolved{}, badDocument(p + ": Nearhost can't serve a file whose name contains a backslash")
+		return agentapi.Resolved{}, badDocument(shown + ": Nearhost can't serve a file whose name contains a backslash")
 	}
 	return agentapi.Resolved{Root: chosen, Doc: rel}, nil
 }

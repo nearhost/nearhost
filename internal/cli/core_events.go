@@ -20,6 +20,7 @@ import (
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 	"github.com/nearhost/nearhost/internal/transport"
 	"github.com/nearhost/nearhost/internal/tui"
 )
@@ -179,7 +180,7 @@ func (e *coreEvents) shown(requester, doc, address string) {
 		}
 		e.tell(notify.Notification{
 			Event: notify.EventOpened, Link: link,
-			Title: tui.RequesterName(requester) + " showed " + printable(doc),
+			Title: tui.RequesterName(requester) + " showed " + safetext.Visible(doc),
 		})
 	})
 }
