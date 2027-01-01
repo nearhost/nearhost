@@ -190,15 +190,15 @@ func windowsPathProblem(name, v string) string {
 	switch {
 	// \\?\UNC\server\share is a network path in extended-length form.
 	case hasPrefixFold(v, `\\?\UNC\`):
-		return name + ` is a network path: network paths (\\server\share) aren't supported yet`
+		return name + networkPath
 	// Device paths and extended-length forms plainDrivePath left alone.
 	case strings.HasPrefix(v, `\\.\`) || strings.HasPrefix(v, `\\?\`):
-		return name + ` is a Windows device path (\\.\ or \\?\); send the plain C:\… form`
+		return name + devicePath
 	// A network path resolves as neither a slash path nor a drive path.
 	// filepath.VolumeName is "" everywhere but Windows, where it is
 	// \\server\share for //server/share too.
 	case strings.HasPrefix(v, `\\`) || len(filepath.VolumeName(v)) > 2:
-		return name + ` is a network path: network paths (\\server\share) aren't supported yet`
+		return name + networkPath
 	}
 	return ""
 }
