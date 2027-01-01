@@ -506,6 +506,7 @@ func TestApprovalLine(t *testing.T) {
 		{control.Approval{ID: "d3", Doc: &agentapi.DocRequest{Origin: "mini", Requester: "codex", Doc: "docs/pl\u200ban\u202e.md"}}, "", "Codex on mini asks to show docs/pl<U+200B>an<U+202E>.md. Open nearhost to answer."},
 		{media("می\u200cخواهم 👩\u200d💻", "a.png"), "", "Claude Code on mini asks to show \"می\u200cخواهم 👩\u200d💻\" (1 file). Open nearhost to answer."},
 		{media("", "👩\u200d💻 he\u200dro\u3164.png"), "", "Claude Code on mini asks to show 👩\u200d💻 he<U+200D>ro<U+3164>.png. Open nearhost to answer."},
+		{media("He\U000e0101ro\u3164\u3164 a\ufe00", "a.png"), "", "Claude Code on mini asks to show \"He<U+E0101>ro<U+3164><U+3164> a<U+FE00>\" (1 file). Open nearhost to answer."},
 		{media("", "a     b.png"), "", "Claude Code on mini asks to show a b.png. Open nearhost to answer."},
 		{media("Hi\x1b[2J", "a.png"), "", "Claude Code on mini asks to show \"Hi[2J\" (1 file). Open nearhost to answer."},
 		// A title can't end its own quotation marks, nor stand apart from

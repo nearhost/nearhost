@@ -116,7 +116,7 @@ func (m *Model) newDocForm(r DocRequest) *docForm {
 
 func (f *docForm) lines(width int) []string {
 	what := f.r.who() + " wants to show " + f.s.what
-	if l := clean(f.r.Label); l != "" {
+	if l := agentWords(f.r.Label); l != "" {
 		what += " (" + l + ")"
 	}
 	lines := wrap(what, width)

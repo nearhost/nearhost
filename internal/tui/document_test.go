@@ -138,6 +138,11 @@ func TestDocPromptLabel(t *testing.T) {
 	r.Label = "the plan"
 	askDoc(m, r)
 	wantText(t, m, "Claude Code on apollo wants to show plans/x.md (the plan)")
+
+	m.form = nil
+	r.ID, r.Label = "d2", "the\u3164pl\U000e0101an"
+	askDoc(m, r)
+	wantText(t, m, "wants to show plans/x.md (the<U+3164>pl<U+E0101>an)")
 }
 
 func TestDocPromptYesFailsThenEscCloses(t *testing.T) {

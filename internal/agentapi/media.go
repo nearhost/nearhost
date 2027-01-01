@@ -120,10 +120,10 @@ type MediaRequest struct {
 }
 
 // name is what the files are called together, safe to print, with nothing in
-// a file's name hidden.
+// it hidden.
 func (r MediaRequest) name() string {
 	if r.Title != "" {
-		return safetext.Line(r.Title)
+		return safetext.Visible(r.Title)
 	}
 	return safetext.Visible(r.collection().Name())
 }

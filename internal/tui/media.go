@@ -33,7 +33,7 @@ func (r MediaRequest) what() string {
 // named is what the agent calls the files: their title or, without one, the
 // only file's name. It is "" for several files with no title.
 func (r MediaRequest) named() string {
-	if t := prose(r.Title); t != "" {
+	if t := agentWords(r.Title); t != "" {
 		return t
 	}
 	if len(r.Files) == 1 {
@@ -164,7 +164,7 @@ func (f *mediaForm) lines(width int) []string {
 // and as much of its caption as fits after it.
 func (f *mediaForm) fileLines(i, width int) []string {
 	lines := hang(2, width, seg{lipgloss.NewStyle(), f.names[i]})
-	if c := prose(f.r.Files[i].Caption); c != "" {
+	if c := agentWords(f.r.Files[i].Caption); c != "" {
 		last := &lines[len(lines)-1]
 		room := width - ansi.StringWidth(*last)
 		if room > 6 { // or no letters of it would show
@@ -241,16 +241,16 @@ func (m *Model) mediaShown(msg mediaShownMsg) tea.Cmd {
 // it is for; a name made from the files' says it already.
 func (msg mediaShownMsg) what() string {
 	if msg.titled {
-		return clean(msg.name) + ", " + plural(msg.files, "file")
+		return agentWords(msg.name) + ", " + plural(msg.files, "file")
 	}
 	return clean(msg.name)
 }
 
-// collectionName is what c is called, safe to draw: its title, or its first
-// file's name with nothing in it hidden.
+// collectionName is what c is called, safe to draw with nothing in it hidden:
+// its title, or its first file's name.
 func collectionName(c documents.Collection) string {
 	if c.Title != "" {
-		return clean(c.Title)
+		return agentWords(c.Title)
 	}
 	return safetext.Visible(c.Name())
 }

@@ -6,6 +6,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // alertBox shows an error from something the user did in this interface,
@@ -116,6 +117,10 @@ func oneLine(s string) string { return strings.TrimSpace(clean(s)) }
 // prose is s made safe to draw on one line, its paragraphs and lines
 // joined by single spaces.
 func prose(s string) string { return strings.Join(strings.Fields(clean(s)), " ") }
+
+// agentWords is s, a title, caption or label in an agent's own words, as prose
+// draws it, with each character in it that doesn't show as its code.
+func agentWords(s string) string { return safetext.Visible(prose(s)) }
 
 // proseLines is text made printable and wrapped to width, a paragraph to
 // each part split by a blank line, with a blank line between paragraphs.

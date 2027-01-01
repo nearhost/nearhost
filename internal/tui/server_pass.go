@@ -189,7 +189,7 @@ func (m *Model) rowText(r passRow) string {
 	}
 	p := r.pass
 	parts := []string{fmt.Sprintf("%d → localhost:%d", p.Remote, p.Local), RequesterName(p.Requester)}
-	if l := clean(p.Label); l != "" {
+	if l := agentWords(p.Label); l != "" {
 		parts = append(parts, l)
 	}
 	if s := clean(p.Session); s != "" {

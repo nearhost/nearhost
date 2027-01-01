@@ -921,6 +921,18 @@ func TestMediaTextIsTrimmed(t *testing.T) {
 	}
 }
 
+// A title is taken with a selector or a blank letter among those to see, kept
+// as it came, and named with them shown.
+func TestMediaTitleShowsHiddenCharacters(t *testing.T) {
+	e := newMediaServer(t, true)
+	if st, out := e.show(t, mediaBody("claude-code", `, "title": "He\u3164ro\ufe00"`, "/srv/a.png")); st != 202 {
+		t.Fatalf("%d %v", st, out)
+	}
+	if r := e.r.mediaPrompts()[0]; r.Title != "He\u3164ro\ufe00" || r.name() != "He<U+3164>ro<U+FE00>" {
+		t.Errorf("title %q, called %q", r.Title, r.name())
+	}
+}
+
 // A file name can hold what a terminal acts on, and is named without it.
 func TestMediaNamesAreSafeInErrors(t *testing.T) {
 	const odd = "a\x1b[2J\nb"

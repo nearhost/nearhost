@@ -160,7 +160,7 @@ func (f *passForm) lines(width int) []string {
 		// paired devices at a name of its own.
 		what = fmt.Sprintf("wants to open port %d to your paired devices", f.r.Remote)
 	}
-	if l := clean(f.r.Label); l != "" {
+	if l := agentWords(f.r.Label); l != "" {
 		what += " (" + l + ")"
 	}
 	lines := wrap(f.r.who()+" "+what+".", width)

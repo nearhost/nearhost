@@ -255,7 +255,8 @@ func approvalSummary(a control.Approval) string {
 
 // mediaSummary is what r asks to show: its title with the number of files,
 // or without a title its file, or how many it has. The title is in quotation
-// marks, as it is the agent's words, and nothing in the file's name is hidden.
+// marks, as it is the agent's words, and nothing in it or the file's name is
+// hidden.
 func mediaSummary(r *agentapi.MediaRequest) string {
 	files := fmt.Sprintf("%d files", len(r.Files))
 	if len(r.Files) == 1 {
@@ -274,9 +275,10 @@ func mediaSummary(r *agentapi.MediaRequest) string {
 var innerQuotes = strings.NewReplacer(`"`, "'", "“", "'", "”", "'", "„", "'", "‟", "'", "＂", "'")
 
 // quoted is s made safe to print in quotation marks, with each run of spaces
-// one and its own marks single, so that it can't seem to end before it does.
+// one and its own marks single, so that it can't seem to end before it does,
+// and what doesn't show in it as its code.
 func quoted(s string) string {
-	return `"` + innerQuotes.Replace(strings.Join(strings.Fields(printable(s)), " ")) + `"`
+	return `"` + innerQuotes.Replace(safetext.Visible(strings.Join(strings.Fields(printable(s)), " "))) + `"`
 }
 
 // onOrigin names the machine a request came from in a sentence, as the

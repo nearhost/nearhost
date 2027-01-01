@@ -357,6 +357,39 @@ func TestMediaPromptShowsHiddenCharacters(t *testing.T) {
 	}
 }
 
+// The agent's own words show a selector or a blank letter as its code too:
+// a title and a caption in the box, the log, the notice and the files panel,
+// where a run of them would be a gap.
+func TestMediaWordsShowHiddenCharacters(t *testing.T) {
+	const title, shownTitle = "Hi\ufe00\u3164\u3164", "Hi<U+FE00><U+3164><U+3164>"
+	m, _, _ := projectFormModel(t)
+	r := mediaReq(m)
+	r.Title, r.Files = title, images("/srv/art/a.png")
+	r.Files[0].Caption = "Li\u2800nen ❤\ufe0f"
+	askMedia(m, r)
+	wantText(t, m, "wants to show "+shownTitle+".", "a.png · Li<U+2800>nen ❤\ufe0f")
+	if log := logText(m, homeKey); !strings.Contains(log, "wants to show "+shownTitle+".") {
+		t.Errorf("the log of the request:\n%s", log)
+	}
+
+	m.form = nil
+	m.Update(mediaShownMsg{"apollo", "claude-code", title, 6, true})
+	if log := logText(m, homeKey); !strings.Contains(log, "opened "+shownTitle+", 6 files.") {
+		t.Errorf("the log of what opened:\n%s", log)
+	}
+
+	f := newFake(t, sampleConfig())
+	m = sized(f)
+	c := documents.Collection{ID: "c1", Server: "mini", Requester: "codex", Title: title, Files: r.Files, Opened: m.now()}
+	f.media = []documents.Collection{c}
+	m.selectRow("files")
+	wantRow(t, m, shownTitle+" · 1 file · mini · Codex · <1m")
+	m.closeRow("", passRow{media: &c})
+	if got := m.form.(*unserveForm).what; got != shownTitle {
+		t.Errorf("asked about removing %q, want %q", got, shownTitle)
+	}
+}
+
 // The files scroll, in a window too short for them all, and what Nearhost
 // says of them stays.
 func TestMediaPromptScrolls(t *testing.T) {

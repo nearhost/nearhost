@@ -36,7 +36,7 @@ func (m *Model) agentRow(r passRow, width int, sel bool) []string {
 	switch p, tr, c := r.pass, r.tree, r.media; {
 	case p != nil:
 		first = passURL(*p)
-		if l := clean(p.Label); l != "" {
+		if l := agentWords(p.Label); l != "" {
 			first += "   " + l
 		}
 		parts = []string{fmt.Sprintf("from %s, port %d", clean(p.Server), p.Remote), RequesterName(p.Requester)}
