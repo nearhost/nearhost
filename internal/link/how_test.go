@@ -410,7 +410,8 @@ func TestHowOneThatComesBackIsCalledAtOnce(t *testing.T) {
 	_, leto, mini := linkedCores(t, time.Hour)
 	leto.setBefore(hangUp)
 	mini.send("mini", notify.Input{ID: "a"})
-	mini.wantHow("cut", NotAnswering, Unreachable)
+	// Not for which state: a late call of leto's makes it one-way.
+	eventually(t, "mini's calls fail", func() bool { return mini.how().Reason == Unreachable })
 	leto.setBefore(nil)
 	eventually(t, "leto has all of mini's", func() bool { return leto.how().InStep && leto.store.PeerDigest() == leto.peer().Digest })
 	leto.s.wake(func(w *work) { w.ask = true }) // with nothing new
