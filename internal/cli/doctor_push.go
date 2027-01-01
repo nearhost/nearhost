@@ -12,7 +12,7 @@ import (
 
 // pushFiles are the paths of the files notifications are kept in that doctor
 // reads.
-type pushFiles struct{ push, tokens, devices string }
+type pushFiles struct{ push, tokens, devices, link string }
 
 // systemPushFiles are the files in the data directory.
 func systemPushFiles() (files pushFiles, err error) {
@@ -22,7 +22,10 @@ func systemPushFiles() (files pushFiles, err error) {
 	if files.tokens, err = config.NotifyTokensPath(); err != nil {
 		return files, err
 	}
-	files.devices, err = config.DevicesPath()
+	if files.devices, err = config.DevicesPath(); err != nil {
+		return files, err
+	}
+	files.link, err = config.LinkPath()
 	return files, err
 }
 

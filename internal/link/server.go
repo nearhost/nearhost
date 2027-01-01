@@ -100,6 +100,8 @@ type Service struct {
 	watchFor string    // the token of the link that watch is for
 	unsaved  bool      // watch could not be saved
 
+	how health // what How tells from
+
 	// What the loop goes by (see sync.go).
 	machines func(context.Context) ([]Machine, error) // from Start; nil before it
 	first    *firstList                               // nil until a push waits for it
@@ -311,6 +313,7 @@ func (s *Service) forget() error {
 	s.seen, s.usedFor = time.Time{}, nil
 	s.lost, s.missed = false, 0
 	s.watch, s.watchFor, s.unsaved, s.disowned = Watch{}, "", false, false
+	s.how = health{}
 	s.failedOn, s.refused = "", ""
 	return nil
 }
@@ -433,6 +436,9 @@ func (s *Service) called(r *http.Request, itself, leaves bool) (Peer, error) {
 	}
 	if itself {
 		s.heard()
+		if s.how.calls(s.o.Now()); s.how.heardSince {
+			s.wake(func(w *work) { w.ask = true }) // it may be back
+		}
 		if !leaves {
 			s.alive(p, runOf(r))
 		}
@@ -658,6 +664,7 @@ func (s *Service) keep(ctx context.Context, code *codeState, p Peer) error {
 			Because("%s", err).Wrap(err)
 	}
 	code.linked, code.machine, s.usedFor, s.seen = true, p.Machine, code, p.Linked
+	s.how.answers(p.Linked) // it has just been called back
 	// That core has yet to save its half. It calls once it has.
 	s.run(syncEvery)
 	return nil

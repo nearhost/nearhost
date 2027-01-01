@@ -379,6 +379,9 @@ func (s *Service) loop(ctx context.Context, delay time.Duration) {
 		if told, err = s.round(ctx, w, told); err != nil && ctx.Err() == nil {
 			s.failed(err)
 		}
+		if ctx.Err() == nil {
+			s.noteStep(err)
+		}
 		if due && ctx.Err() == nil {
 			// The other core has said what it pushed, or didn't answer.
 			s.o.Notes.TakeUp()
@@ -409,6 +412,7 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	}
 	c, err := s.client(p)
 	if err != nil {
+		s.noteCall(ctx, p, err) // that is how every call to it would end
 		return told, err
 	}
 	if !w.ask && !w.changed {
@@ -549,6 +553,7 @@ func (s *Service) apply(ctx context.Context, p Peer, body []byte, said string, c
 		return true, err
 	}
 	s.applied, s.refused = came, ""
+	s.how.says = digest
 	if digest == said {
 		s.failedOn = ""
 	}
@@ -748,14 +753,16 @@ func (s *Service) KeysDiffer(p Peer) bool {
 }
 
 type helloBody struct {
-	Digest string `json:"digest"` // of the caller's State; "" only asks whether the core is there
+	Digest string    `json:"digest"`        // of the caller's State; "" only asks whether the core is there
+	Time   time.Time `json:"time,omitzero"` // by the caller's clock
 }
 
 type helloAnswer struct {
-	Digest  string `json:"digest"` // of the answering core's State; "" when it was given none
-	Core    string `json:"core"`
-	Machine string `json:"machine,omitempty"`
-	Run     string `json:"run,omitempty"` // as runHeader
+	Digest  string    `json:"digest"` // of the answering core's State; "" when it was given none
+	Core    string    `json:"core"`
+	Machine string    `json:"machine,omitempty"`
+	Run     string    `json:"run,omitempty"` // as runHeader
+	Time    time.Time `json:"time,omitzero"` // by the answering core's clock
 }
 
 type recordBody struct {
@@ -770,7 +777,8 @@ func (s *Service) serveHello(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
 		return
 	}
-	out := helloAnswer{Core: s.o.Core, Run: s.runName}
+	s.heardTime(p, in.Time)
+	out := helloAnswer{Core: s.o.Core, Run: s.runName, Time: s.o.Now().UTC()}
 	if in.Digest != "" {
 		var err error
 		if _, out.Digest, err = s.state(s.running); err != nil {

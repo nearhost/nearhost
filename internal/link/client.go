@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -23,6 +24,10 @@ var callTimeout = 5 * time.Second
 // systemRoots are the roots that verify a core with no root of its own; nil
 // for the system's. Tests put their own here.
 var systemRoots *x509.CertPool
+
+// dial makes the connections to another core; nil for the network's own way. The
+// e2e build stands in one that stays on this machine.
+var dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // maxAnswer is the most that is read of an answer.
 const maxAnswer = 8 << 20
@@ -63,6 +68,7 @@ func NewClient(p Peer) (*Client, error) {
 	c.http = &http.Client{
 		// No Proxy, so none is used.
 		Transport: &http.Transport{
+			DialContext:       dial,
 			TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 			DisableKeepAlives: true,
 		},
@@ -174,6 +180,11 @@ func reason(err error) string {
 	return err.Error()
 }
 
+// answerStatus is the cause of a link.refused for an answer with that status.
+type answerStatus int
+
+func (s answerStatus) Error() string { return fmt.Sprintf("the status was %d", int(s)) }
+
 // problem is the error for an answer with the status code code: the message
 // in its problem body, or one that says the status when the body holds none.
 // The other core may run another release, so a message whose code is missing
@@ -189,10 +200,11 @@ func (c *Client) problem(code int, body []byte) error {
 		m = report.Message{Title: words.Title}
 	}
 	if m.Title == "" {
-		return report.Errorf(report.LinkRefused, "Nearhost's call was refused: %s answered %d.", c.machine, code)
+		return report.Errorf(report.LinkRefused, "Nearhost's call was refused: %s answered %d.", c.machine, code).Wrap(answerStatus(code))
 	}
 	if _, known := report.Lookup(m.Code); !known {
 		m.Code = report.LinkRefused
+		m.Cause = answerStatus(code)
 	}
 	m.Level = report.Error
 	m.Context = fmt.Sprintf("%s answered %d", c.machine, code)

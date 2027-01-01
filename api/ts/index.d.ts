@@ -1671,6 +1671,12 @@ export interface components {
             update?: string;
             network?: components["schemas"]["NetworkInfo"];
             push?: components["schemas"]["PushStatus"];
+            /**
+             * @description The link to another core. Absent when there is none, and from a core
+             *     older than this. When the file that holds it can't be read, `linked`
+             *     is false and `problem` says so.
+             */
+            link?: components["schemas"]["LinkInfo"];
         };
         /** @description How pushes to the paired devices go. A core with nothing to say about push leaves it out. */
         PushStatus: {
@@ -2305,7 +2311,56 @@ export interface components {
             last_seen?: string;
             /** @description Whether this core's user is told when the other core can't be reached. False when there is no link. */
             watch: boolean;
-            /** @description What is wrong with the link, in words for the user; absent when nothing is known to be. It is set with `linked` false when the file that holds the link can't be read, and with `linked` true when the two cores hold different push keys or the other core says that it has no link to this one. */
+            /**
+             * @description How the two reach each other. A newer core may give another.
+             *
+             *     - `unchecked`: the other core hasn't been called yet since this one started.
+             *     - `answering`: it answered when it was last called.
+             *     - `not-answering`: it didn't, and doesn't call either.
+             *     - `one-way`: it didn't, though its own calls reach this core.
+             *     - `restarting`: it said that it would be back. It isn't a fault for 10 minutes.
+             *     - `stopped`: its user stopped it, which isn't a fault.
+             */
+            state?: string;
+            /**
+             * @description Why calls to the other core fail, with the states `not-answering` and
+             *     `one-way`. A newer core may give another.
+             *
+             *     - `unreachable`: nothing answers.
+             *     - `certificate`: its certificate can't be verified.
+             *     - `refused`: what answers isn't the other core, or can't do what it is asked.
+             *     - `not-linked`: it says that it isn't linked with this one any more.
+             *     - `not-known`: what answers doesn't know this core, and may not be the one that is linked.
+             *     - `link-file`: it can't read its own half of the link.
+             */
+            reason?: string;
+            /**
+             * Format: date-time
+             * @description When the state began, for all but `unchecked` and `answering`. For the two that are faults, that is the first call in a row that failed.
+             */
+            since?: string;
+            /**
+             * Format: date-time
+             * @description When the other core last answered this one; absent when it hasn't since this one started.
+             */
+            last_answered?: string;
+            /**
+             * Format: date-time
+             * @description When the other core last called this one; absent when it hasn't since this one started.
+             */
+            last_called?: string;
+            /** @description Whether this core has all that the other one shares. */
+            in_step: boolean;
+            /**
+             * Format: date-time
+             * @description Since when this core hasn't, though the other one answers.
+             */
+            behind_since?: string;
+            /** @description How many seconds the other core's clock is ahead of this one's, or behind if it is negative. Absent when the two are within a minute of each other, and when it isn't known. */
+            clock_ahead?: number;
+            /** @description Whether the two cores have different push keys, so that neither can push to the other's devices. */
+            keys_differ?: boolean;
+            /** @description What is wrong with the link and what to do about it, in words for the user; absent when nothing is known to be. With `linked` false it is that the file which holds the link can't be read. */
             problem?: string;
         };
         /** @description How a link ended. */

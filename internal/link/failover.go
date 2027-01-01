@@ -43,11 +43,14 @@ func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
 	case there:
 		s.heard()
 		s.disowned = false
+		s.how.answers(s.o.Now())
 	default:
 		s.lost = true
-		if isRefusal(err) {
-			s.disowned = isDisowned(err)
+		reason := reasonOf(err)
+		if reason == NotLinked || reason == NotKnown {
+			s.disowned = reason == NotLinked
 		}
+		s.how.fails(s.o.Now(), reason)
 	}
 }
 
@@ -106,13 +109,15 @@ func (s *Service) ping(ctx context.Context, c *Client, p Peer) bool {
 // answered.
 func (s *Service) hello(ctx context.Context, c *Client, p Peer, digest string) (helloAnswer, error) {
 	var out helloAnswer
-	err := c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest}, &out)
+	began := s.o.Now()
+	err := c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest, Time: began.UTC()}, &out)
+	ahead := clockAhead(out.Time, began, s.o.Now())
 	if err == nil && out.Core != p.Core {
 		err = anotherCore(p)
 	}
 	s.noteCall(ctx, p, err)
 	if err == nil {
-		s.answered(p, out.Run)
+		s.answered(p, out, ahead)
 	}
 	return out, err
 }

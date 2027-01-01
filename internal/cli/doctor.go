@@ -404,6 +404,7 @@ func runChecks(cmd *cobra.Command, b doctorBackend, flags serveFlags, st *doctor
 			return checkNetwork(ctx, b, cfg, coreStatus)
 		}, add)
 	}
+	st.slowMany("link", func() []check { return checkLink(b, coreAnswered, status) }, add)
 	st.slowMany("push", func() []check { return checkPush(b, cfg, coreAnswered, status) }, add)
 	if b.goos == "windows" && b.sshAgentService != nil {
 		add(checkSSHAgentService(b))

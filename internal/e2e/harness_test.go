@@ -28,8 +28,9 @@
 // The binary is built with the e2e tag. In that build alone a stand-in takes
 // sudo's place and the hosts file is the sandbox's own, so a journey can go
 // through the password box (password_test.go), and a browser is never
-// opened: what Nearhost opens is written to a file of the sandbox's. A
-// release has none of these.
+// opened: what Nearhost opens is written to a file of the sandbox's. Pushes
+// go to the journey's own push service, and a linked core is looked for on
+// this machine whatever its name (link_test.go). A release has none of these.
 //
 // A failed wait prints the screen as it was.
 package e2e

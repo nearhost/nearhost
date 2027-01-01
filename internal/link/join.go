@@ -233,6 +233,7 @@ func (s *Service) adopt(p Peer, out joinAnswer) error {
 	}
 	if err == nil {
 		s.seen = p.Linked
+		s.how.answers(p.Linked)
 		s.run(0)
 		s.mu.Unlock()
 		return nil
@@ -266,6 +267,7 @@ func fetchRoot(ctx context.Context, base string, print [sha256.Size]byte) (strin
 	client := &http.Client{
 		// No Proxy, so none is used.
 		Transport: &http.Transport{
+			DialContext:       dial,
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12},
 			DisableKeepAlives: true,
 		},

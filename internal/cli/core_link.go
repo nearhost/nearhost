@@ -139,16 +139,27 @@ func (o *coreOps) LinkInfo() (control.LinkInfo, error) {
 	if err != nil || !linked {
 		return control.LinkInfo{}, err
 	}
-	info := control.LinkInfo{Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen, Watch: !p.Unwatched}
-	switch {
-	case o.notes.link.Disowned():
-		info.Problem = "The Nearhost on " + p.Machine + " says that it isn't linked with this one any more, so the two share nothing. " +
-			"Run `nearhost unlink`, then link the two again."
-	case o.notes.link.KeysDiffer(p):
-		info.Problem = "This Nearhost and the one on " + p.Machine + " hold different push keys, so neither can send notifications to the other's devices. " +
-			"Run `nearhost unlink`, then link the two again."
+	h := o.notes.link.How(p)
+	info := control.LinkInfo{
+		Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen, Watch: !p.Unwatched,
+		State: string(h.State), Reason: string(h.Reason), Since: h.Since, LastAnswered: h.Answered, LastCalled: h.Called,
+		InStep: h.InStep, BehindSince: h.Behind, ClockAhead: int(h.Ahead / time.Second), KeysDiffer: o.notes.link.KeysDiffer(p),
 	}
+	info.Problem = linkProblem(info)
 	return info, nil
+}
+
+// linkStatus is LinkInfo for status; nil when there is no link, and its file can be
+// read.
+func (o *coreOps) linkStatus() *control.LinkInfo {
+	if o.notes == nil {
+		return nil
+	}
+	info, err := o.LinkInfo()
+	if err != nil || !info.Linked && info.Problem == "" {
+		return nil
+	}
+	return &info
 }
 
 // removeToken ends the token called name. For one that the other core made,

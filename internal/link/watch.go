@@ -101,6 +101,7 @@ func (s *Service) look() time.Time {
 	now := s.clock()
 	if passed := now.Sub(s.looked); passed < 0 || passed > sleptAfter {
 		s.since = now
+		s.how.slept(now)
 	}
 	s.looked = now
 	return now
@@ -116,9 +117,9 @@ func (s *Service) alive(p Peer, run string) {
 	}
 }
 
-// answered notes that p answered a check as it should, in the run called run, and
-// tells the user if they were told that it can't be reached.
-func (s *Service) answered(p Peer, run string) {
+// answered notes that p answered a check as it should, saying says, with its clock
+// so far ahead, and tells the user if they were told that it can't be reached.
+func (s *Service) answered(p Peer, says helloAnswer, ahead time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running.Err() != nil || !s.still(p) {
@@ -129,8 +130,12 @@ func (s *Service) answered(p Peer, run string) {
 		return
 	}
 	s.since, s.disowned = s.clock(), false
+	s.how.ahead = ahead
+	if says.Digest != "" { // a ping is given none
+		s.how.says = says.Digest
+	}
 	w := s.watchOf(p)
-	now := w.back(run)
+	now := w.back(says.Run)
 	if w.Alert != "" {
 		own, from := s.ownNames()
 		s.o.Notes.SendOwn(notify.Notification{
@@ -250,14 +255,6 @@ func (s *Service) SetWatch(on bool) error {
 	s.since = s.clock()
 	s.endAlert(alert)
 	return nil
-}
-
-// Disowned reports whether the other core said, when it last spoke, that it isn't
-// linked with this one: it was reset, or the link was ended there.
-func (s *Service) Disowned() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.disowned
 }
 
 type leavingBody struct {

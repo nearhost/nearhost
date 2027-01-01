@@ -166,11 +166,16 @@ func (p RelayPusher) Push(ctx context.Context, sub Subscription, n Notification)
 	return here.outcome, here.err
 }
 
+// pushTransport makes the calls to push services; nil for http.DefaultTransport.
+// The e2e build stands in one that reaches none.
+var pushTransport http.RoundTripper
+
 // NewPushClient returns the client pushes are sent with. It follows no
 // redirect, which would send the push to an address nobody has checked.
 func NewPushClient() *http.Client {
 	return &http.Client{
 		Timeout:       pushWithin,
+		Transport:     pushTransport,
 		CheckRedirect: noRedirect,
 	}
 }

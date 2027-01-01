@@ -68,6 +68,22 @@ func (f *File) Peer() (Peer, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	data, err := f.read()
+	return f.parse(data, err)
+}
+
+// Read is File.Peer for the file at path, and changes nothing, unlike a File,
+// which makes it private. It is for reading while no core runs.
+func Read(path string) (Peer, bool, error) {
+	data, err := os.ReadFile(path)
+	return OpenFile(path).parse(data, err)
+}
+
+// FileProblem is the error for a link file at path that can't be used, for a
+// command that only a core told so.
+func FileProblem(path string) *report.Message { return OpenFile(path).damaged() }
+
+// parse is what Peer returns for what reading the file gave: data, or err.
+func (f *File) parse(data []byte, err error) (Peer, bool, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return Peer{}, false, nil
 	}

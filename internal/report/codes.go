@@ -280,6 +280,10 @@ const (
 	LinkOtherToken             Code = "link.other-token"
 	LinkNoDevice               Code = "link.no-device"
 	LinkNotLinked              Code = "link.not-linked"
+	LinkOtherLeft              Code = "link.other-left"
+	LinkBehind                 Code = "link.behind"
+	LinkKeysDiffer             Code = "link.keys-differ"
+	LinkClocksDiffer           Code = "link.clocks-differ"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -590,6 +594,10 @@ var catalogRows = []catalogRow{
 	{LinkOtherToken, Error, 409, "A token that sends notifications was made on the other core, which alone can remove it."},
 	{LinkNoDevice, Error, 404, "The other core asked this one to push to an address that no device here takes pushes at, so it was not called."},
 	{LinkNotLinked, Error, 401, "A core that calls another for the link between them is not the one that is linked with it, as the link was ended there."},
+	{LinkOtherLeft, Info, 0, "The other core said that it was stopped or is restarting, so it does not answer."},
+	{LinkBehind, Warning, 0, "The other core answers, but this one has not taken all that it shares for over a minute."},
+	{LinkKeysDiffer, Error, 409, "The two linked cores have different push keys, so neither can push to the other's devices."},
+	{LinkClocksDiffer, Warning, 0, "The clocks of the two linked cores are over a minute apart, so an older notification can replace a newer one."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is a different release from this copy."},
@@ -660,6 +668,9 @@ var fixedSteps = map[Code][]Step{
 	},
 	LinkCodeInvalid: {
 		{Text: "Get a new link on the other machine:", Command: "nearhost link"},
+	},
+	LinkKeysDiffer: {
+		{Text: "End the link, then link the two cores again:", Command: "nearhost unlink"},
 	},
 	LinkFile: {
 		{Text: "End the link, then link the two cores again:", Command: "nearhost unlink"},

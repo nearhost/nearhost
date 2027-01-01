@@ -126,6 +126,10 @@ type Status struct {
 	// Push is how pushes to the paired devices go; nil when there is nothing
 	// to say, and from a core older than it.
 	Push *PushStatus `json:"push,omitempty"`
+	// Link is the link to another core; nil when there is none, and from a
+	// core older than it. One whose file can't be read is not linked, and has
+	// a problem.
+	Link *LinkInfo `json:"link,omitempty"`
 }
 
 // PushStatus is how pushes to the paired devices go, for status.
