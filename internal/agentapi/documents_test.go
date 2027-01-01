@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nearhost/nearhost/internal/report"
 )
 
 // fakeShower serves trees in memory. Resolve takes the sent root as the
@@ -312,6 +314,7 @@ func TestDocumentValidation(t *testing.T) {
 		want   string
 	}{
 		"bad document": {fmt.Errorf("%w: plan.txt isn't markdown or HTML", ErrBadDocument), 400, "plan.txt isn't markdown or HTML"},
+		"unconfirmed":  {fmt.Errorf("give its real path: %w", ErrUnconfirmed), 400, "give its real path"},
 		"not there":    {fmt.Errorf("stat /srv/app/plan.md: %w", fs.ErrNotExist), 404, "/srv/app/plan.md"},
 		"disconnected": {fmt.Errorf("reading: %w", ErrNotConnected), 409, "select apollo in Nearhost and press c"},
 		"other":        {errors.New("sftp broke"), 502, "sftp broke"},
@@ -983,16 +986,86 @@ func TestPlainDrivePath(t *testing.T) {
 	}
 }
 
+// networkForms and deviceForms are spellings of Windows network and device
+// paths: plain, and ones that only cleaning or turning the slashes brings out.
+var (
+	networkForms = []string{
+		`\\h\s\p.md`, `//h/s/p.md`, `\/h\s\p.md`, `///h/s/p.md`,
+		`\\?\UNC\h\s\p.md`, `\\?\unc\h\s\p.md`, `//?/UNC/h/s/p.md`,
+		`C:/../\\h\s\p.md`, `C:\..\\h\s\p.md`, `C:/x/../..//h/s/p.md`, `C:/./\\h\s\p.md`,
+		`/./\h\s\p.md`, `/.\\h\s\p.md`, `/x/../\h\s\p.md`, `/x/..//h/s/p.md`, `/../\h\s\p.md`,
+		`C:/../\\?\UNC\h\s\p.md`, `C:/../\\.\UNC\h\s\p.md`, `/./\?\UNC\h\s\p.md`,
+		`\??\UNC\h\s\p.md`, `/x/../??/UNC/h/s/p.md`,
+	}
+	deviceForms = []string{
+		`\\.\pipe\x.md`, `\\?\Volume{1}\x.md`, `\\?\1:\x.md`, `//./pipe/x.md`,
+		`C:/../\\.\pipe\x.md`, `/./\.\pipe\x.md`, `\??\C:\x.md`, `/x/../??/pipe/x.md`,
+	}
+)
+
 func TestBadDocPathWindowsForms(t *testing.T) {
-	for _, v := range []string{`\\?\UNC\s\sh\p.md`, `\\?\unc\s\sh\p.md`, `\\s\sh\p.md`} {
-		if msg := badDocPath("path", v); !strings.Contains(msg, "network path") {
-			t.Errorf("badDocPath(%q) = %q; want a network path message", v, msg)
+	for want, forms := range map[string][]string{"network path": networkForms, "Windows device path": deviceForms} {
+		for _, v := range forms {
+			if p, msg := docPath(true, "path", v); !strings.Contains(msg, want) || p != "" {
+				t.Errorf("docPath(%q) = %q, %q; want a %s message", v, p, msg, want)
+			}
 		}
 	}
-	for _, v := range []string{`\\.\pipe\x`, `\\?\Volume{1}\x`, `\\?\1:\x`} {
-		if msg := badDocPath("path", v); !strings.Contains(msg, "Windows device path") {
-			t.Errorf("badDocPath(%q) = %q; want a device path message", v, msg)
+	for _, v := range []string{`C:x.md`, `x.md`, `..\x.md`, ``, `C:`} {
+		if p, msg := docPath(true, "path", v); !strings.Contains(msg, "must be absolute") {
+			t.Errorf("docPath(%q) = %q, %q; want it to be absolute", v, p, msg)
 		}
+	}
+	// What is judged is what is opened.
+	for v, want := range map[string]string{
+		`C:\x\..\y\p.md`: "C:/y/p.md", `c:/x//y\p.md`: "c:/x/y/p.md", `C:\\x\p.md`: "C:/x/p.md", `C:/../x/p.md`: "C:/x/p.md",
+		`D:\`: "D:/", `D:/`: "D:/", `\\?\C:\x\p.md`: "C:/x/p.md", `/srv/app/p.md`: "/srv/app/p.md", `\srv\p.md`: "/srv/p.md", "/": "/",
+	} {
+		if p, msg := docPath(true, "path", v); p != want || msg != "" {
+			t.Errorf("docPath(%q) = %q, %q; want %q", v, p, msg, want)
+		}
+	}
+	// Elsewhere a backslash is part of a name, and two slashes are one.
+	for v, want := range map[string]string{`/./\h\s\p.md`: `/\h\s\p.md`, `/x/a\b.md`: `/x/a\b.md`, "//h/s/p.md": "/h/s/p.md", "//?/C:/x": "/?/C:/x"} {
+		if runtime.GOOS == "windows" && strings.HasPrefix(v, "//") {
+			continue // filepath, which judges these too, takes them for shares here
+		}
+		if p, msg := docPath(false, "path", v); p != want || msg != "" {
+			t.Errorf("docPath(%q) off Windows = %q, %q; want %q", v, p, msg, want)
+		}
+	}
+}
+
+// A network or device path is refused before anything looks for the file,
+// which would contact the host it names.
+func TestNetworkPathsAreNeverOpened(t *testing.T) {
+	docs, media := newDocServer(t, true), newMediaServer(t, true)
+	docs.s.windows, media.s.windows = true, true // as on a Windows laptop
+	for _, v := range append(append([]string{}, networkForms...), deviceForms...) {
+		for field, c := range map[string][2]string{"path": {v, `C:\x`}, "root": {`C:\x\p.md`, v}} {
+			body := fmt.Sprintf(`{"path": %q, "root": %q, "requester": "claude-code"}`, c[0], c[1])
+			st, out := call(t, docs.local, "POST", "/v1/documents", body)
+			if st != 400 || out["code"] != string(report.AgentBadPath) {
+				t.Errorf("%s %s: %d %v, want it refused", field, v, st, out)
+			}
+		}
+		st, out := call(t, media.local, "POST", "/v1/media", mediaBody("claude-code", "", `C:\x\a.png`, strings.Replace(v, ".md", ".png", 1)))
+		if st != 400 || out["code"] != string(report.AgentBadPath) {
+			t.Errorf("media %s: %d %v, want it refused", v, st, out)
+		}
+	}
+	if len(docs.sh.resolves) != 0 || len(media.ms.resolves) != 0 {
+		t.Errorf("looked for %v and %v", docs.sh.resolves, media.ms.resolves)
+	}
+	// One that is taken is looked for by the very path that was judged.
+	docs.sh.resolveErr = ErrBadDocument
+	call(t, docs.local, "POST", "/v1/documents", `{"path": "C:\\x\\..\\y\\p.md", "root": "C:\\", "requester": "claude-code"}`)
+	call(t, media.local, "POST", "/v1/media", mediaBody("claude-code", "", `C:\x\..\y\a.png`))
+	if got := docs.sh.resolves; len(got) != 1 || got[0] != [2]string{"C:/y/p.md", "C:/"} {
+		t.Errorf("looked for the document at %q", got)
+	}
+	if got := media.ms.resolves; len(got) != 1 || !slices.Equal(got[0], []string{"C:/y/a.png"}) {
+		t.Errorf("looked for the file at %q", got)
 	}
 }
 

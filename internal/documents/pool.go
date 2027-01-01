@@ -264,6 +264,11 @@ func (f pooledFS) RealPath(ctx context.Context, p string) (string, error) {
 	return use(ctx, f, func(fsys FS) (string, error) { return fsys.RealPath(ctx, p) }, nil)
 }
 
+// SystemPath gives the path the server's system has for p, as far as it can say.
+func (f pooledFS) SystemPath(ctx context.Context, p string) (string, error) {
+	return use(ctx, f, func(fsys FS) (string, error) { return fsys.SystemPath(ctx, p) }, nil)
+}
+
 // Stat returns the file information for p on the server.
 func (f pooledFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 	return use(ctx, f, func(fsys FS) (fs.FileInfo, error) { return fsys.Stat(ctx, p) }, nil)
@@ -271,9 +276,9 @@ func (f pooledFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 
 // Open opens p below root on the server. The client stays busy, so it isn't
 // closed as idle, until the file is closed.
-func (f pooledFS) Open(ctx context.Context, root, rootHandle, p string) (File, string, error) {
+func (f pooledFS) Open(ctx context.Context, root, p string) (File, string, error) {
 	open := func(fsys FS) (openedFile, error) {
-		r, rel, err := fsys.Open(ctx, root, rootHandle, p)
+		r, rel, err := fsys.Open(ctx, root, p)
 		return openedFile{r, rel}, err
 	}
 	hold := func(o openedFile, release func()) openedFile {

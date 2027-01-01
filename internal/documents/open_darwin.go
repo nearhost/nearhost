@@ -1,6 +1,8 @@
 package documents
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"unsafe"
 
@@ -45,4 +47,17 @@ func caseSensitive(f *os.File) bool {
 		sensitive = err == nil && v == 1
 	})
 	return err == nil && sensitive
+}
+
+// openToName opens the file or folder at p for openedPath to name. A folder
+// that can be entered but not listed is opened to search, and a pipe isn't
+// waited for.
+func openToName(p string) (*os.File, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrPermission) {
+		if d, derr := os.OpenFile(p, unix.O_SEARCH, 0); derr == nil {
+			return d, nil
+		}
+	}
+	return f, err
 }

@@ -59,7 +59,7 @@ func TestChooseRoot(t *testing.T) {
 		{"/home/ed/.local/src/app", "/home/ed/.local/src/app/.notes/p.md", "/home/ed/.local/src/app/.notes", true, true},
 	}
 	for _, tt := range tests {
-		got, hidden, ok := ChooseRoot(tt.sent, tt.doc, "/home/ed", hasGit)
+		got, hidden, ok := ChooseRoot(tt.sent, tt.doc, "/home/ed", hasGit, nil)
 		if ok != tt.ok || got != tt.want || hidden != tt.hidden {
 			t.Errorf("ChooseRoot(%q, %q) = %q, %v, %v; want %q, %v, %v", tt.sent, tt.doc, got, hidden, ok, tt.want, tt.hidden, tt.ok)
 		}
@@ -179,15 +179,15 @@ func TestBelowWithAVolume(t *testing.T) {
 
 func TestChooseRootWithAVolume(t *testing.T) {
 	noGit := func(string) bool { return false }
-	got, hidden, ok := ChooseRoot("", "C:/Users/me/notes/p.md", "C:/Users/me", noGit)
+	got, hidden, ok := ChooseRoot("", "C:/Users/me/notes/p.md", "C:/Users/me", noGit, nil)
 	if !ok || hidden || got != "C:/Users/me/notes" {
 		t.Errorf("ChooseRoot = %q, %v, %v; want C:/Users/me/notes, false, true", got, hidden, ok)
 	}
-	got, hidden, ok = ChooseRoot("", "C:/Users/me/.ssh/notes.md", "C:/Users/me", noGit)
+	got, hidden, ok = ChooseRoot("", "C:/Users/me/.ssh/notes.md", "C:/Users/me", noGit, nil)
 	if !ok || !hidden || got != "C:/Users/me/.ssh" {
 		t.Errorf("ChooseRoot in .ssh = %q, %v, %v; want C:/Users/me/.ssh, true, true", got, hidden, ok)
 	}
-	got, _, ok = ChooseRoot("", "C:/Users/me/p.md", "C:/Users/me", noGit)
+	got, _, ok = ChooseRoot("", "C:/Users/me/p.md", "C:/Users/me", noGit, nil)
 	if ok || got != "" {
 		t.Errorf("ChooseRoot in home = %q, %v; want empty, false", got, ok)
 	}
@@ -214,13 +214,60 @@ func TestDocumentBelowFoldsCaseOnADrive(t *testing.T) {
 		}
 	}
 	noGit := func(string) bool { return false }
-	if got, _, ok := ChooseRoot("/c:/users/ecs/notes", "/C:/Users/ecs/notes/p.md", "/C:/Users/ecs", noGit); !ok || got != "/C:/users/ecs/notes" {
+	if got, _, ok := ChooseRoot("/c:/users/ecs/notes", "/C:/Users/ecs/notes/p.md", "/C:/Users/ecs", noGit, nil); !ok || got != "/C:/users/ecs/notes" {
 		t.Errorf("ChooseRoot with the folder in another case = %q, %v", got, ok)
 	}
-	if got, _, ok := ChooseRoot("", "/C:/Users/ecs/p.md", "/c:/users/ecs", noGit); ok {
+	if got, _, ok := ChooseRoot("", "/C:/Users/ecs/p.md", "/c:/users/ecs", noGit, nil); ok {
 		t.Errorf("ChooseRoot in home in another case = %q, true; want false", got)
 	}
-	if got, _, ok := ChooseRoot("", "/C:/p.md", "/C:/Users/ecs", noGit); ok {
+	if got, _, ok := ChooseRoot("", "/C:/p.md", "/C:/Users/ecs", noGit, nil); ok {
 		t.Errorf("ChooseRoot at the drive's root = %q, true; want false", got)
+	}
+}
+
+// A share's path keeps its two slashes, and compares without case.
+func TestPathsOnAShare(t *testing.T) {
+	if got := JoinPath("//srv/share/proj", "docs/p.md"); got != "//srv/share/proj/docs/p.md" {
+		t.Errorf("JoinPath = %s", got)
+	}
+	if rel, ok := Below("//srv/share/proj", "//SRV/share/proj/docs/p.md"); !ok || rel != "docs/p.md" {
+		t.Errorf("Below = %q, %v", rel, ok)
+	}
+	for _, c := range [][2]string{{"//srv/share", "//srv/other/p.md"}, {"/srv/share", "//srv/share/p.md"}, {"//srv/share", "/srv/share/p.md"}, {"//srv/share/p", "//srv/share/p/.git/a.md"}} {
+		if rel, ok := Below(c[0], c[1]); ok {
+			t.Errorf("Below(%s, %s) = %q, want it refused", c[0], c[1], rel)
+		}
+	}
+	noGit := func(string) bool { return false }
+	git := func(string) bool { return true }
+	if got, hidden, ok := ChooseRoot("//srv/share/proj", "//srv/share/proj/docs/p.md", "C:/Users/me", git, nil); !ok || hidden || got != "//srv/share/proj" {
+		t.Errorf("a project on a share: %s, %v, %v", got, hidden, ok)
+	}
+	if got, _, ok := ChooseRoot("", "//srv/share/p.md", "C:/Users/me", noGit, nil); !ok || got != "//srv/share" {
+		t.Errorf("at the share's top: %s, %v", got, ok)
+	}
+	if got, _, ok := ChooseRoot("//srv/users", "//srv/users/ME/p.md", "//SRV/users/me", git, nil); ok {
+		t.Errorf("a home folder on a share: %s", got)
+	}
+}
+
+// A folder that holds home by another path is barred as home is.
+func TestChooseRootBarsHomeByAnotherPath(t *testing.T) {
+	git := func(string) bool { return true }
+	holds := func(dir string) bool { return dir == "/mnt/me" }
+	if got, _, ok := ChooseRoot("/mnt/me", "/mnt/me/p.md", "/home/me", git, holds); ok {
+		t.Errorf("home itself: %s", got)
+	}
+	if got, _, ok := ChooseRoot("/mnt/me", "/mnt/me/notes/p.md", "/home/me", git, holds); !ok || got != "/mnt/me/notes" {
+		t.Errorf("a folder in it, with home sent: %s, %v; want the document's folder", got, ok)
+	}
+}
+
+// A root of / has its .git looked for at /.git.
+func TestInRoot(t *testing.T) {
+	for dir, want := range map[string]string{"/": "/.git", "/a": "/a/.git", "C:": "C:/.git", "//srv/share": "//srv/share/.git"} {
+		if got := JoinPath(dir, ".git"); got != want {
+			t.Errorf("JoinPath(%s) = %s, want %s", dir, got, want)
+		}
 	}
 }

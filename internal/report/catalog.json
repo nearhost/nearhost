@@ -1105,6 +1105,12 @@
       "summary": "What an agent asked to show is not a document Nearhost can show."
     },
     {
+      "code": "agent.path-unconfirmed",
+      "level": "error",
+      "status": 400,
+      "summary": "A document or media file an agent asked to show is there, but the system does not confirm where, so its page would say it is missing."
+    },
+    {
       "code": "agent.document-failed",
       "level": "error",
       "status": 502,

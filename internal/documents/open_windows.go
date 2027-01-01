@@ -2,6 +2,7 @@ package documents
 
 import (
 	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/windows"
 )
@@ -34,4 +35,17 @@ func openedPath(f *os.File) (string, error) {
 		return "", err
 	}
 	return p, gerr
+}
+
+// openToName opens the file or folder at p for openedPath to name.
+func openToName(p string) (*os.File, error) { return os.Open(p) }
+
+// SystemDrive is the top of the drive that holds Windows, C:/ on most machines.
+// Where Windows doesn't say, it is "".
+func SystemDrive() string {
+	dir, err := windows.GetSystemWindowsDirectory()
+	if err != nil || filepath.VolumeName(dir) == "" {
+		return ""
+	}
+	return filepath.VolumeName(dir) + "/"
 }

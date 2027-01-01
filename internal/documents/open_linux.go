@@ -3,6 +3,8 @@ package documents
 import (
 	"os"
 	"strconv"
+
+	"golang.org/x/sys/unix"
 )
 
 // openedPath returns the path of the open file f, which Linux gives as the
@@ -21,3 +23,7 @@ func openedPath(f *os.File) (string, error) {
 	}
 	return p, lerr
 }
+
+// openToName opens the file or folder at p for openedPath to name. It takes no
+// right to read it: a folder may be one that can be entered but not listed.
+func openToName(p string) (*os.File, error) { return os.OpenFile(p, unix.O_PATH, 0) }

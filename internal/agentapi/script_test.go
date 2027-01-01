@@ -3536,7 +3536,8 @@ func TestScriptOpenSendsRoot(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell scriptShell) {
 		home := shortDir(t)
 		_, sh, g, rv := docScript(t, home, shell.origin(), true)
-		repo := filepath.Join(realDir(t, home), "repo")
+		// The API has every path of this machine in slash form.
+		repo := filepath.ToSlash(filepath.Join(realDir(t, home), "repo"))
 		docFile(t, repo, "docs/p.md")
 		if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
 			t.Skipf("git: %v %s", err, out)
@@ -3574,7 +3575,8 @@ func TestScriptOpenWithoutGit(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell scriptShell) {
 		home := shortDir(t)
 		_, _, _, rv := docScript(t, home, shell.origin(), true)
-		dir := filepath.Join(realDir(t, home), "notes")
+		// The API has every path of this machine in slash form.
+		dir := filepath.ToSlash(filepath.Join(realDir(t, home), "notes"))
 		docFile(t, dir, "p.html")
 		// Git stops above the temp directory, so a TMPDIR inside a
 		// repository does not give the script that repository's root.
@@ -5275,7 +5277,7 @@ func TestScriptShowSendsTheFilesInOrder(t *testing.T) {
 		}
 		got := e.rv.mediaPrompts()
 		if len(got) != 1 || got[0].Title != "Hero options" || got[0].Requester != "claude-code" || got[0].Session != "s1" || len(got[0].Files) != 2 ||
-			got[0].Files[0].Path != a || got[0].Files[0].Caption != "Linen" || got[0].Files[1].Path != b || got[0].Files[1].Caption != "Walk" {
+			got[0].Files[0].Path != filepath.ToSlash(a) || got[0].Files[0].Caption != "Linen" || got[0].Files[1].Path != filepath.ToSlash(b) || got[0].Files[1].Caption != "Walk" {
 			t.Fatalf("prompts %+v", got)
 		}
 		// The same files again, once shown, need no answer.
@@ -5312,7 +5314,7 @@ func TestScriptShowSendsHostileNames(t *testing.T) {
 			p := docFile(t, dir, n)
 			want = append(want, p)
 			if !strings.HasSuffix(n, ".png") {
-				e.ms.set(func(f *fakeMediaShower) { f.links[p] = p + ".png" })
+				e.ms.set(func(f *fakeMediaShower) { f.links[filepath.ToSlash(p)] = filepath.ToSlash(p) + ".png" })
 				want[len(want)-1] += ".png"
 			}
 			args = append(args, n)
@@ -5334,11 +5336,11 @@ func TestScriptShowSendsHostileNames(t *testing.T) {
 				t.Fatalf("%d prompts", len(prompts))
 			}
 			got := prompts[i]
-			if got.Title != caption || len(got.Files) != len(want)+1 || got.Files[0].Path != dashed || got.Files[0].Caption != caption {
+			if got.Title != caption || len(got.Files) != len(want)+1 || got.Files[0].Path != filepath.ToSlash(dashed) || got.Files[0].Caption != caption {
 				t.Fatalf("got %+v", got)
 			}
 			for j, w := range want {
-				if got.Files[j+1].Path != w || got.Files[j+1].Caption != "" {
+				if got.Files[j+1].Path != filepath.ToSlash(w) || got.Files[j+1].Caption != "" {
 					t.Errorf("got %+v, want %q", got.Files[j+1], w)
 				}
 			}
@@ -5390,11 +5392,11 @@ func TestScriptShowAndOpenTakeALinkThenUp(t *testing.T) {
 			want = "here"
 		}
 		r := shell.run(t, home, claudeEnv, "show", "here/link/../a.png")
-		if got := e.rv.mediaPrompts(); r.code != 0 || len(got) != 1 || got[0].Files[0].Path != filepath.Join(dir, want, "a.png") {
+		if got := e.rv.mediaPrompts(); r.code != 0 || len(got) != 1 || got[0].Files[0].Path != filepath.ToSlash(filepath.Join(dir, want, "a.png")) {
 			t.Errorf("show: %+v, prompts %+v", r, got)
 		}
 		r = shell.run(t, home, append([]string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)}, claudeEnv...), "open", "here/link/../a.md")
-		if got := e.rv.docPrompts(); r.code != 0 || len(got) != 1 || got[0].Root != filepath.Join(dir, want) || got[0].Doc != "a.md" {
+		if got := e.rv.docPrompts(); r.code != 0 || len(got) != 1 || got[0].Root != filepath.ToSlash(filepath.Join(dir, want)) || got[0].Doc != "a.md" {
 			t.Errorf("open: %+v, prompts %+v", r, got)
 		}
 		// A file only one of the two has: it is there, or it is not.
@@ -5417,7 +5419,7 @@ func TestScriptShowIgnoresCDPATH(t *testing.T) {
 	docFile(t, dir, "other/art/a.png")
 	want := docFile(t, dir, "art/a.png")
 	r := shScript.run(t, home, []string{"CDPATH=" + filepath.Join(dir, "other")}, "show", "art/a.png")
-	if got := e.rv.mediaPrompts(); r.code != 0 || len(got) != 1 || got[0].Files[0].Path != want {
+	if got := e.rv.mediaPrompts(); r.code != 0 || len(got) != 1 || got[0].Files[0].Path != filepath.ToSlash(want) {
 		t.Fatalf("%+v, prompts %+v", r, got)
 	}
 	docFile(t, dir, "other/art/p.md")
@@ -5784,7 +5786,7 @@ func TestScriptShowRefusedGivesThePaths(t *testing.T) {
 		}
 		refused("not media", 1, "isn't an image, video or audio file Nearhost shows", "", []string{a, b}, "a.png", "my notes.txt")
 		refused("a long title", 1, "title must be at most 80 printable characters", "", []string{a}, "a.png", "--title", strings.Repeat("x", 81))
-		e.ms.set(func(f *fakeMediaShower) { f.missing[a] = true })
+		e.ms.set(func(f *fakeMediaShower) { f.missing[filepath.ToSlash(a)] = true })
 		refused("gone since", 1, `"agent.media-not-there"`, "", []string{a}, "a.png")
 		e.ms.set(func(f *fakeMediaShower) { f.missing = map[string]bool{} })
 		var many, paths []string

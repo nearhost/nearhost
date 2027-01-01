@@ -48,11 +48,11 @@ func (f fakeFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 }
 
 // Open fails with f.err when it is set.
-func (f fakeFS) Open(ctx context.Context, root, rootHandle, p string) (File, string, error) {
+func (f fakeFS) Open(ctx context.Context, root, p string) (File, string, error) {
 	if f.err != nil {
 		return nil, "", f.err
 	}
-	return f.LocalFS.Open(ctx, root, rootHandle, p)
+	return f.LocalFS.Open(ctx, root, p)
 }
 
 // OpenAt fails with f.err when it is set.
@@ -697,8 +697,8 @@ type countingFS struct {
 }
 
 // Open opens p below root and counts what is read from it.
-func (f countingFS) Open(ctx context.Context, root, rootHandle, p string) (File, string, error) {
-	r, rel, err := f.LocalFS.Open(ctx, root, rootHandle, p)
+func (f countingFS) Open(ctx context.Context, root, p string) (File, string, error) {
+	r, rel, err := f.LocalFS.Open(ctx, root, p)
 	if err != nil {
 		return nil, "", err
 	}

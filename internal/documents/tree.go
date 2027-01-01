@@ -6,7 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -29,8 +32,8 @@ func IsDocument(name string) bool {
 // Below returns p relative to root, with "/" separators. ok is false when p
 // is outside root, is root itself, or has a segment starting with ".". Paths
 // are cleaned but never resolved, so callers pass resolved paths. Windows
-// drive paths (C:/x on the laptop, /C:/x on a server) compare without case
-// and only on the same drive.
+// drive paths (C:/x on the laptop, /C:/x on a server) and shares (//srv/share/x)
+// compare without case, and only on the same drive or share.
 func Below(root, p string) (rel string, ok bool) {
 	root, p = cleanPath(root), cleanPath(p)
 	if samePath(p, root) {
@@ -62,8 +65,12 @@ func aboveOrAt(dir, p string) bool {
 
 // cleanPath is path.Clean, except that a Windows drive path keeps its drive:
 // ".." stops at the drive's root, as /C:/.. is /C:, never /. The path keeps
-// its form, C:/x on the laptop or /C:/x on a server.
+// its form, C:/x on the laptop or /C:/x on a server. A share, //srv/share/x,
+// keeps both its slashes.
 func cleanPath(p string) string {
+	if isShare(p) {
+		return "/" + path.Clean(p)
+	}
 	if remotepath.Drive(p) == "" {
 		return path.Clean(p)
 	}
@@ -74,17 +81,32 @@ func cleanPath(p string) string {
 	return c
 }
 
+// isShare reports whether p, in slash form, is on a Windows share,
+// //srv/share/x. The package is given resolved paths, and no other system's
+// start so.
+func isShare(p string) bool { return strings.HasPrefix(p, "//") }
+
+// JoinPath is path.Join of root and rel, a path in slash form below it, except
+// that a share keeps both its slashes.
+func JoinPath(root, rel string) string {
+	if isShare(root) {
+		return "/" + path.Join(root, rel)
+	}
+	return path.Join(root, rel)
+}
+
 // samePath reports whether the cleaned paths a and b are the same: without
-// regard to case for a Windows drive path, as Windows names compare.
+// regard to case for a path on a Windows drive or share, as Windows names
+// compare.
 func samePath(a, b string) bool {
-	if remotepath.Drive(b) != "" {
+	if remotepath.Drive(b) != "" || isShare(b) {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
 }
 
 // hasPathPrefix reports whether p starts with prefix, a cleaned folder with
-// a trailing slash: without regard to case when it is a Windows drive path.
+// a trailing slash: without regard to case when it is a Windows path.
 func hasPathPrefix(p, prefix string) bool {
 	return len(p) >= len(prefix) && samePath(p[:len(prefix)], prefix)
 }
@@ -108,11 +130,13 @@ func InHiddenFolder(p string) bool {
 // folder is used. ok is false when that folder is "/", home or above home, so
 // there is no acceptable root. hidden reports whether the root is in a hidden
 // folder (InHiddenFolder), where a tree serves only documents and web assets.
-// All paths are absolute and resolved.
-func ChooseRoot(sent, doc, home string, hasGit func(dir string) bool) (root string, hidden, ok bool) {
+// All paths are absolute and resolved. alsoBarred, when it isn't nil, tells of
+// other folders that are never served whole, such as home by another path
+// (HoldsFolder).
+func ChooseRoot(sent, doc, home string, hasGit, alsoBarred func(dir string) bool) (root string, hidden, ok bool) {
 	doc, home = cleanPath(doc), cleanPath(home)
-	dir := path.Dir(doc)
-	barred := func(p string) bool { return aboveOrAt(p, home) }
+	dir := cleanPath(doc[:strings.LastIndex(doc, "/")+1])
+	barred := func(p string) bool { return aboveOrAt(p, home) || (alsoBarred != nil && alsoBarred(p)) }
 	if sent != "" {
 		sent = cleanPath(sent)
 		if (samePath(sent, dir) || hasGit(sent)) && !barred(sent) {
@@ -127,6 +151,44 @@ func ChooseRoot(sent, doc, home string, hasGit func(dir string) bool) (root stri
 	return dir, InHiddenFolder(dir), true
 }
 
+// HoldsFolder reports whether dir, a folder on this machine, is the folder home
+// or one above it, whatever paths the two go by: a mount of it elsewhere or a
+// share of this machine is the same folder.
+func HoldsFolder(dir, home string) bool {
+	at, err := os.Stat(wholeDrive(dir))
+	if err != nil {
+		return false
+	}
+	homes := []string{home}
+	if runtime.GOOS == "darwin" {
+		// The data volume has home too, and the folders above it there are
+		// others than the ones at /.
+		homes = append(homes, dataVolume+home)
+	}
+	for _, p := range homes {
+		for p = filepath.Clean(p); ; p = filepath.Dir(p) {
+			if above, err := os.Stat(p); err == nil && os.SameFile(at, above) {
+				return true
+			}
+			if filepath.Dir(p) == p {
+				break
+			}
+		}
+	}
+	return false
+}
+
+// SameFolder reports whether a and b, on this machine, are one folder, whatever
+// paths they go by.
+func SameFolder(a, b string) bool {
+	at, err := os.Stat(wholeDrive(a))
+	if err != nil {
+		return false
+	}
+	other, err := os.Stat(wholeDrive(b))
+	return err == nil && os.SameFile(at, other)
+}
+
 // Doc is one document in a tree. Path is relative to the tree's root.
 type Doc struct {
 	Path   string
@@ -134,23 +196,17 @@ type Doc struct {
 }
 
 // Tree is a folder Nearhost serves on a server. Root is resolved, as the
-// server's FS.RealPath gives it: a tree whose root resolves elsewhere later
-// serves nothing. Docs is newest first.
+// server's FS.SystemPath gives it, and is all that is kept of the folder that was
+// approved: a tree whose root resolves elsewhere later serves nothing, and a
+// file is served only when the one opened is below that path. Docs is newest first.
 // Requester is the agent the tree was approved for. Hidden is set when Root
 // is in a hidden folder (InHiddenFolder): such a tree serves only documents
 // and web assets.
 type Tree struct {
 	ID, Server, Root, Requester string
-	// RootHandle is the path the laptop's system gave for the root folder,
-	// opened when the tree was made. A request serves only while the root
-	// folder opened then has the same path, so a folder above the root
-	// swapped for a symlink serves nothing. It is empty for a tree on a
-	// server, on a system that can't name an open folder, and for a root
-	// that couldn't be opened.
-	RootHandle string
-	Docs       []Doc
-	Opened     time.Time
-	Hidden     bool
+	Docs                        []Doc
+	Opened                      time.Time
+	Hidden                      bool
 }
 
 // clone returns a copy of tr that shares no memory with it.
@@ -184,19 +240,15 @@ func newID() string {
 
 // Add finds the tree for server and root, a resolved path, or makes one with a fresh ID, moves
 // doc to the front of its Docs without duplicating it, and returns a copy.
-// requester is recorded only when the tree is made, as is Hidden, from root,
-// and RootHandle, for a tree on the laptop.
+// requester is recorded only when the tree is made, as is Hidden, from root.
+// The folder isn't looked at, as it may not be the approved one just now.
 func (t *Table) Add(server, root, requester, doc string) Tree {
-	var handle string
-	if server == LocalServer {
-		handle = rootHandlePath(root)
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
 	tr := t.find(server, root)
 	if tr == nil {
-		tr = &Tree{ID: newID(), Server: server, Root: root, RootHandle: handle, Requester: requester, Hidden: InHiddenFolder(root)}
+		tr = &Tree{ID: newID(), Server: server, Root: root, Requester: requester, Hidden: InHiddenFolder(root)}
 		t.trees[tr.ID] = tr
 	}
 	docs := []Doc{{Path: doc, Opened: now}}

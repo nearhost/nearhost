@@ -230,6 +230,7 @@ const (
 	AgentPortHeld              Code = "agent.port-held"
 	AgentDocumentNotThere      Code = "agent.document-not-there"
 	AgentNotADocument          Code = "agent.not-a-document"
+	AgentPathUnconfirmed       Code = "agent.path-unconfirmed"
 	AgentDocumentFailed        Code = "agent.document-failed"
 	AgentNoPage                Code = "agent.no-page"
 	AgentNotMedia              Code = "agent.not-media"
@@ -528,6 +529,7 @@ var catalogRows = []catalogRow{
 	{AgentPortHeld, Error, 409, "Another agent or session already has the port passed through, or has a request for it waiting for approval."},
 	{AgentDocumentNotThere, Error, 404, "The document an agent asked to show is not there."},
 	{AgentNotADocument, Error, 400, "What an agent asked to show is not a document Nearhost can show."},
+	{AgentPathUnconfirmed, Error, 400, "A document or media file an agent asked to show is there, but the system does not confirm where, so its page would say it is missing."},
 	{AgentDocumentFailed, Error, 502, "Nearhost could not read or show the document or media an agent asked to show."},
 	{AgentNoPage, Error, 409, "Nearhost's page is not served, so it cannot show an agent's document or media."},
 	{AgentNotMedia, Error, 400, "A file an agent asked to show is not an image, video or audio file Nearhost can show."},
