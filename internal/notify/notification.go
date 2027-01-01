@@ -58,6 +58,8 @@ const (
 	ReasonPending      Reason = "pending"
 )
 
+var reasons = []Reason{ReasonDelivered, ReasonLow, ReasonMuted, ReasonNoDevices, ReasonNotNetworked, ReasonPushFailed, ReasonPending}
+
 // MaxRequest bounds the body of a request to send a notification. Some senders
 // write each character outside ASCII as \u escapes, 12 bytes for an emoji, so
 // the longest fields come to 77 KB: 4,000 characters of body, 2,048 of link,

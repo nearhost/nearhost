@@ -27,7 +27,13 @@ type Peer struct {
 	Accepts string    `json:"accepts"`        // SHA-256 of the token it calls with
 	Joined  bool      `json:"joined"`         // this core joined the other, and took its push key
 	Linked  time.Time `json:"linked"`
-	Digest  string    `json:"digest,omitempty"` // of its state last applied
+	Digest  string    `json:"digest,omitempty"` // of its State last applied
+
+	// The rest is from that State, and saved with its digest: names translate
+	// with the other core down too.
+	Machines []Machine `json:"machines,omitempty"`
+	PushKey  string    `json:"push_key,omitempty"` // the public one
+	Named    string    `json:"named,omitempty"`    // what its names were translated to: see Service.namedBy
 }
 
 // File is link.json. Its methods are safe for concurrent use.

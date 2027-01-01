@@ -73,6 +73,7 @@ type PushDevice struct {
 	LastPush  time.Time     `json:"last_push,omitzero"`   // when a push service last took one
 	LastError string        `json:"last_error,omitempty"` // why the last push failed, "" if it didn't
 	Anyway    bool          `json:"anyway,omitempty"`     // its user asked for pushes here, though this core joined another
+	Peer      bool          `json:"-"`                    // it is the other core's, whose IDs are its own
 }
 
 // pushData is push.json: the key pair pushes are signed with, and the devices
@@ -81,6 +82,7 @@ type pushData struct {
 	Public  string                `json:"public,omitempty"`
 	Private string                `json:"private,omitempty"`
 	Devices map[string]PushDevice `json:"devices,omitempty"`
+	Peer    *peerData             `json:"peer,omitempty"` // of the core this one is linked with
 }
 
 // chmod is os.Chmod, replaced in tests to act as a file that can't be made
@@ -99,6 +101,8 @@ type PushStore struct {
 	// seen is what Seen returns, nil until the file is first read. It is
 	// apart from mu, which is held while the file is written.
 	seen atomic.Pointer[pushSeen]
+
+	onChange func() // see OnChange
 }
 
 // pushSeen is the file as last read or written. It is not changed once
@@ -269,8 +273,12 @@ func (s *PushStore) save(d pushData) error {
 	if err := config.WritePrivate(s.path, append(data, '\n')); err != nil {
 		return err
 	}
+	was := s.data
 	s.data = &d
 	s.seen.Store(&pushSeen{devices: d.Devices})
+	if s.onChange != nil && was.differs(&d) {
+		s.onChange()
+	}
 	return nil
 }
 
@@ -360,7 +368,8 @@ func (s *PushStore) RenewKeys() error {
 	return s.replaceKeys(public, private)
 }
 
-// replaceKeys saves the pair, with no subscription to the one before it.
+// replaceKeys saves the pair, with no subscription to the one before it, the
+// other core's devices' included.
 func (s *PushStore) replaceKeys(public, private string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -533,10 +542,15 @@ func checkSettings(v Settings) error {
 		}
 		left = slices.Delete(left, i, i+1)
 	}
-	if len(v.Muted) > maxMutes {
+	return checkMutes(v.Muted)
+}
+
+// checkMutes is checkSettings for the mutes alone.
+func checkMutes(muted []Mute) error {
+	if len(muted) > maxMutes {
 		return report.Errorf(report.NotifyInvalid, "A device can mute at most %d senders.", maxMutes)
 	}
-	for _, m := range v.Muted {
+	for _, m := range muted {
 		switch m.Source.Kind {
 		case FromNearhost, FromMachine, FromToken:
 		default:
@@ -573,10 +587,10 @@ func (s *PushStore) Device(deviceID string) (PushDevice, error) {
 	return s.device(deviceID), nil
 }
 
-// Subscribed returns the devices in paired that take pushes, in that order. It
-// forgets no other device: paired was read before the store is locked, so one
-// missing from it may have paired and subscribed since. Forget and Prune do
-// that.
+// Subscribed returns the devices in paired that take pushes, in that order,
+// and after them those of the other core. It forgets no other device: paired
+// was read before the store is locked, so one missing from it may have paired
+// and subscribed since. Forget and Prune do that.
 func (s *PushStore) Subscribed(paired []string) ([]PushDevice, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -589,7 +603,7 @@ func (s *PushStore) Subscribed(paired []string) ([]PushDevice, error) {
 			out = append(out, d)
 		}
 	}
-	return out, nil
+	return append(out, s.peerDevices()...), nil
 }
 
 // The push services of the browsers: Apple, Mozilla and Microsoft give each

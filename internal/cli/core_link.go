@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,21 +17,52 @@ import (
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/setup"
 )
 
 // openLink makes the core's link to another core, over link.json in the data
-// directory. core is this core's ID, and eng holds the run's engine once there
-// is one.
-func openLink(core string, eng *atomic.Pointer[engine.Engine], push *notify.PushStore) (*link.Service, error) {
+// directory, for what notes holds. core is this core's ID, and eng holds the
+// run's engine once there is one.
+func openLink(core string, eng *atomic.Pointer[engine.Engine], notes *notifications) (*link.Service, error) {
 	path, err := config.LinkPath()
 	if err != nil {
 		return nil, err
 	}
 	return link.New(link.Options{
-		File: link.OpenFile(path), Core: core, Push: push, Now: time.Now,
+		File: link.OpenFile(path), Core: core, Now: time.Now,
+		Push: notes.push, Notes: notes.Service, Store: notes.history, Tokens: notes.tokens, Paired: notes.paired,
 		Self: func() (link.Self, error) { return linkSelf(core, eng.Load()) },
 		Log:  linkLog(eng),
 	}), nil
+}
+
+// linkMachines lists the machines this core knows, for the other core to tell
+// the senders of notifications by: this one, as its own notifications name it,
+// and then the servers, each with what hostKeys gives for its SSH host. An
+// error says that some lack their keys, and they are listed without.
+func (o *coreOps) linkMachines(ctx context.Context) ([]link.Machine, error) {
+	return linkMachines(ctx, o.eng.MachineName(), o.eng.Config().Servers, func(ctx context.Context, sshHost string) ([]string, error) {
+		cfg, err := o.hostConfig(ctx, sshHost)
+		if err != nil {
+			return nil, err
+		}
+		return setup.KnownKeys(cfg)
+	})
+}
+
+func linkMachines(ctx context.Context, own string, servers []config.Server, hostKeys func(ctx context.Context, sshHost string) ([]string, error)) ([]link.Machine, error) {
+	list := make([]link.Machine, 1+len(servers))
+	list[0] = link.Machine{Name: cmp.Or(own, "this machine"), Keys: setup.OwnHostKeys()}
+	errs := make([]error, len(servers))
+	var asked sync.WaitGroup
+	for i, srv := range servers {
+		asked.Go(func() {
+			list[i+1].Name = srv.Name
+			list[i+1].Keys, errs[i] = hostKeys(ctx, srv.SSHHost)
+		})
+	}
+	asked.Wait()
+	return list, errors.Join(errs...)
 }
 
 // linkLog returns what takes the link's messages to where the core's others
@@ -107,7 +139,33 @@ func (o *coreOps) LinkInfo() (control.LinkInfo, error) {
 	if err != nil || !linked {
 		return control.LinkInfo{}, err
 	}
-	return control.LinkInfo{Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen}, nil
+	info := control.LinkInfo{Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen}
+	if o.notes.link.KeysDiffer(p) {
+		info.Problem = "This Nearhost and the one on " + p.Machine + " hold different push keys, so neither can send notifications to the other's devices. " +
+			"Run `nearhost unlink`, then link the two again."
+	}
+	return info, nil
+}
+
+// removeToken ends the token called name. For one that the other core made,
+// the error names the machine to remove it on.
+func removeToken(tokens *notify.Tokens, name string) error {
+	err := tokens.Remove(name)
+	m, ok := report.As(err)
+	if !ok || m.Code != report.LinkOtherToken {
+		return err
+	}
+	path, pathErr := config.LinkPath()
+	if pathErr != nil {
+		return err
+	}
+	p, linked, fileErr := link.OpenFile(path).Peer()
+	if fileErr != nil || !linked {
+		return err
+	}
+	named := report.Errorf(report.LinkOtherToken, "That token was made on %s, and only %s can remove it.", p.Machine, p.Machine).Wrap(err)
+	named.Fix = m.Fix
+	return named
 }
 
 // linkFileBad reports whether err is that the link file can't be used.

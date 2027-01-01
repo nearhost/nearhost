@@ -1405,6 +1405,12 @@
       ]
     },
     {
+      "code": "link.other-token",
+      "level": "error",
+      "status": 409,
+      "summary": "A token that sends notifications was made on the other core, which alone can remove it."
+    },
+    {
       "code": "doctor.not-checked",
       "level": "info",
       "summary": "nearhost doctor could not run a check, and says what it did not check."

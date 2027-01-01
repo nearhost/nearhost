@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -55,7 +56,7 @@ func TestFileSavesAndClears(t *testing.T) {
 	}
 	wantMode(t, path, 0o600)
 	got, linked, err := OpenFile(path).Peer()
-	if err != nil || !linked || got != testPeer() {
+	if err != nil || !linked || !reflect.DeepEqual(got, testPeer()) {
 		t.Fatalf("Peer() = %+v, %v, %v", got, linked, err)
 	}
 	if err := f.Clear(); err != nil {

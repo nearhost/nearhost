@@ -2282,7 +2282,7 @@ export interface components {
              * @description When the other core last called or answered this one; absent when it hasn't since this one started.
              */
             last_seen?: string;
-            /** @description What is wrong with the link, in words for the user; absent when nothing is known to be. It is set with `linked` false when the file that holds the link can't be read. */
+            /** @description What is wrong with the link, in words for the user; absent when nothing is known to be. It is set with `linked` false when the file that holds the link can't be read, and with `linked` true when the two cores hold different push keys. */
             problem?: string;
         };
         /** @description How a link ended. */

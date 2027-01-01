@@ -59,6 +59,10 @@ func (r tokenRecord) usable() bool {
 
 type tokensData struct {
 	Tokens []tokenRecord `json:"tokens"`
+	// Peer are those of the core this one is linked with, and Applied is the
+	// digest of that core's State that they are from.
+	Peer    []TokenHash `json:"peer,omitempty"`
+	Applied string      `json:"applied,omitempty"`
 }
 
 // tokenUse is when a token was last used. Hash is the start of the token's own,
@@ -87,6 +91,8 @@ type Tokens struct {
 
 	mu   sync.Mutex
 	used map[string]tokenUse // by the token's name; nil until it is read
+
+	onChange func() // see OnChange
 }
 
 // OpenTokens returns the tokens whose file is at path; now is the clock their
@@ -103,22 +109,23 @@ func hashToken(token string) string {
 
 // read returns the tokens in the file, none when there is no file. The caller
 // holds t.mu.
-func (t *Tokens) read() ([]tokenRecord, error) {
+func (t *Tokens) read() (tokensData, error) {
 	data, err := os.ReadFile(t.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return tokensData{}, nil
 	}
 	if err != nil {
-		return nil, t.fileError("Nearhost can't read %s.", err)
+		return tokensData{}, t.fileError("Nearhost can't read %s.", err)
 	}
 	var d tokensData
 	// Unmarshal takes null without an error, so the object is checked for.
 	// Its error is left out, as it can quote the file.
 	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) || json.Unmarshal(data, &d) != nil ||
-		slices.ContainsFunc(d.Tokens, func(r tokenRecord) bool { return !r.usable() }) {
-		return nil, t.fileError("Nearhost can't understand %s, so it is left as it is.", nil)
+		slices.ContainsFunc(d.Tokens, func(r tokenRecord) bool { return !r.usable() }) ||
+		slices.ContainsFunc(d.Peer, func(h TokenHash) bool { return !h.Usable() }) {
+		return tokensData{}, t.fileError("Nearhost can't understand %s, so it is left as it is.", nil)
 	}
-	return d.Tokens, nil
+	return d, nil
 }
 
 // TokenFileAdvice is what to do about a token file that can't be used.
@@ -131,12 +138,22 @@ func (t *Tokens) fileError(format string, cause error) error {
 		Then(TokenFileAdvice)
 }
 
-// save writes tokens, which came from read. The caller holds t.mu.
-func (t *Tokens) save(tokens []tokenRecord) error {
+// save writes d, which came from read. The caller holds t.mu.
+func (t *Tokens) save(d tokensData) error {
 	if err := os.MkdirAll(filepath.Dir(t.path), 0o700); err != nil {
 		return err
 	}
-	return writeJSON(t.path, tokensData{Tokens: tokens})
+	return writeJSON(t.path, d)
+}
+
+// saveOwn is save for a change to this core's own, which OnChange's are told
+// of.
+func (t *Tokens) saveOwn(d tokensData) error {
+	err := t.save(d)
+	if err == nil && t.onChange != nil {
+		t.onChange()
+	}
+	return err
 }
 
 // writeJSON writes v to the file at path, for the user alone to read.
@@ -204,77 +221,89 @@ func (t *Tokens) Add(name string) (token string, err error) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tokens, err := t.read()
+	d, err := t.read()
 	if err != nil {
 		return "", err
 	}
-	if indexToken(tokens, name) >= 0 {
+	if indexToken(d.Tokens, name) >= 0 {
 		return "", report.Errorf(report.NotifyTokenExists, "There is already a token with that name.").
 			Then("Choose another name, or remove that token first.")
 	}
 	b := make([]byte, 32)
 	rand.Read(b) // never fails
 	token = tokenPrefix + base64.RawURLEncoding.EncodeToString(b)
-	if err := t.save(append(tokens, tokenRecord{Name: name, Hash: hashToken(token), Created: t.now()})); err != nil {
+	d.Tokens = append(d.Tokens, tokenRecord{Name: name, Hash: hashToken(token), Created: t.now()})
+	if err := t.saveOwn(d); err != nil {
 		return "", err
 	}
 	return token, nil
 }
 
-// List returns the tokens, oldest first.
+// List returns this core's own tokens, oldest first.
 func (t *Tokens) List() ([]TokenInfo, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tokens, err := t.read()
+	d, err := t.read()
 	if err != nil {
 		return nil, err
 	}
-	list := make([]TokenInfo, len(tokens))
-	for i, r := range tokens {
+	list := make([]TokenInfo, len(d.Tokens))
+	for i, r := range d.Tokens {
 		list[i] = TokenInfo{Name: r.Name, Created: r.Created, LastUsed: t.lastUsed(r)}
 	}
 	return list, nil
 }
 
-// Remove ends the token called name at once.
+// Remove ends the token called name at once. One of the other core's is only
+// that core's to remove, and is an error with the code link.other-token.
 func (t *Tokens) Remove(name string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tokens, err := t.read()
+	d, err := t.read()
 	if err != nil {
 		return err
 	}
-	i := indexToken(tokens, name)
-	if i < 0 {
-		return report.Errorf(report.NotifyTokenUnknown, "There is no token with that name.")
+	i := indexToken(d.Tokens, name)
+	switch {
+	case i >= 0:
+		d.Tokens = slices.Delete(d.Tokens, i, i+1)
+		return t.saveOwn(d)
+	case slices.ContainsFunc(d.Peer, func(h TokenHash) bool { return h.Name == name }):
+		return report.Errorf(report.LinkOtherToken, "That token was made on the machine this one is linked with, and only that one can remove it.").
+			Step("On that machine, run:", "nearhost notify token remove "+name)
 	}
-	return t.save(slices.Delete(tokens, i, i+1))
+	return report.Errorf(report.NotifyTokenUnknown, "There is no token with that name.")
 }
 
-// Check returns the name of token, and false when it is none of those held. It
-// compares it with every one in constant time, and keeps when it was used, at
-// most once a minute.
+// Check returns the name of token, and false when it is none of those held,
+// this core's own or the other core's. It compares it with every one in
+// constant time, and keeps when one of its own was used, at most once a minute.
 func (t *Tokens) Check(token string) (name string, ok bool) {
 	h := []byte(hashToken(token))
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tokens, err := t.read()
+	d, err := t.read()
 	if err != nil {
 		return "", false
 	}
 	found := -1
-	for i, r := range tokens {
+	for i, r := range d.Tokens {
 		if subtle.ConstantTimeCompare([]byte(r.Hash), h) == 1 {
 			found = i
 		}
 	}
-	if found < 0 {
-		return "", false
+	for _, r := range d.Peer {
+		if subtle.ConstantTimeCompare([]byte(r.Hash), h) == 1 {
+			name, ok = r.Name, true
+		}
 	}
-	r, now := tokens[found], t.now()
+	if found < 0 {
+		return name, ok
+	}
+	r, now := d.Tokens[found], t.now()
 	// The time is in the future when the clock has been put back.
 	if last := t.lastUsed(r); last.After(now) || now.Sub(last) >= touchEvery {
-		t.touch(tokens, r, now)
+		t.touch(d.Tokens, r, now)
 	}
 	return r.Name, true
 }

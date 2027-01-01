@@ -96,7 +96,7 @@ func (f fileTokens) AddNotifyToken(_ context.Context, name string) (string, erro
 }
 
 func (f fileTokens) RemoveNotifyToken(_ context.Context, name string) error {
-	return f.tokens.Remove(name)
+	return removeToken(f.tokens, name)
 }
 
 // withNotifyTokens runs do on the tokens, all within notifySendLimit.
