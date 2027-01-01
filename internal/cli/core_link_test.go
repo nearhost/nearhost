@@ -450,9 +450,6 @@ func TestReadOnTheOtherCoreIsPublished(t *testing.T) {
 	}
 }
 
-// The link answers before the API does and until after it. Between the two the
-// API refuses what it takes for no credential, which the other core would take
-// for a link that has ended.
 // The list and the stream give a request of the other core's with that core's
 // address, and say which machine it is from.
 func TestNotificationsOfTheOtherCore(t *testing.T) {
@@ -502,6 +499,9 @@ func TestNotificationsOfTheOtherCore(t *testing.T) {
 	want("listed", list[0])
 }
 
+// The link answers before the API does and until after it. Between the two the
+// API refuses what it takes for no credential, which the other core would take
+// for a link that has ended.
 func TestTheLinkIsServedWheneverTheAPIIs(t *testing.T) {
 	var mu sync.Mutex
 	var order []string

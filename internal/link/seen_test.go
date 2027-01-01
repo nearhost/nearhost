@@ -1,10 +1,15 @@
 package link
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -130,5 +135,136 @@ func TestSeenFollowsTheLink(t *testing.T) {
 	}
 	if o, linked := leto.s.OtherCore(); linked || o.Core != "" {
 		t.Errorf("once unlinked the other core is %+v", o)
+	}
+}
+
+// holdList has k's machines take until the function it returns is called to be
+// listed.
+func (k *testCore) holdList() (release func()) {
+	held := make(chan struct{})
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.shared.listed = 0
+	k.shared.onList = func(ctx context.Context) {
+		select {
+		case <-held:
+		case <-ctx.Done():
+		}
+	}
+	release = sync.OnceFunc(func() { close(held) })
+	k.t.Cleanup(release)
+	return release
+}
+
+// Those that wait for the first list of the machines share it.
+func TestMachinesAreFirstListedOnce(t *testing.T) {
+	c := newCores(t)
+	leto := c.add("leto", "ca")
+	leto.shared.machines = []Machine{{Name: "leto"}}
+	release := leto.holdList()
+	leto.start()
+	var waiting sync.WaitGroup
+	for range 5 {
+		waiting.Go(func() {
+			if list := leto.s.ownMachines(t.Context()); len(list) != 1 {
+				t.Errorf("the machines are %v", list)
+			}
+		})
+	}
+	eventually(t, "all wait", func() bool {
+		stacks := make([]byte, 1<<20)
+		return strings.Count(string(stacks[:runtime.Stack(stacks, true)]), ").ownMachines(") == 5
+	})
+	release()
+	waiting.Wait()
+	leto.mu.Lock()
+	defer leto.mu.Unlock()
+	if leto.shared.listed != 1 {
+		t.Errorf("listed %d times, want once", leto.shared.listed)
+	}
+}
+
+// restartedUnlisted is two linked cores, of which leto has just started again and
+// has yet to list its machines. The tablet is mini's.
+func restartedUnlisted(t *testing.T) (leto, mini *testCore, release func()) {
+	t.Helper()
+	c, leto, mini := linkedCores(t, time.Hour)
+	mini.pair("tablet")
+	inStep(t, leto, mini)
+	leto.close()
+	release = leto.holdList()
+	leto.open(c, "leto")
+	leto.start()
+	return leto, mini, release
+}
+
+// within waits for f no longer than that, and for what it holds up besides once
+// release is called.
+func within(t *testing.T, what string, limit time.Duration, release, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(limit):
+		t.Errorf("%s takes over %v", what, limit)
+		release()
+		<-done
+	}
+}
+
+// A push waits for the machines' first list for 2 seconds at most, and then has
+// the name that this core has. Later ones have the other core's.
+func TestPushWaitsLittleForTheMachines(t *testing.T) {
+	leto, _, release := restartedUnlisted(t)
+	within(t, "a send", 5*time.Second, release, func() {
+		if r := leto.send("build-mac", notify.Input{ID: "a"}); r.Delivered != 1 {
+			t.Errorf("the send = %+v", r)
+		}
+	})
+	leto.wantPushed("a", "link , approval , on build-mac, from ")
+	release()
+	eventually(t, "leto has listed its machines", func() bool { return leto.s.own.Load() != nil })
+	leto.send("build-mac", notify.Input{ID: "b"})
+	leto.wantPushed("b", "link , approval , on mini, from ")
+}
+
+// The other core's call to push is answered in its 3 seconds, with names that
+// are waited for among them.
+func TestPushRouteWaitsLittleForTheMachines(t *testing.T) {
+	leto, mini, release := restartedUnlisted(t)
+	within(t, "/push", pushAnswerWithin+time.Second, release, func() {
+		status, got := leto.call(mini, http.MethodPost, "/push", pushJSON(t, pushBase+"tablet", "core-mini", "a"))
+		if status != http.StatusOK || strings.TrimSpace(got) != `{"outcome":"took"}` {
+			t.Errorf("/push = %d %s", status, got)
+		}
+	})
+}
+
+// A record that claims to be leto's own is pushed as leto has it, and once leto
+// has it no more, with nothing to open.
+func TestPushRouteKnowsItsOwnRecords(t *testing.T) {
+	_, leto, mini := linkedCores(t, time.Hour)
+	leto.ask("l1", "leto") // no device has it yet
+	leto.pair("phone")
+	inStep(t, leto, mini)
+	for id, want := range map[string]string{
+		"l1":   "link /approve/l1, approval l1, on leto, from ",
+		"gone": "link , approval , on apollo, from ",
+	} {
+		body, err := json.Marshal(pushBody{Endpoint: pushBase + "phone", Record: notify.Notification{
+			ID: id, Title: "x", Link: "/approve/forged", Approval: "forged", Priority: notify.High, Core: "core-leto",
+			Source: notify.Source{Kind: notify.FromNearhost, Name: "apollo"}, Created: time.Now(),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, got := leto.call(mini, http.MethodPost, "/push", string(body)); status != http.StatusOK {
+			t.Errorf("%s = %d %s", id, status, got)
+		}
+		leto.wantPushed(id, want)
 	}
 }

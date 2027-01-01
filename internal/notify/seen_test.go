@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -78,7 +79,7 @@ func TestSeenFrom(t *testing.T) {
 			"no link":             {linking(their, ""), thisCore, Seen{answered(their, ""), "mini"}},
 			"query and fragment":  {linking(their, "/d/a%20b.md?at=/x&b=1#top"), thisCore, Seen{answered(their, miniURL+"/d/a%20b.md?at=/x&b=1#top"), "mini"}},
 			"the home page":       {linking(their, "/"), thisCore, Seen{answered(their, miniURL+"/"), "mini"}},
-			"no path":             {linking(their, "//hera.example.dev/x"), thisCore, Seen{answered(their, "//hera.example.dev/x"), "mini"}},
+			"no path":             {linking(their, "//hera.example.dev/x"), thisCore, Seen{answered(their, ""), "mini"}},
 		} {
 			if got := w.SeenFrom(c.n, c.viewer); got != c.want {
 				t.Errorf("%s:\n got %+v\nwant %+v", what, got, c.want)
@@ -170,6 +171,7 @@ func TestSeenList(t *testing.T) {
 		}
 		a, b := asking(theirs("a", now.Add(time.Second))), asking(theirs("b", now.Add(2*time.Second)))
 		must(t, w.ApplyPeer(other, shared(b, a), "digest"))
+		looked = 0
 		var got []string
 		for _, n := range w.List() {
 			got = append(got, strings.Join([]string{n.ID, n.From, n.Link, n.Approval}, " "))
@@ -236,10 +238,15 @@ func TestSeenPushesForTheOtherCore(t *testing.T) {
 		w.Adopt("adopted")
 		synctest.Wait()
 		// It can't push, and asks this one to: a record of either core.
+		kept := asking(Notification{ID: "own", Title: "own", Source: leto, Core: thisCore, Created: time.Now()})
+		must(t, w.store.Add(kept))
 		relayed := asking(theirs("relayed", time.Now()))
-		own := asking(Notification{ID: "own", Title: "own", Source: leto, Core: thisCore, Created: time.Now()})
+		own := kept // which the other core may have another idea of
+		own.Link, own.Approval, own.Source.Name = "/approve/b2", "b2", "apollo"
+		gone := own // from the history
+		gone.ID = "gone"
 		for _, device := range []string{"phone", "tablet"} {
-			for _, n := range []Notification{relayed, own} {
+			for _, n := range []Notification{relayed, own, gone} {
 				if got, err := w.pushFor(device, n); got != Took {
 					t.Errorf("%s to %s: %v, %v", n.ID, device, got, err)
 				}
@@ -251,6 +258,8 @@ func TestSeenPushesForTheOtherCore(t *testing.T) {
 		}
 		w.wantShown("phone", "own", "/approve/a1", "a1", "leto")
 		w.wantShown("tablet", "own", hereURL+"/approve/a1", "", "leto on mini")
+		w.wantShown("phone", "gone", "", "", "apollo")
+		w.wantShown("tablet", "gone", "", "", "apollo on mini")
 	})
 }
 
@@ -297,6 +306,191 @@ func TestPayloadOfALinkMadeTooLong(t *testing.T) {
 		}
 		if p := read(w.SeenFrom(n, thisCore).Notification); p.Link != "" || !p.Cut {
 			t.Errorf("the payload has a link of %d, cut %v, want it left out and said so", len(p.Link), p.Cut)
+		}
+	})
+}
+
+// oddLinks are links that one client or another could take for a path in its app,
+// as browsers and Go trim and mend what they are given in ways of their own.
+var oddLinks = []string{
+	" /approve/x", "\t/approve/x", "\n/approve/x", "\r/approve/x", "\r\n /approve/x", "\x00/approve/x", "\u00a0/approve/x",
+	"\u200b/approve/x", "\ufeff/approve/x", "\u2028/approve/x", "/approve/x ", "/approve/x\n", "/app\trove/x", "/approve/\x00x",
+	"//hera.example.dev/x", " //hera.example.dev/x", "/\\hera.example.dev/x", "\\/hera.example.dev/x", "\\\\hera.example.dev",
+	"./x", "../x", "?q", "#f", "x", "approve/x", " ", "https:/approve/x", "https:approve/x", "https:///approve/x", "HTTPS:/approve/x",
+	"JavaScript:alert(1)", "FILE:///etc/passwd", "HtTpS://ci.example.dev/1", " HTTP://ci.example.dev/1", "https://ci.example.dev/1\n",
+}
+
+// Whatever the other core's link is, and however it was kept, no client here can
+// take what is shown for a path: it is a whole address, as it will be opened, or
+// none.
+func TestSeenLinkIsNeverAPathHere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newLinkedWorld(t, linkedToMini)
+		for _, link := range append([]string{"/approve/x"}, oddLinks...) {
+			n := asking(theirs("a", time.Now()))
+			n.Link = link
+			got := w.SeenFrom(n, thisCore).Link
+			lower := strings.ToLower(got)
+			if got != "" && !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") || got != strings.TrimSpace(got) || got != "" && !goodLink(got) {
+				t.Errorf("%q is shown as %q", link, got)
+			}
+			if path := strings.TrimSpace(link); isPath(path) && got != miniURL+path {
+				t.Errorf("%q is shown as %q, want it on mini", link, got)
+			}
+			// What is kept of it is what is judged.
+			if clean, err := CleanCopy(n); err != nil || clean.Link != "" && !goodLink(clean.Link) {
+				t.Errorf("%q is kept as %q, %v", link, clean.Link, err)
+			}
+		}
+	})
+}
+
+// Of many records that come at once the link is read once.
+func TestPublishReadsTheLinkOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		looked := 0
+		w := newLinkedWorld(t, func() (OtherCore, bool) {
+			looked++
+			return linkedToMini()
+		})
+		now := time.Now()
+		must(t, w.ApplyPeer(other, shared(asking(theirs("c", now)), asking(theirs("b", now)), asking(theirs("a", now))), "digest"))
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if len(w.published) != 3 || looked != 1 {
+			t.Errorf("published %d after the link was read %d times, want 3 after one", len(w.published), looked)
+		}
+		for _, n := range w.published {
+			if n.Link != miniURL+"/approve/a1" {
+				t.Errorf("published with the link %q", n.Link)
+			}
+		}
+	})
+}
+
+// slowNames is linkedToMini, with names that take so long.
+func slowNames(takes time.Duration) func() (OtherCore, bool) {
+	return func() (OtherCore, bool) {
+		o, linked := linkedToMini()
+		name := o.ToTheirs
+		o.ToTheirs = func(s Source) Source {
+			time.Sleep(takes)
+			return name(s)
+		}
+		return o, linked
+	}
+}
+
+// The wait for a name is part of the time that a push has, and holds up no other
+// device.
+func TestPushWaitsForNamesInItsOwnTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newLinkedWorld(t, slowNames(2*time.Second), "phone")
+		w.linkTo(&fakeLinked{})
+		key, err := w.push.PublicKey()
+		must(t, err)
+		must(t, w.push.SetPeer(subs(t, key, "tablet"), "digest"))
+		left := map[string]time.Duration{}
+		w.pusher.answer = func(ctx context.Context, device string, _ int) (Outcome, error) {
+			if at, ok := ctx.Deadline(); ok {
+				left[device] = time.Until(at)
+			}
+			return Took, nil
+		}
+		w.SendOwn(Notification{ID: "a", Title: "a"})
+		synctest.Wait()
+		w.wantPushes("phone a")
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		w.wantPushes("phone a", "tablet a")
+		if left["tablet"] != 8*time.Second {
+			t.Errorf("the push has %v left, want 8s of its 10", left["tablet"])
+		}
+	})
+}
+
+// What was ended or replaced while its push waited for a name isn't pushed.
+func TestPushIsOverWhileItWaitsForNames(t *testing.T) {
+	for what, over := range map[string]func(w *world){
+		"ended": func(w *world) { w.End("a") },
+		"replaced": func(w *world) {
+			w.SendOwn(Notification{ID: "b", Title: "b", Key: "k", Priority: Low, Reason: ReasonLow})
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newLinkedWorld(t, slowNames(2*time.Second))
+				w.linkTo(&fakeLinked{})
+				key, err := w.push.PublicKey()
+				must(t, err)
+				must(t, w.push.SetPeer(subs(t, key, "tablet"), "digest"))
+				w.SendOwn(Notification{ID: "a", Title: "a", Key: "k"})
+				time.Sleep(time.Second)
+				over(w)
+				time.Sleep(10 * time.Minute)
+				if sent := w.pusher.sent(); slices.Contains(sent, "tablet a") {
+					t.Errorf("pushed %v", sent)
+				}
+			})
+		})
+	}
+}
+
+// The same of a push made for the other core: it may give up, or the record be
+// replaced.
+func TestPushForIsOverWhileItWaitsForNames(t *testing.T) {
+	for _, what := range []string{"given up", "replaced", "neither"} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newLinkedWorld(t, slowNames(2*time.Second))
+				w.linkTo(&fakeLinked{})
+				key, err := w.push.PublicKey()
+				must(t, err)
+				must(t, w.push.SetPeer(subs(t, key, "tablet"), "digest"))
+				n := theirs("a", time.Now())
+				n.Key = "k"
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go w.PushFor(ctx, endpointBase+"tablet", n)
+				time.Sleep(time.Second)
+				want := []string(nil)
+				switch what {
+				case "given up":
+					cancel()
+				case "replaced":
+					newer := theirs("b", time.Now())
+					newer.Key = "k"
+					must(t, w.ApplyPeer(other, shared(newer), "digest"))
+				default:
+					want = []string{"tablet a"}
+				}
+				time.Sleep(time.Minute)
+				if sent := w.pusher.sent(); !slices.Equal(sent, want) {
+					t.Errorf("pushed %v, want %v", sent, want)
+				}
+			})
+		})
+	}
+}
+
+// An alert that ends while the other core is asked to push it has that core hear
+// of it.
+func TestRelayIsGivenUpWithTheAlert(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		var gaveUp error
+		w.linkTo(&fakeLinked{relay: func(ctx context.Context, _ Subscription, _ Notification) (Outcome, error) {
+			<-ctx.Done()
+			gaveUp = context.Cause(ctx)
+			return Retry, ctx.Err()
+		}})
+		w.pusher.answer = retrying(-1)
+		w.SendOwn(Notification{ID: "a", Title: "a"})
+		time.Sleep(time.Second)
+		w.End("a")
+		synctest.Wait()
+		if gaveUp == nil || errors.Is(gaveUp, ErrNoAnswer) {
+			t.Errorf("the call ended with %v, want it given up at once", gaveUp)
 		}
 	})
 }

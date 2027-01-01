@@ -223,7 +223,7 @@ func (d *delivery) stop(devices ...string) {
 // pusherFor is what makes the pushes of d to device, asking the other core when
 // this one can't, unless over says that d is pushed no more by then.
 func (s *Service) pusherFor(d *delivery, device PushDevice, over func() bool) pusher {
-	direct := seenPusher{s, device.Peer}
+	direct := seenPusher{s, device.Peer, over}
 	p := RelayPusher{Direct: direct}
 	linked := s.isLinked()
 	if d.adopted || linked {
@@ -237,8 +237,19 @@ func (s *Service) pusherFor(d *delivery, device PushDevice, over func() bool) pu
 	if relay := s.linked.Relay(); relay != nil {
 		p.Peer = func(ctx context.Context, sub Subscription, n Notification) (Outcome, error) {
 			if over() {
-				return Retry, errors.New("the notification is pushed no more")
+				return Retry, errOver
 			}
+			// That core may yet wait for names, and then pushes nothing that
+			// was given up.
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			go func() {
+				select {
+				case <-d.over:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
 			return relay(ctx, sub, n)
 		}
 	}
@@ -255,6 +266,10 @@ var ErrNotHeld = report.Errorf(report.LinkNoDevice, "No device here takes pushes
 // called. Otherwise the outcome and error are the pusher's, or Retry with an
 // error when ctx ends first: the push then goes on, for the next try to find.
 //
+// Of a record of this core's own it pushes what is kept here, whatever n says of
+// it. Once that has gone from the history n is pushed without its link and
+// approval, which only this core can vouch for.
+//
 // The limits are those of a send, counted apart from the sends here. One record
 // counts once, whatever number of devices and tries it takes.
 func (s *Service) PushFor(ctx context.Context, endpoint string, n Notification) (Outcome, error) {
@@ -266,6 +281,13 @@ func (s *Service) PushFor(ctx context.Context, endpoint string, n Notification) 
 	if !ok {
 		return Refused, ErrNotHeld
 	}
+	if n.Core == s.o.Core {
+		if held, ok := s.o.Store.own(n.ID); ok {
+			n = held
+		} else {
+			n.Link, n.Approval = "", ""
+		}
+	}
 	if err := s.once.allow(n); err != nil {
 		return Retry, err
 	}
@@ -273,7 +295,10 @@ func (s *Service) PushFor(ctx context.Context, endpoint string, n Notification) 
 		return Took, nil
 	}
 	// Whoever asked may not hear of it, as it stops or the push takes too long.
-	return s.pushOnce(ctx, notingPusher{&s.once, seenPusher{s, device.Peer}, func() { s.reachedFor(n, device.name) }}, device, n)
+	over := func() bool {
+		return ctx.Err() != nil || n.expiredAt(s.o.Now()) || s.o.Store.isReplaced(n) || s.o.Store.hasReached(n, device.name)
+	}
+	return s.pushOnce(ctx, notingPusher{&s.once, seenPusher{s, device.Peer, over}, func() { s.reachedFor(n, device.name) }}, device, n)
 }
 
 // reachedFor notes that device has n, which was pushed for the other core.

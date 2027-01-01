@@ -82,6 +82,9 @@ type pusher interface {
 	Push(context.Context, Subscription, Notification) (Outcome, error)
 }
 
+// pushWithin is how long one push may take in all.
+const pushWithin = 10 * time.Second
+
 const (
 	// directWithin is how long the push service has to answer this core before
 	// the other one is asked too, and relayWithin how long that one then has.
@@ -167,7 +170,7 @@ func (p RelayPusher) Push(ctx context.Context, sub Subscription, n Notification)
 // redirect, which would send the push to an address nobody has checked.
 func NewPushClient() *http.Client {
 	return &http.Client{
-		Timeout:       10 * time.Second,
+		Timeout:       pushWithin,
 		CheckRedirect: noRedirect,
 	}
 }

@@ -146,9 +146,8 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 		// A hub never waits for a client: one that reads too slowly loses
 		// what waits for it and is sent a reset. It needs no server either,
 		// so this is safe while the core stops.
-		Publish: func(n notify.Notification) {
-			seen := notes.SeenFrom(n, core)
-			hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &seen})
+		Publish: func(n notify.Seen) {
+			hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &n})
 		},
 		Other: func() (notify.OtherCore, bool) { return notes.link.OtherCore() },
 		Read:  func(ids []string) { hub.Publish(control.Envelope{Kind: control.KindRead, IDs: ids}) },

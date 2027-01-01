@@ -137,7 +137,8 @@ func (w *world) open() {
 			return paired, err
 		},
 		Networked: func() bool { return w.networked },
-		Publish: func(n Notification) {
+		Publish: func(seen Seen) {
+			n := seen.Notification
 			w.mu.Lock()
 			w.published = append(w.published, n)
 			f := w.onPublish

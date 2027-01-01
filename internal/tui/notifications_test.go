@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -691,6 +693,36 @@ func TestNotificationsFromLongNames(t *testing.T) {
 		}
 		if line := ansi.Strip(f.about(n, 72)); !strings.Contains(line, c.want) || strings.ContainsAny(line, "\x1b\n") {
 			t.Errorf("the line is %q, want %q in it", line, c.want)
+		}
+	}
+}
+
+// However odd the link that the other core gave, nothing that the interface opens
+// for its notification is on this core's page.
+func TestNotificationsOfTheOtherCoreNeverOpenHere(t *testing.T) {
+	const mini = "https://nearhost.mini.example.dev:6327"
+	s := notify.New(notify.Options{
+		Store: notify.OpenStore(filepath.Join(t.TempDir(), "notifications.json"), time.Now), Core: "core-leto",
+		Other: func() (notify.OtherCore, bool) {
+			return notify.OtherCore{Core: "core-mini", Machine: "mini", URL: mini}, true
+		},
+	})
+	t.Cleanup(s.Close)
+	opens := map[string]string{ // and no other does
+		"/approve/x": mini + "/approve/x", " /approve/x": mini + "/approve/x", "\t/approve/x": mini + "/approve/x",
+		"\n/approve/x": mini + "/approve/x", "\r/approve/x": mini + "/approve/x", "\u00a0/approve/x": mini + "/approve/x",
+		"/approve/x ": mini + "/approve/x", "/approve/x\n": mini + "/approve/x",
+		"HtTpS://ci.example.dev/1": "HtTpS://ci.example.dev/1", " https://ci.example.dev/1": "https://ci.example.dev/1",
+	}
+	links := slices.Collect(maps.Keys(opens))
+	links = append(links, "\x00/approve/x", "\u200b/approve/x", "\ufeff/approve/x", "/app\trove/x", "//hera.example.dev/x", " //hera.example.dev/x",
+		"/\\hera.example.dev/x", "\\/hera.example.dev/x", "./x", "?q", "#f", "x", "https:/approve/x", "https:///approve/x", "JavaScript:alert(1)", "FILE:///x", "")
+	for _, link := range links {
+		n := note("1", "Look", time.Minute)
+		n.Core, n.Link = "core-mini", link
+		to, page, ok := linkTarget(s.SeenFrom(n.Notification, "core-leto").Link)
+		if page || ok != (opens[link] != "") || ok && to != opens[link] {
+			t.Errorf("%q opens %q, on this core's page %v, %v; want %q", link, to, page, ok, opens[link])
 		}
 	}
 }

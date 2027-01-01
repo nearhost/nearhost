@@ -473,7 +473,6 @@ func TestNotificationsAreListedAndMarkedRead(t *testing.T) {
 	}
 }
 
-// The token routes say they are not there yet.
 // A notification of the other core's says which machine it is from, in the list
 // and on the stream. One of this core's own says nothing of it, as before.
 func TestNotificationsSayWhichCoreTheyAreFrom(t *testing.T) {
@@ -510,6 +509,7 @@ func TestNotificationsSayWhichCoreTheyAreFrom(t *testing.T) {
 	}
 }
 
+// The token routes say they are not there yet.
 func TestNotifyTokenRoutesAreUnimplemented(t *testing.T) {
 	ctx := context.Background()
 	c := dial(t, serve(t, newFake()))

@@ -87,6 +87,13 @@ func (s *Store) replaced(n Notification) bool {
 	return n.Key != "" && slices.ContainsFunc(s.all(), func(newer Notification) bool { return before(n, newer) && ends(newer, n) })
 }
 
+// isReplaced is replaced for a caller that doesn't hold s.mu.
+func (s *Store) isReplaced(n Notification) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replaced(n)
+}
+
 // unsure reports whether n, which is not known to have reached anyone, may have:
 // its core stopped while it pushed it, or hasn't said how that went.
 func (s *Store) unsure(n Notification) bool {

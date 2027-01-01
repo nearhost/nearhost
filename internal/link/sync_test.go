@@ -56,10 +56,10 @@ func (k *testCore) openShared(c *testCores, core string) {
 	k.notes = notify.New(notify.Options{
 		Store: k.store, Push: k.push, Pusher: fakePush{k}, Paired: k.pairedIDs, Networked: func() bool { return true },
 		Core: core, Now: now, Other: func() (notify.OtherCore, bool) { return k.s.OtherCore() },
-		Publish: func(n notify.Notification) {
+		Publish: func(n notify.Seen) {
 			k.mu.Lock()
 			defer k.mu.Unlock()
-			k.shared.published = append(k.shared.published, n)
+			k.shared.published = append(k.shared.published, n.Notification)
 		},
 		Read: func(ids []string) {
 			k.mu.Lock()

@@ -216,9 +216,11 @@ func (s *Service) servePush(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the record can't be used: %s", err))
 		return
 	}
-	n.Source = s.names(s.running, p).ToOwn(n.Source)
 	ctx, cancel := context.WithTimeout(r.Context(), pushAnswerWithin)
 	defer cancel()
+	if names, ok := s.namesSoon(ctx, p); ok {
+		n.Source = names.ToOwn(n.Source)
+	}
 	outcome, err := s.o.Notes.PushFor(ctx, in.Endpoint, n)
 	if m, ok := report.As(err); ok && (errors.Is(err, notify.ErrNotHeld) || m.Code == report.NotifyLimited || m.Code == report.CoreNotRunning) {
 		s.refuseSend(w, err)
