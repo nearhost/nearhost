@@ -2,11 +2,16 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/windows"
+
+	"github.com/nearhost/nearhost/internal/agentapi"
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/testutil"
@@ -132,4 +137,44 @@ func TestDriveOfAHiddenFolderIsHidden(t *testing.T) {
 func TestPromptShowsTheDrivesFolder(t *testing.T) {
 	repo := gitRepo(t)
 	promptShows(t, testutil.PointedDrive(t, repo)+`\`, filepath.ToSlash(realDir(t, repo)))
+}
+
+// lockedFS fails to open every file as Windows does one that is locked.
+type lockedFS struct{ documents.LocalFS }
+
+func (lockedFS) SystemPath(_ context.Context, p string) (string, error) {
+	return "", &fs.PathError{Op: "open", Path: p, Err: windows.ERROR_SHARING_VIOLATION}
+}
+
+// A file another program has locked is said to be so.
+func TestLockedFileIsSaidToBeInUse(t *testing.T) {
+	s, dir := localShower(t), realDir(t, t.TempDir())
+	inUse := func(t *testing.T, fsys documents.FS) {
+		t.Helper()
+		ctx, p := context.Background(), filepath.ToSlash(dir)+"/p.md"
+		_, err := s.resolve(ctx, fsys, true, p, filepath.ToSlash(dir))
+		if !errors.Is(err, agentapi.ErrBadDocument) || err.Error() != p+" is in use by another program. Close it there, or ask again later" {
+			t.Errorf("the document: %v", err)
+		}
+		_, err = findMedia(ctx, fsys, true, askedPaths(filepath.ToSlash(dir)+"/a.png"))
+		if bad := mediaProblems(t, err); len(bad) != 1 || bad[0].Why != "a.png is in use by another program. Close it there, or ask again later." {
+			t.Errorf("the picture: %+v", bad)
+		}
+	}
+	inUse(t, lockedFS{})
+
+	for _, name := range []string{"p.md", "a.png"} {
+		p := filepath.Join(dir, name)
+		writeFile(t, p, "x")
+		h, err := windows.CreateFile(windows.StringToUTF16Ptr(p), windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer windows.CloseHandle(h)
+		if f, err := os.Open(p); err == nil {
+			f.Close()
+			t.Skip("an administrator with the backup privilege opens locked files")
+		}
+	}
+	inUse(t, documents.LocalFS{})
 }

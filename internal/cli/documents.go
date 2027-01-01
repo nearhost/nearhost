@@ -15,6 +15,7 @@ import (
 	"github.com/nearhost/nearhost/internal/desktop"
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/oserr"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
@@ -34,6 +35,8 @@ type shower struct {
 	eng   *atomic.Pointer[engine.Engine]
 	// open opens a URL in the laptop's browser; tests replace it.
 	open func(url string) error
+	// systemDrive is the top of the drive that holds Windows, or "".
+	systemDrive string
 	// changed, when set, has the core's clients fetch the state again.
 	changed func()
 	// stop ends the watch on the engine's events, once attach has started
@@ -44,7 +47,7 @@ type shower struct {
 // newShower returns a shower with no trees or media, reading servers' files through
 // eng once it is attached.
 func newShower(eng *atomic.Pointer[engine.Engine]) *shower {
-	s := &shower{table: documents.NewTable(time.Now), media: documents.NewCollections(time.Now), eng: eng, open: desktop.OpenURL}
+	s := &shower{table: documents.NewTable(time.Now), media: documents.NewCollections(time.Now), eng: eng, open: desktop.OpenURL, systemDrive: documents.SystemDrive()}
 	s.pool = documents.NewPool(s.dial, documentsIdle)
 	return s
 }
@@ -96,6 +99,8 @@ func unservable(p string, err error) error {
 		return unconfirmed{err}
 	case errors.Is(err, fs.ErrPermission):
 		return badDocument("Nearhost isn't allowed to read " + p)
+	case oserr.InUse(err):
+		return badDocument(p + " is in use by another program. Close it there, or ask again later")
 	}
 	return err
 }
@@ -138,6 +143,12 @@ func (s *shower) Resolve(ctx context.Context, origin, p, root string) (agentapi.
 	if err != nil {
 		return agentapi.Resolved{}, notConnected(err)
 	}
+	return s.resolve(ctx, fsys, local, p, root)
+}
+
+// resolve is Resolve on fsys, whose paths are in slash form. local is whether
+// it is this machine.
+func (s *shower) resolve(ctx context.Context, fsys documents.FS, local bool, p, root string) (agentapi.Resolved, error) {
 	doc, err := fsys.SystemPath(ctx, p)
 	if err != nil {
 		if local {
@@ -162,9 +173,14 @@ func (s *shower) Resolve(ctx context.Context, origin, p, root string) (agentapi.
 	if real, err := fsys.SystemPath(ctx, home); err == nil {
 		home = real
 	}
-	var holdsHome func(dir string) bool
+	// Windows' own drive is never served whole either, as / isn't elsewhere.
+	onSystemDrive := false
+	var alsoBarred func(dir string) bool
 	if local {
-		holdsHome = func(dir string) bool { return documents.HoldsFolder(dir, home) }
+		alsoBarred = func(dir string) bool {
+			onSystemDrive = s.systemDrive != "" && documents.SameFolder(dir, s.systemDrive)
+			return onSystemDrive || documents.HoldsFolder(dir, home)
+		}
 	}
 	// A root that can't be resolved is set aside for the document's folder,
 	// unless the server went away meanwhile.
@@ -176,14 +192,17 @@ func (s *shower) Resolve(ctx context.Context, origin, p, root string) (agentapi.
 		sent = ""
 	}
 	hasGit := func(dir string) bool {
-		_, err := fsys.Stat(ctx, dir+"/.git")
+		_, err := fsys.Stat(ctx, documents.JoinPath(dir, ".git"))
 		return err == nil
 	}
 	// A root in a hidden folder is served too: its tree, made with
 	// Hidden set, serves only documents and web assets. Table.Add sets
 	// Hidden from chosen, the same resolved string ChooseRoot judged, so
 	// its hidden result is not needed here.
-	chosen, _, ok := documents.ChooseRoot(sent, doc, home, hasGit, holdsHome)
+	chosen, _, ok := documents.ChooseRoot(sent, doc, home, hasGit, alsoBarred)
+	if !ok && onSystemDrive {
+		return agentapi.Resolved{}, badDocument("Nearhost won't serve the whole of the drive that holds Windows; save the document in a project or a folder of its own")
+	}
 	if !ok {
 		return agentapi.Resolved{}, badDocument("Nearhost won't serve your whole home folder; save the document in a project or a folder of its own")
 	}

@@ -115,7 +115,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rel := strings.Join(segs, "/")
 	if err := h.serve(w, r, tr, rel, segs, slash); err != nil {
-		failed(w, r, tr.Server, joinPath(tr.Root, rel), err)
+		failed(w, r, tr.Server, JoinPath(tr.Root, rel), err)
 	}
 }
 
@@ -159,7 +159,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, tr Tree, rel str
 	if path.Clean(root) != path.Clean(tr.Root) {
 		return fs.ErrNotExist
 	}
-	real, err := fsys.RealPath(ctx, joinPath(root, rel))
+	real, err := fsys.RealPath(ctx, JoinPath(root, rel))
 	if err != nil {
 		return explain(ctx, fsys, root, rel, err)
 	}
@@ -184,7 +184,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, tr Tree, rel str
 			redirectSlash(w, r, url.PathEscape(segs[len(segs)-1]))
 			return nil
 		}
-		real, err = fsys.RealPath(ctx, joinPath(real, "index.html"))
+		real, err = fsys.RealPath(ctx, JoinPath(real, "index.html"))
 		if errors.Is(err, ErrNotConnected) {
 			return err
 		}
@@ -221,7 +221,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, tr Tree, rel str
 		return err
 	}
 	defer f.Close()
-	openedReal := joinPath(root, opened)
+	openedReal := JoinPath(root, opened)
 	if _, ok := Below(root, openedReal); !ok {
 		return fs.ErrNotExist
 	}
@@ -236,7 +236,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, tr Tree, rel str
 // that is that the document isn't there, though it is. Both paths are
 // SystemPath's.
 func ConfirmDocument(ctx context.Context, fsys FS, root, rel string) error {
-	p := joinPath(root, rel)
+	p := JoinPath(root, rel)
 	return confirm(ctx, fsys, p, []string{root, p}, func() (File, error) {
 		f, _, err := fsys.Open(ctx, root, p)
 		return f, err
@@ -315,7 +315,7 @@ func explain(ctx context.Context, fsys FS, root, rel string, err error) error {
 		return err
 	}
 	for dir := path.Dir(rel); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		real, derr := fsys.RealPath(ctx, joinPath(root, dir))
+		real, derr := fsys.RealPath(ctx, JoinPath(root, dir))
 		if errors.Is(derr, ErrNotConnected) {
 			return derr
 		}

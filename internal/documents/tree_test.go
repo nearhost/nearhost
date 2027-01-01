@@ -227,8 +227,8 @@ func TestDocumentBelowFoldsCaseOnADrive(t *testing.T) {
 
 // A share's path keeps its two slashes, and compares without case.
 func TestPathsOnAShare(t *testing.T) {
-	if got := joinPath("//srv/share/proj", "docs/p.md"); got != "//srv/share/proj/docs/p.md" {
-		t.Errorf("joinPath = %s", got)
+	if got := JoinPath("//srv/share/proj", "docs/p.md"); got != "//srv/share/proj/docs/p.md" {
+		t.Errorf("JoinPath = %s", got)
 	}
 	if rel, ok := Below("//srv/share/proj", "//SRV/share/proj/docs/p.md"); !ok || rel != "docs/p.md" {
 		t.Errorf("Below = %q, %v", rel, ok)
@@ -260,5 +260,14 @@ func TestChooseRootBarsHomeByAnotherPath(t *testing.T) {
 	}
 	if got, _, ok := ChooseRoot("/mnt/me", "/mnt/me/notes/p.md", "/home/me", git, holds); !ok || got != "/mnt/me/notes" {
 		t.Errorf("a folder in it, with home sent: %s, %v; want the document's folder", got, ok)
+	}
+}
+
+// A root of / has its .git looked for at /.git.
+func TestInRoot(t *testing.T) {
+	for dir, want := range map[string]string{"/": "/.git", "/a": "/a/.git", "C:": "C:/.git", "//srv/share": "//srv/share/.git"} {
+		if got := JoinPath(dir, ".git"); got != want {
+			t.Errorf("JoinPath(%s) = %s, want %s", dir, got, want)
+		}
 	}
 }

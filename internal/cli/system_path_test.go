@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -185,5 +186,126 @@ func TestUnservableIsRefusedBeforeThePrompt(t *testing.T) {
 	}
 	if _, err := s.Resolve(context.Background(), config.LocalServer, p, filepath.Dir(p)); !errors.Is(err, agentapi.ErrBadDocument) || err.Error() != "Nearhost isn't allowed to read "+p {
 		t.Errorf("unreadable: %v", err)
+	}
+}
+
+// aliasFS is this machine's files with the folder real also at alias, which
+// the system names real, and which only SystemPath sees through: as a subst
+// drive is on Windows, and another case is on macOS.
+type aliasFS struct {
+	documents.LocalFS
+	alias, real, home string
+}
+
+func (f aliasFS) SystemPath(ctx context.Context, p string) (string, error) {
+	if rest, ok := strings.CutPrefix(p, f.alias); ok {
+		p = f.real + rest
+	}
+	return f.LocalFS.SystemPath(ctx, p)
+}
+
+func (f aliasFS) RealPath(ctx context.Context, p string) (string, error) {
+	if strings.HasPrefix(p, f.alias) {
+		return p, nil
+	}
+	return f.LocalFS.RealPath(ctx, p)
+}
+
+func (f aliasFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
+	if rest, ok := strings.CutPrefix(p, f.alias); ok {
+		p = f.real + rest
+	}
+	return f.LocalFS.Stat(ctx, p)
+}
+
+func (f aliasFS) Home(ctx context.Context) (string, error) {
+	if f.home != "" {
+		return f.home, nil
+	}
+	return f.LocalFS.Home(ctx)
+}
+
+// The document, the root, home and media all go by the system's path, on every
+// system.
+func TestResolveGoesByTheSystemsPath(t *testing.T) {
+	ctx, s := context.Background(), localShower(t)
+	repo := filepath.ToSlash(realDir(t, gitRepo(t)))
+	writeFile(t, filepath.Join(repo, "docs", "a.png"), "x")
+	fsys := aliasFS{alias: "/alias", real: repo}
+	want := agentapi.Resolved{Root: repo, Doc: "docs/p.md"}
+	for _, c := range [][2]string{{"/alias/docs/p.md", "/alias"}, {"/alias/docs/p.md", repo}, {repo + "/docs/p.md", "/alias"}} {
+		if got, err := s.resolve(ctx, fsys, true, c[0], c[1]); err != nil || got != want {
+			t.Errorf("%s in %s: %+v, %v; want %+v", c[0], c[1], got, err, want)
+		}
+	}
+	if got, err := findMedia(ctx, fsys, true, askedPaths("/alias/docs/a.png")); err != nil || got[0].Path != repo+"/docs/a.png" {
+		t.Errorf("media: %+v, %v", got, err)
+	}
+	fsys.home = "/alias/docs"
+	if got, err := s.resolve(ctx, fsys, true, repo+"/docs/p.md", repo); !errors.Is(err, agentapi.ErrBadDocument) {
+		t.Errorf("home by its alias: %+v, %v; want it refused", got, err)
+	}
+}
+
+// mountedFS gives every path as the system's own, as a bind mount's is.
+type mountedFS struct{ aliasFS }
+
+func (mountedFS) SystemPath(_ context.Context, p string) (string, error) { return p, nil }
+
+// Home is refused at a path of its own that leads to it.
+func TestHomeIsKnownByTheFolderItself(t *testing.T) {
+	home := homeToSpell(t)
+	mount := filepath.Join(realDir(t, t.TempDir()), "mount")
+	testutil.Symlink(t, home, mount)
+	mount = filepath.ToSlash(mount)
+	fsys := mountedFS{aliasFS{alias: "/none", home: filepath.ToSlash(home)}}
+	got, err := localShower(t).resolve(context.Background(), fsys, true, mount+"/p.md", mount)
+	if !errors.Is(err, agentapi.ErrBadDocument) {
+		t.Errorf("%+v, %v; want home refused", got, err)
+	}
+}
+
+// The drive that holds Windows isn't served whole, though home is on another.
+func TestSystemDriveIsNotServedWhole(t *testing.T) {
+	s := localShower(t)
+	drive := realDir(t, t.TempDir())
+	writeFile(t, filepath.Join(drive, "p.md"), "# P\n")
+	writeFile(t, filepath.Join(drive, "notes", "p.md"), "# P\n")
+	if err := os.Mkdir(filepath.Join(drive, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.systemDrive = filepath.ToSlash(drive)
+	_, err := s.Resolve(context.Background(), config.LocalServer, filepath.Join(drive, "p.md"), drive)
+	if !errors.Is(err, agentapi.ErrBadDocument) || !strings.Contains(err.Error(), "the drive that holds Windows") {
+		t.Errorf("at its top: %v, want it refused", err)
+	}
+	got := resolveHere(t, s, filepath.Join(drive, "notes", "p.md"), drive)
+	if want := filepath.ToSlash(drive) + "/notes"; got.Root != want {
+		t.Errorf("a folder on it is served from %s, want %s", got.Root, want)
+	}
+}
+
+// statsFS notes the paths Stat is asked for.
+type statsFS struct {
+	documents.LocalFS
+	asked *[]string
+}
+
+func (f statsFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
+	*f.asked = append(*f.asked, p)
+	return f.LocalFS.Stat(ctx, p)
+}
+
+// A root of / never has //.git looked for, which on Windows would name a host.
+func TestGitIsLookedForInTheRoot(t *testing.T) {
+	var asked []string
+	p := filepath.ToSlash(realDir(t, gitRepo(t))) + "/docs/p.md"
+	if _, err := localShower(t).resolve(context.Background(), statsFS{asked: &asked}, true, p, "/"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range asked {
+		if strings.HasPrefix(p, "//") {
+			t.Errorf("looked for %s", p)
+		}
 	}
 }

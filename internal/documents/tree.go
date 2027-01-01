@@ -86,9 +86,9 @@ func cleanPath(p string) string {
 // start so.
 func isShare(p string) bool { return strings.HasPrefix(p, "//") }
 
-// joinPath is path.Join of root and rel, a path below it, except that a share
-// keeps both its slashes.
-func joinPath(root, rel string) string {
+// JoinPath is path.Join of root and rel, a path in slash form below it, except
+// that a share keeps both its slashes.
+func JoinPath(root, rel string) string {
 	if isShare(root) {
 		return "/" + path.Join(root, rel)
 	}
@@ -130,12 +130,13 @@ func InHiddenFolder(p string) bool {
 // folder is used. ok is false when that folder is "/", home or above home, so
 // there is no acceptable root. hidden reports whether the root is in a hidden
 // folder (InHiddenFolder), where a tree serves only documents and web assets.
-// All paths are absolute and resolved. holdsHome, when it isn't nil, tells of a
-// folder that is home or above it by another path (HoldsFolder).
-func ChooseRoot(sent, doc, home string, hasGit, holdsHome func(dir string) bool) (root string, hidden, ok bool) {
+// All paths are absolute and resolved. alsoBarred, when it isn't nil, tells of
+// other folders that are never served whole, such as home by another path
+// (HoldsFolder).
+func ChooseRoot(sent, doc, home string, hasGit, alsoBarred func(dir string) bool) (root string, hidden, ok bool) {
 	doc, home = cleanPath(doc), cleanPath(home)
 	dir := cleanPath(doc[:strings.LastIndex(doc, "/")+1])
-	barred := func(p string) bool { return aboveOrAt(p, home) || (holdsHome != nil && holdsHome(p)) }
+	barred := func(p string) bool { return aboveOrAt(p, home) || (alsoBarred != nil && alsoBarred(p)) }
 	if sent != "" {
 		sent = cleanPath(sent)
 		if (samePath(sent, dir) || hasGit(sent)) && !barred(sent) {
@@ -175,6 +176,17 @@ func HoldsFolder(dir, home string) bool {
 		}
 	}
 	return false
+}
+
+// SameFolder reports whether a and b, on this machine, are one folder, whatever
+// paths they go by.
+func SameFolder(a, b string) bool {
+	at, err := os.Stat(wholeDrive(a))
+	if err != nil {
+		return false
+	}
+	other, err := os.Stat(wholeDrive(b))
+	return err == nil && os.SameFile(at, other)
 }
 
 // Doc is one document in a tree. Path is relative to the tree's root.

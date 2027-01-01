@@ -14,6 +14,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/agentapi"
 	"github.com/nearhost/nearhost/internal/documents"
+	"github.com/nearhost/nearhost/internal/oserr"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/safetext"
 )
@@ -192,6 +193,8 @@ func unreadMedia(ctx context.Context, local bool, a mediaAsk, err error) (*agent
 		return &agentapi.MediaProblem{Path: a.given, Code: report.AgentMediaNotThere, Why: a.name + " isn't there."}, nil
 	case errors.Is(err, fs.ErrPermission):
 		return unreadable(a, "Nearhost isn't allowed to read "), nil
+	case local && oserr.InUse(err):
+		return badMedia(a, "is in use by another program. Close it there, or ask again later."), nil
 	case local, documents.AboutFile(err), errors.As(err, &onPath):
 		return unreadable(a, "Nearhost couldn't read "), nil
 	}

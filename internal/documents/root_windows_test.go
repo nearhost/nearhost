@@ -201,3 +201,15 @@ func TestMappedDriveThenPointedElsewhere(t *testing.T) {
 	isApproved(t, "with the drive pointed elsewhere", f.get(tr.ID+"/a.md?raw"))
 	isDocMissing(t, "by the drive's letter, pointed elsewhere", f.get(letter.ID+"/a.md?raw"))
 }
+
+// The drive that holds Windows is the one Windows itself names.
+func TestSystemDrive(t *testing.T) {
+	want := filepath.VolumeName(os.Getenv("SystemRoot")) + "/"
+	got := SystemDrive()
+	if !strings.EqualFold(got, want) {
+		t.Fatalf("SystemDrive() = %q, want %q", got, want)
+	}
+	if !SameFolder(cleanPath(got), got) || SameFolder(got+"Windows", got) {
+		t.Errorf("SameFolder doesn't tell %s from the folders on it", got)
+	}
+}

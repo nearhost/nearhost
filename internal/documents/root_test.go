@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nearhost/nearhost/internal/testutil"
 )
@@ -313,5 +314,63 @@ func TestConfirmIsWhatARequestWouldSay(t *testing.T) {
 		}
 		check("a document", ConfirmDocument(ctx, c.fsys, c.root, c.rel))
 		check("a media file", ConfirmFile(ctx, c.fsys, c.root+"/"+c.rel))
+	}
+}
+
+// What the system calls an open file is no path to serve it by unless it is
+// absolute: Linux says (unreachable) of one outside what this process sees.
+func TestSystemNameMustBeAbsolute(t *testing.T) {
+	for _, name := range []string{"(unreachable)/a.md", "a.md", "", `\\?\Volume{1}\a.md`} {
+		if got, err := systemName("/x/a.md", name); !errors.Is(err, ErrUnconfirmed) {
+			t.Errorf("%q gives %q, %v; want it unconfirmed", name, got, err)
+		}
+	}
+}
+
+// SystemPath doesn't wait for a program to open the other end of a pipe.
+func TestSystemPathOfAPipe(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "pipe.md")
+	makePipe(t, p)
+	done := make(chan error, 1)
+	go func() {
+		_, err := LocalFS{}.SystemPath(context.Background(), p)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("SystemPath waits for the pipe")
+	}
+}
+
+// movedFS resolves the path moved elsewhere, and opens everything all the same.
+type movedFS struct {
+	LocalFS
+	moved string
+}
+
+func (f movedFS) RealPath(ctx context.Context, p string) (string, error) {
+	if p == f.moved {
+		return p + "-moved", nil
+	}
+	return f.LocalFS.RealPath(ctx, p)
+}
+
+// A root or a file that resolves elsewhere is refused by every request, though
+// it opens.
+func TestConfirmRefusesWhatResolvesElsewhere(t *testing.T) {
+	f := rootFixture(t)
+	ctx, root := context.Background(), f.root+"/above/root"
+	p := root + "/notes/a.md"
+	for _, moved := range []string{root, p} {
+		if err := ConfirmDocument(ctx, movedFS{moved: moved}, root, "notes/a.md"); !errors.Is(err, ErrUnconfirmed) {
+			t.Errorf("with %s moved: %v", moved, err)
+		}
+	}
+	if err := ConfirmFile(ctx, movedFS{moved: p}, p); !errors.Is(err, ErrUnconfirmed) {
+		t.Errorf("a media file moved: %v", err)
 	}
 }

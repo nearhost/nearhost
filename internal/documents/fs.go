@@ -96,7 +96,7 @@ func (l LocalFS) SystemPath(ctx context.Context, p string) (string, error) {
 	if !namesOpenFiles() {
 		return l.RealPath(ctx, p)
 	}
-	f, err := openToName(p)
+	f, err := openToName(wholeDrive(p))
 	if err != nil {
 		return "", err
 	}
@@ -105,8 +105,13 @@ func (l LocalFS) SystemPath(ctx context.Context, p string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: %s: %w", ErrUnconfirmed, p, err)
 	}
-	// Linux names what was opened outside the folders this process sees
-	// otherwise, and Windows a volume with no letter.
+	return systemName(p, name)
+}
+
+// systemName is name, what the system calls the file opened at p, as a path in
+// slash form. It must be absolute: Linux calls what was opened outside the
+// folders this process sees otherwise, and Windows a volume with no letter.
+func systemName(p, name string) (string, error) {
 	if name = filepath.FromSlash(slashed(runtime.GOOS, name)); !filepath.IsAbs(name) {
 		return "", fmt.Errorf("%w: %s is %s", ErrUnconfirmed, p, name)
 	}
