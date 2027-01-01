@@ -27,14 +27,13 @@ type FS interface {
 	RealPath(ctx context.Context, p string) (string, error)
 	// Stat returns the file information for p, following symlinks.
 	Stat(ctx context.Context, p string) (fs.FileInfo, error)
-	// Open opens p, a path RealPath returned below the tree's resolved
-	// root, for reading. rootHandle is the tree's RootHandle. It returns
-	// the path below root of the file it actually opened, which differs
-	// from p's when a folder on the way was swapped for a symlink after p
-	// was resolved, so the caller can apply its rules to that. It gives an
-	// error wrapping fs.ErrNotExist when the opened file isn't below root,
-	// or the root folder isn't the one the tree was made with.
-	Open(ctx context.Context, root, rootHandle, p string) (File, string, error)
+	// Open opens p, a path RealPath returned below root, a tree's resolved
+	// root, for reading. It returns the path below root of the file it
+	// actually opened, which differs from p's when a folder on the way was
+	// swapped for a symlink after p was resolved, so the caller can apply its
+	// rules to that. It gives an error wrapping fs.ErrNotExist when the opened
+	// file isn't below the path root.
+	Open(ctx context.Context, root, p string) (File, string, error)
 	// OpenAt opens the one file at p, a path RealPath once returned, for
 	// reading. It gives an error wrapping fs.ErrNotExist when the file it
 	// opened isn't the one at exactly that path, as when p or a folder above
@@ -71,21 +70,20 @@ func (LocalFS) Stat(_ context.Context, p string) (fs.FileInfo, error) {
 	return os.Stat(p)
 }
 
-// Open opens p and returns the path below root of the file it opened, as
-// the system names the open file. The root folder is opened as well, and its
-// path must be rootHandle, which the same call gave when the tree was made,
-// so both share one spelling of drives, links, case and Unicode form. With no
-// rootHandle, or where the system can't name the open file, the file at p,
-// which must still resolve to itself, must be the opened one.
-func (LocalFS) Open(_ context.Context, root, rootHandle, p string) (File, string, error) {
+// Open opens p and asks the system for the path of the file it opened, which
+// must be below root. As in OpenAt, nothing is remembered from when root was
+// approved and no folder is looked at: root is only a path, and what is served
+// is what the system says is below it. openedBelowRoot says what this doesn't
+// stop.
+func (LocalFS) Open(_ context.Context, root, p string) (File, string, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, "", err
 	}
-	rel, err := openedBelowRoot(f, root, rootHandle, p)
-	if err != nil {
+	rel, ok := openedBelowRoot(f, root, p)
+	if !ok {
 		f.Close()
-		return nil, "", err
+		return nil, "", &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
 	}
 	return f, rel, nil
 }
@@ -108,17 +106,15 @@ func (LocalFS) OpenAt(_ context.Context, p string) (File, error) {
 
 // openedAt reports whether the open file f is the one at p, by the path the
 // system gives for f. A system that can name an open file but fails to is
-// refused. Only where there is no such call (open_other.go) does sameFileAt
-// decide, and someone who swaps a folder on the way back and forth in a loop
-// can beat that.
+// refused, as a path too long to give is one way to make it fail. Only where
+// there is no such call (open_other.go) does sameFileAt decide, and someone who
+// swaps a folder on the way back and forth in a loop can beat that.
 //
 // On Linux the path is that of the mounts f was opened through, so a program
 // running as the user, in a mount namespace of its own, can make the system
 // name a file from elsewhere p.
 func openedAt(f *os.File, p string) bool {
-	switch runtime.GOOS {
-	case "linux", "darwin", "windows":
-	default:
+	if !namesOpenFiles() {
 		return sameFileAt(f, p)
 	}
 	opened, err := openedPath(f)
@@ -128,16 +124,63 @@ func openedAt(f *os.File, p string) bool {
 	if sameOpened(runtime.GOOS, opened, p, caseSensitive(f)) {
 		return true
 	}
-	if runtime.GOOS != "windows" {
-		return false
+	through, ok := throughDrive(p)
+	return ok && sameOpened("windows", opened, through, true)
+}
+
+// openedBelowRoot returns the path below root of the open file f, which was
+// opened by the path p, a path below root. ok is false when f isn't below root
+// by the path the system gives for f. It is openedAt for a file anywhere below
+// a folder, and the same holds of it: a system that fails to name f is
+// refused, and only one with no call for it leaves sameFileAt to decide.
+func openedBelowRoot(f *os.File, root, p string) (rel string, ok bool) {
+	if !namesOpenFiles() {
+		if !sameFileAt(f, p) {
+			return "", false
+		}
+		return Below(root, filepath.ToSlash(p))
 	}
-	// A subst or mapped drive: the system names the file by where the drive
-	// leads. Whoever can write in a folder on the drive can't change that, but
-	// a program of the user's own can, and so can whoever can write above the
-	// folder the drive leads to, by putting another in its place.
+	opened, err := openedPath(f)
+	if err != nil {
+		return "", false
+	}
+	if rel, ok := openedBelow(runtime.GOOS, root, opened, caseSensitive(f)); ok {
+		return rel, true
+	}
+	through, ok := throughDrive(root)
+	if !ok {
+		return "", false
+	}
+	return openedBelow("windows", through, opened, true)
+}
+
+// namesOpenFiles reports whether openedPath is a call this system has.
+func namesOpenFiles() bool {
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+		return true
+	}
+	return false
+}
+
+// throughDrive returns p, a path on a subst or mapped drive, by where the drive
+// leads, as Windows names a file opened on it. ok is false on other systems,
+// and where driveRoot can't say.
+//
+// Whoever can write in a folder on the drive can't change where it leads, but
+// a program of the user's own can. So can whoever can write above the folder of
+// a server that a mapped drive leads to, by putting another in its place; for a
+// subst drive driveRoot refuses that.
+func throughDrive(p string) (through string, ok bool) {
+	if runtime.GOOS != "windows" {
+		return "", false
+	}
 	vol := filepath.VolumeName(p)
-	root := rootHandlePath(vol + `\`)
-	return vol != "" && root != "" && sameOpened("windows", opened, onDrive(root, p[len(vol):]), true)
+	if vol == "" {
+		return "", false
+	}
+	root := driveRoot(vol)
+	return onDrive(root, p[len(vol):]), root != ""
 }
 
 // onDrive returns the path rest, from a drive's root down, on the drive whose
@@ -200,88 +243,30 @@ func cutVolume(p string) (vol, rest string) {
 	return p[:n], p[n:]
 }
 
-// openedBelowRoot returns the path below root of the open file f, which was
-// opened by the path p, or an error wrapping fs.ErrNotExist when f isn't
-// below root or the root folder's path is no longer rootHandle.
-func openedBelowRoot(f *os.File, root, rootHandle, p string) (string, error) {
-	missing := &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
-	opened, err := openedPath(f)
-	if err != nil || rootHandle == "" {
-		if !sameFileAt(f, p) {
-			return "", missing
-		}
-		rel, ok := Below(root, filepath.ToSlash(p))
-		if !ok {
-			return "", missing
-		}
-		return rel, nil
-	}
-	current := rootHandlePath(root)
-	if !sameRootHandle(runtime.GOOS, current, rootHandle) {
-		return "", missing
-	}
-	rel, ok := openedBelow(runtime.GOOS, current, opened)
-	if !ok {
-		return "", missing
-	}
-	return rel, nil
-}
-
-// rootHandlePath opens the folder root and returns the path the system gives
-// for it, or "" when it can't be opened or the system can't name it.
-func rootHandlePath(root string) string {
-	d, err := os.Open(root)
-	if err != nil {
-		return ""
-	}
-	defer d.Close()
-	p, err := openedPath(d)
-	if err != nil {
-		return ""
-	}
-	return p
-}
-
-// sameRootHandle reports whether current, the path goos gives now for a
-// tree's root folder, is stored, the path it gave when the tree was made.
-// Both come from the same call, so they are compared as they are: without
-// case on Windows, as its file systems do, and exactly elsewhere. An empty
-// current, from a root that can't be opened now, is never the same.
-func sameRootHandle(goos, current, stored string) bool {
-	if current == "" {
-		return false
-	}
-	return current == stored || (goos == "windows" && strings.EqualFold(current, stored))
-}
-
-// openedBelow returns the path of file below root, where both are paths goos
-// gives for open handles, in one spelling. Windows compares without case, as
-// its file systems do. ok is false when file isn't below root, a segment of
-// the path below starts with ".", or, on Linux, the path ends " (deleted)",
-// which /proc gives for a file deleted since it was opened.
-func openedBelow(goos, root, file string) (rel string, ok bool) {
-	if goos == "linux" && strings.HasSuffix(file, " (deleted)") {
+// openedBelow returns the path below root, a resolved folder, of an open file
+// that goos names opened. One of the folders in opened must be root as
+// sameOpened compares them, so the spellings it lets pass are the same. ok is
+// false when none is, when a segment of the path below starts with ".", or, on
+// Linux, when the path ends " (deleted)", which /proc gives for a file deleted
+// since it was opened.
+func openedBelow(goos, root, opened string, sensitive bool) (rel string, ok bool) {
+	if goos == "linux" && strings.HasSuffix(opened, " (deleted)") {
 		return "", false
 	}
-	root, file = slashed(goos, root), slashed(goos, file)
-	prefix := root
-	if !strings.HasSuffix(prefix, "/") {
-		prefix += "/"
-	}
-	if len(file) <= len(prefix) {
-		return "", false
-	}
-	head := file[:len(prefix)]
-	if head != prefix && (goos != "windows" || !strings.EqualFold(head, prefix)) {
-		return "", false
-	}
-	rel = file[len(prefix):]
-	for _, seg := range strings.Split(rel, "/") {
-		if seg == "" || strings.HasPrefix(seg, ".") {
-			return "", false
+	root, opened = strings.TrimSuffix(slashed(goos, root), "/"), slashed(goos, opened)
+	for i := range len(opened) {
+		if opened[i] != '/' || !sameOpened(goos, opened[:i], root, sensitive) {
+			continue
 		}
+		rel = opened[i+1:]
+		for _, seg := range strings.Split(rel, "/") {
+			if seg == "" || strings.HasPrefix(seg, ".") {
+				return "", false
+			}
+		}
+		return rel, true
 	}
-	return rel, true
+	return "", false
 }
 
 // slashed returns p, a path goos gives for an open handle, in slash form:
@@ -306,9 +291,9 @@ func cleanFinalPath(p string) string {
 
 // sameFileAt reports whether the open file f is the one at p now: p still
 // resolves to itself, and the file there, not following a last symlink, is
-// f. It is the check where the system can't name an open file or the tree
-// has no RootHandle, and it can be beaten by a folder on the way that is
-// swapped back and forth between its two steps.
+// f. It is the check only where the system has no call that names an open file,
+// and it can be beaten by a folder on the way that is swapped back and forth
+// between its two steps.
 func sameFileAt(f *os.File, p string) bool {
 	real, err := filepath.EvalSymlinks(p)
 	if err != nil || filepath.Clean(real) != filepath.Clean(p) {

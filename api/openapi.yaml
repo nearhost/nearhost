@@ -2580,13 +2580,12 @@ components:
       description: A folder Nearhost serves documents from. Docs is newest first.
       type: object
       additionalProperties: false
-      required: [ID, Server, Root, Requester, RootHandle, Docs, Opened, Hidden]
+      required: [ID, Server, Root, Requester, Docs, Opened, Hidden]
       properties:
         ID: {type: string}
         Server: {type: string}
         Root: {type: string}
         Requester: {type: string}
-        RootHandle: {type: string}
         Docs:
           type: [array, "null"]
           items: {$ref: "#/components/schemas/Doc"}

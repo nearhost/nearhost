@@ -1,0 +1,254 @@
+package documents
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/nearhost/nearhost/internal/testutil"
+)
+
+// rootSwaps are what someone who writes above a tree's root, above/root, can
+// put in its way: a link in place of the root or of the folder above it, each
+// leading to a notes/a.md of its own.
+var rootSwaps = map[string]struct{ at, to string }{
+	"the root":         {"above/root", "elsewhere"},
+	"the folder above": {"above", "other"},
+}
+
+// rootFixture is a handler with no trees yet, and a folder above/root with a
+// notes/a.md, along with the ones rootSwaps lead to.
+func rootFixture(t *testing.T) *fixture {
+	t.Helper()
+	// The fixture's own tree is another one: root is the folder above all.
+	f := newFixture(t)
+	f.write(t, "above/root/notes/a.md", "approved")
+	for _, rel := range []string{"above/elsewhere/notes/a.md", "other/root/notes/a.md"} {
+		f.write(t, rel, "SECRET")
+	}
+	return f
+}
+
+// addRoot adds the tree of above/root, as Show does once the user allows it.
+func (f *fixture) addRoot() Tree {
+	return f.table.Add(LocalServer, f.root+"/above/root", "claude", "notes/a.md")
+}
+
+// getDoc asks for notes/a.md of tr as written.
+func (f *fixture) getDoc(tr Tree) *httptest.ResponseRecorder {
+	return f.get(tr.ID + "/notes/a.md?raw")
+}
+
+// isDocMissing fails unless rec is the page of a document that isn't there.
+func isDocMissing(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if body := rec.Body.String(); rec.Code != http.StatusNotFound || strings.Contains(body, "SECRET") || !strings.Contains(body, "isn&#39;t there any more") {
+		t.Errorf("%s: %d %q, want it missing", what, rec.Code, body)
+	}
+}
+
+// Whatever is at the root's path while the user answers, or as the tree is
+// made, the path is all that is approved: nothing from elsewhere is served
+// later, and the approved document is once its folder is back.
+func TestRootSwappedWhenApproved(t *testing.T) {
+	for name, swap := range rootSwaps {
+		for _, away := range []string{"absent", "a link"} {
+			t.Run(name+" "+away, func(t *testing.T) {
+				f := rootFixture(t)
+				hide := func() {
+					if away == "absent" {
+						f.aside(t, swap.at)
+					} else {
+						f.link(t, swap.at, swap.to)
+					}
+				}
+				swappedBeforeOpen := func(what string, tr Tree) {
+					t.Helper()
+					swapped := false
+					beforeOpen = func(string) {
+						swapped = true
+						f.link(t, swap.at, swap.to)
+					}
+					defer func() { beforeOpen = nil }()
+					isDocMissing(t, what, f.getDoc(tr))
+					if !swapped {
+						t.Fatalf("%s: nothing was swapped before the open", what)
+					}
+					f.back(t, swap.at)
+				}
+
+				// Swapped since the approval, and still when it is asked for.
+				hide()
+				tr := f.addRoot()
+				isDocMissing(t, "while swapped", f.getDoc(tr))
+				f.back(t, swap.at)
+				isApproved(t, "put back", f.getDoc(tr))
+				swappedBeforeOpen("swapped again before the open", tr)
+				isApproved(t, "put back again", f.getDoc(tr))
+
+				// Swapped only while the tree is made, which is made anew.
+				f.table.Remove(tr.ID)
+				hide()
+				tr = f.addRoot()
+				f.back(t, swap.at)
+				swappedBeforeOpen("made while swapped, and swapped before the open", tr)
+				isApproved(t, "made while swapped, and put back", f.getDoc(tr))
+
+				// Shown again while swapped.
+				hide()
+				if again := f.addRoot(); again.ID != tr.ID {
+					t.Errorf("shown again as another tree, %s, want %s", again.ID, tr.ID)
+				}
+				f.back(t, swap.at)
+				swappedBeforeOpen("shown again while swapped", tr)
+				isApproved(t, "shown again, and put back", f.getDoc(tr))
+			})
+		}
+	}
+}
+
+// treeOf is the tree of root, resolved as Resolve does, in f's table, and what
+// it answers for rel.
+func (f *fixture) treeOf(t *testing.T, root, rel string) (Tree, *httptest.ResponseRecorder) {
+	t.Helper()
+	real, err := LocalFS{}.RealPath(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := f.table.Add(LocalServer, real, "claude", rel)
+	return tr, f.get(tr.ID + "/" + rel + "?raw")
+}
+
+// The path is what is approved: an ordinary folder made at it, or a file put
+// there, by an editor's save too, is served as the old one was.
+func TestDocumentReplacedAtItsPath(t *testing.T) {
+	f := rootFixture(t)
+	tr := f.addRoot()
+	isApproved(t, "as approved", f.getDoc(tr))
+	p := filepath.Join(filepath.FromSlash(f.root), "above", "root", "notes", "a.md")
+	served := func(what, want string) {
+		t.Helper()
+		if rec := f.getDoc(tr); rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Errorf("%s: %d %.60q, want %q", what, rec.Code, rec.Body.String(), want)
+		}
+	}
+
+	f.write(t, "above/root/notes/a.md.tmp", "saved")
+	change(t, "a.md replaced by rename", func() error { return os.Rename(p+".tmp", p) })
+	served("saved by rename", "saved")
+
+	change(t, "a.md removed", func() error { return os.Remove(p) })
+	isDocMissing(t, "deleted", f.getDoc(tr))
+	f.write(t, "above/root/notes/a.md", "written again")
+	served("written again", "written again")
+
+	for _, at := range []string{"above/root/notes", "above/root", "above"} {
+		f.aside(t, at)
+		isDocMissing(t, at+" moved away", f.getDoc(tr))
+		f.write(t, "above/root/notes/a.md", "new "+at)
+		served(at+" made anew", "new "+at)
+	}
+}
+
+// A root reached through links is resolved before it is approved, as is one in
+// macOS's /tmp and /var, which are links.
+func TestRootReachedThroughALink(t *testing.T) {
+	f := rootFixture(t)
+	link := filepath.Join(f.dir, "home")
+	testutil.Symlink(t, filepath.FromSlash(f.root+"/above"), link)
+	_, rec := f.treeOf(t, link+"/root", "notes/a.md")
+	isApproved(t, "below a link", rec)
+}
+
+// On Linux a few folders ignore case too, such as those of a FAT volume, and the
+// system names a file there in whichever case was used first. That is no longer
+// the approved path, so the two tests below don't hold there.
+const linuxGoesByOneSpelling = "Linux takes another spelling for another path"
+
+// A root approved in another case than it is stored in is one folder where the
+// file system ignores case.
+func TestRootApprovedInAnotherCase(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip(linuxGoesByOneSpelling)
+	}
+	f := rootFixture(t)
+	if _, err := os.Stat(f.root + "/ABOVE/Root"); err != nil {
+		t.Skip("this file system tells case apart")
+	}
+	_, rec := f.treeOf(t, f.root+"/ABOVE/Root", "notes/a.md")
+	isApproved(t, "in another case", rec)
+}
+
+// The same for the names' Unicode form, which macOS ignores.
+func TestRootApprovedInAnotherUnicodeForm(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip(linuxGoesByOneSpelling)
+	}
+	f := newFixture(t)
+	f.write(t, "caf\u00e9/notes/a.md", "approved")
+	other := f.root + "/cafe\u0301"
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("this file system tells Unicode forms apart")
+	}
+	_, rec := f.treeOf(t, other, "notes/a.md")
+	isApproved(t, "in another form", rec)
+}
+
+// macOS gives the path of a file opened through its data volume without it.
+func TestRootOnTheDataVolume(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	f := rootFixture(t)
+	if _, err := os.Stat(dataVolume + f.root); err != nil {
+		t.Skipf("the temporary folder isn't on the data volume: %v", err)
+	}
+	_, rec := f.treeOf(t, dataVolume+f.root+"/above/root", "notes/a.md")
+	isApproved(t, "through the data volume", rec)
+}
+
+// NEARHOST_TEST_FOLDERS lists folders on other volumes, such as a bind mount, a
+// disk image or a network share, as PATH does. Each gets a tree of its own.
+func TestRootOnAnotherVolume(t *testing.T) {
+	folders := filepath.SplitList(os.Getenv("NEARHOST_TEST_FOLDERS"))
+	if len(folders) == 0 {
+		t.Skip("NEARHOST_TEST_FOLDERS names no folder")
+	}
+	f := newFixture(t)
+	for _, folder := range folders {
+		dir, err := os.MkdirTemp(folder, "docroot")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		for _, rel := range []string{"root/notes/a.md", "other/notes/a.md"} {
+			body := "approved"
+			if rel != "root/notes/a.md" {
+				body = "SECRET"
+			}
+			p := filepath.Join(dir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tr, rec := f.treeOf(t, dir+"/root", "notes/a.md")
+		isApproved(t, folder, rec)
+		root := filepath.Join(dir, "root")
+		beforeOpen = func(string) {
+			change(t, "root moved", func() error { return os.Rename(root, root+"-old") })
+			if err := os.Symlink("other", root); err != nil {
+				t.Logf("%s: no links there: %v", folder, err)
+			}
+		}
+		isDocMissing(t, folder+", swapped", f.getDoc(tr))
+		beforeOpen = nil
+	}
+}

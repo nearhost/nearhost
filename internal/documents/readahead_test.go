@@ -414,7 +414,7 @@ type openFS struct {
 }
 
 // Open returns f.file.
-func (f openFS) Open(context.Context, string, string, string) (File, string, error) {
+func (f openFS) Open(context.Context, string, string) (File, string, error) {
 	return f.file, "clip.mp4", nil
 }
 
@@ -432,7 +432,7 @@ func TestPoolHoldsTheClientForReadsStillUnderWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, _, err := fsys.Open(context.Background(), "/", "", "/clip.mp4")
+	f, _, err := fsys.Open(context.Background(), "/", "/clip.mp4")
 	if err != nil {
 		t.Fatal(err)
 	}

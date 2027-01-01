@@ -76,15 +76,14 @@ func (f sftpFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 // attributes. Someone who can write in the tree can still beat this by
 // swapping a folder back and forth while giving a file in the tree the
 // attributes of the one outside; the owner comparison stops another
-// account's swap. A tree on a server has no RootHandle, so rootHandle is
-// not used.
+// account's swap.
 //
 // A file or folder written to during the check is opened and checked again,
 // up to openTries times; ErrChanging is the error when every try saw a
 // change. Someone who writes in the tree can cause that change, so one
 // request gives them up to openTries opens to beat, where a reload gives
 // them as many as they like.
-func (f sftpFS) Open(ctx context.Context, root, _, p string) (File, string, error) {
+func (f sftpFS) Open(ctx context.Context, root, p string) (File, string, error) {
 	rel, ok := Below(root, p)
 	if !ok {
 		return nil, "", &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
@@ -131,7 +130,7 @@ func (f sftpFS) Open(ctx context.Context, root, _, p string) (File, string, erro
 
 // OpenAt is Open with p's folder as the root, which checks every element of p.
 func (f sftpFS) OpenAt(ctx context.Context, p string) (File, error) {
-	file, _, err := f.Open(ctx, path.Dir(p), "", p)
+	file, _, err := f.Open(ctx, path.Dir(p), p)
 	return file, err
 }
 

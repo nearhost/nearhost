@@ -182,79 +182,69 @@ func TestSameFileAt(t *testing.T) {
 	}
 }
 
-func TestSameRootHandle(t *testing.T) {
-	for _, tc := range []struct {
-		goos, current, stored string
-		want                  bool
-	}{
-		{"linux", "/home/u/p", "/home/u/p", true},
-		{"linux", "/home/u/b/p", "/home/u/p", false},
-		{"linux", "/home/u/P", "/home/u/p", false},
-		{"linux", "", "", false},
-		// A respelled root: the same call gave both, so they agree.
-		{"darwin", "/System/Volumes/Data/Users/u/p", "/System/Volumes/Data/Users/u/p", true},
-		{"darwin", "/Users/Jose\u0301/p", "/Users/Jose\u0301/p", true},
-		{"windows", `\\?\C:\real\p`, `\\?\C:\real\p`, true},
-		{"windows", `\\?\UNC\srv\share\p`, `\\?\UNC\srv\share\p`, true},
-		{"windows", `\\?\C:\Users\U\P`, `\\?\C:\Users\u\p`, true},
-		// A root that is now elsewhere, as through a swapped folder
-		// above it: refused, with nothing to fall back to.
-		{"darwin", "/Users/u/b/p", "/Users/u/p", false},
-		{"darwin", "/Users/u/P", "/Users/u/p", false},
-		{"darwin", "/Users/Jos\u00e9/p", "/Users/Jose\u0301/p", false},
-		{"windows", `\\?\C:\Users\u\b\p`, `\\?\C:\Users\u\p`, false},
-		{"windows", `\\?\S:\p`, `\\?\C:\real\p`, false},
-		{"windows", "", `\\?\C:\real\p`, false},
-	} {
-		if got := sameRootHandle(tc.goos, tc.current, tc.stored); got != tc.want {
-			t.Errorf("sameRootHandle(%s, %q, %q) = %v, want %v", tc.goos, tc.current, tc.stored, got, tc.want)
-		}
-	}
-}
-
 func TestOpenedBelow(t *testing.T) {
+	const composed, decomposed = "/Users/Jos\u00e9/p", "/Users/Jose\u0301/p"
 	for _, tc := range []struct {
-		goos, root, file, want string
-		ok                     bool
+		goos, root, file, want string // want is "" for a file refused
 	}{
-		{"linux", "/home/u/p", "/home/u/p/notes/a.md", "notes/a.md", true},
-		{"linux", "/home/u/p", "/home/u/outside/a.md", "", false},
-		{"linux", "/home/u/p", "/home/u/p2/a.md", "", false},
-		{"linux", "/home/u/p", "/home/u/p/.git/a.md", "", false},
-		{"linux", "/home/u/p", "/home/u/P/a.md", "", false},
-		{"linux", "/home/u/p", "/home/u/p/a.md (deleted)", "", false},
-		{"darwin", "/Users/u/p", "/Users/u/p/a.md (deleted)", "a.md (deleted)", true},
-		{"linux", "/home/u/p", "/home/u/p", "", false},
-		// A folder swapped for a link: the file opened is outside the
-		// root, and nothing falls back.
-		{"darwin", "/Users/u/p", "/Users/u/.ssh/id_ed25519", "", false},
-		{"darwin", "/Users/u/p", "/Users/u/outside/a.md", "", false},
-		{"windows", `\\?\C:\Users\u\p`, `\\?\C:\Users\u\.ssh\a.md`, "", false},
-		{"windows", `\\?\C:\Users\u\p`, `\\?\C:\Users\u\outside\a.md`, "", false},
-		// A subst drive or firmlink: root and file share the new prefix.
-		{"windows", `\\?\C:\real\p`, `\\?\C:\real\p\notes\a.md`, "notes/a.md", true},
-		{"windows", `\\?\UNC\srv\share\p`, `\\?\UNC\srv\share\p\a.md`, "a.md", true},
-		{"darwin", "/System/Volumes/Data/Users/u/p", "/System/Volumes/Data/Users/u/p/a.md", "a.md", true},
-		// Case: Windows ignores it, macOS compares its own two paths exactly.
-		{"windows", `\\?\C:\Users\u\Proj`, `\\?\C:\USERS\U\proj\Notes\a.md`, "Notes/a.md", true},
-		{"darwin", "/Users/u/Proj", "/Users/u/proj/a.md", "", false},
-		// Non-ASCII: served when root and file agree, refused outside.
-		{"darwin", "/Users/Jose\u0301/p", "/Users/Jose\u0301/p/caf\u00e9.md", "caf\u00e9.md", true},
-		{"darwin", "/Users/Jose\u0301/p", "/Users/Jose\u0301/.ssh/id", "", false},
-		{"windows", `\\?\C:\Users\José\p`, `\\?\C:\Users\José\p\a.md`, "a.md", true},
-		{"windows", `\\?\C:\Users\José\p`, `\\?\C:\Users\José\.ssh\a.md`, "", false},
-		{"windows", `\\?\C:\`, `\\?\C:\a.md`, "a.md", true},
+		{"linux", "/home/u/p", "/home/u/p/notes/a.md", "notes/a.md"},
+		{"linux", "/home/u/p", "/home/u/outside/a.md", ""},
+		{"linux", "/home/u/p", "/home/u/p2/a.md", ""},
+		{"linux", "/home/u/p", "/home/u/p/.git/a.md", ""},
+		{"linux", "/home/u/p", "/home/u/P/a.md", ""},
+		{"linux", "/home/u/p", "/home/u/p/a.md (deleted)", ""},
+		{"linux", "/home/u/p", "/home/u/p", ""},
+		{"linux", "/home/u/p", "/home/u/p/", ""},
+		{"linux", "/home/u/p", "/srv/home/u/p/a.md", ""},
+		{"linux", "/home/u/p", "(unreachable)/home/u/p/a.md", ""},
+		{"darwin", "/Users/u/p", "/Users/u/p/a.md (deleted)", "a.md (deleted)"},
+		{"darwin", "/Users/u/p", "/Users/u/.ssh/id_ed25519", ""},
+		{"darwin", "/Users/u/p", "/Users/u/outside/a.md", ""},
+		// The data volume, which the system leaves out.
+		{"darwin", "/System/Volumes/Data/Users/u/p", "/Users/u/p/n/a.md", "n/a.md"},
+		{"darwin", "/System/Volumes/Data/Users/u/p", "/Users/u/q/a.md", ""},
+		{"darwin", "/Users/u/p", "/System/Volumes/Data/Users/u/p/a.md", ""},
+		// Case counts only where the volume tells it apart.
+		{"darwin", "/Users/u/Proj", "/Users/u/proj/Notes/a.md", "Notes/a.md"},
+		{"darwin, case-sensitive", "/Users/u/Proj", "/Users/u/proj/a.md", ""},
+		{"darwin, case-sensitive", "/Users/u/Proj", "/Users/u/Proj/a.md", "a.md"},
+		// The Unicode form never does, and the path below is as stored.
+		{"darwin", composed, decomposed + "/cafe\u0301.md", "cafe\u0301.md"},
+		{"darwin, case-sensitive", decomposed, composed + "/a.md", "a.md"},
+		{"darwin", composed, "/Users/Jose\u0301/.ssh/id", ""},
+		{"linux", composed, decomposed + "/a.md", ""},
+		{"windows", "C:/Users/u/p", `\\?\C:\Users\u\p\notes\a.md`, "notes/a.md"},
+		{"windows", "c:/Users/u/p", `\\?\C:\Users\u\p\a.md`, "a.md"},
+		{"windows", "C:/Users/u/p", `\\?\C:\Users\u\.ssh\a.md`, ""},
+		{"windows", "C:/Users/u/p", `\\?\C:\Users\u\outside\a.md`, ""},
+		{"windows", "C:/Users/u/Proj", `\\?\C:\Users\u\proj\a.md`, ""},
+		{"windows", "C:/Users/u/Proj", `\\?\C:\Users\u\Proj\Notes\a.md`, "Notes/a.md"},
+		{"windows", "C:/Users/Jos\u00e9/p", `\\?\C:\Users\José\p\a.md`, "a.md"},
+		{"windows", "//srv/share/p", `\\?\UNC\srv\share\p\a.md`, "a.md"},
+		{"windows", "//srv/share/p", `\\?\UNC\SRV\Share\p\a.md`, "a.md"},
+		{"windows", "//srv/share", `\\?\UNC\srv\share\a.md`, "a.md"},
+		{"windows", "//srv/share/p", `\\?\UNC\srv\other\p\a.md`, ""},
+		{"windows", "D:", `\\?\D:\a.md`, "a.md"},
+		{"windows", "D:/", `\\?\D:\n\a.md`, "n/a.md"},
+		// A subst or mapped drive, by where it leads.
+		{"windows", "Z:/p", `\\?\D:\work\p\a.md`, ""},
+		{"windows", onDrive(`\\?\D:\work`, "/p"), `\\?\D:\work\p\a.md`, "a.md"},
+		{"windows", onDrive(`\\?\D:\work`, "/"), `\\?\D:\work\a.md`, "a.md"},
+		{"windows", onDrive(`\\?\D:\`, "/p"), `\\?\D:\p\a.md`, "a.md"},
+		{"windows", onDrive(`\\?\D:\work`, "/p"), `\\?\D:\work\outside\a.md`, ""},
+		{"windows", onDrive(`\\?\UNC\srv\share\sub`, "/p"), `\\?\UNC\srv\share\sub\p\a.md`, "a.md"},
 	} {
-		got, ok := openedBelow(tc.goos, tc.root, tc.file)
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("openedBelow(%s, %q, %q) = %q, %v; want %q, %v", tc.goos, tc.root, tc.file, got, ok, tc.want, tc.ok)
+		goos, _, sensitive := strings.Cut(tc.goos, ", ")
+		got, ok := openedBelow(goos, tc.root, tc.file, sensitive)
+		if got != tc.want || ok != (tc.want != "") {
+			t.Errorf("openedBelow(%s, %q, %q) = %q, %v; want %q", tc.goos, tc.root, tc.file, got, ok, tc.want)
 		}
 	}
 }
 
 func TestLocalOpenGivesThePathBelowTheRoot(t *testing.T) {
 	dir, p := openTree(t)
-	r, rel, err := LocalFS{}.Open(context.Background(), dir, rootHandlePath(dir), p)
+	r, rel, err := LocalFS{}.Open(context.Background(), dir, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,9 +258,8 @@ func TestLocalOpenRefusesASwappedRoot(t *testing.T) {
 	// The root, dir/notes, swapped for a link after it was checked. A
 	// folder below the root swapped is TestSwapBetweenCheckAndOpenIsMissing.
 	dir, p := openTree(t)
-	handle := rootHandlePath(dir + "/notes")
 	swapNotes(t, dir)
-	if r, rel, err := (LocalFS{}).Open(context.Background(), dir+"/notes", handle, p); !errors.Is(err, fs.ErrNotExist) {
+	if r, rel, err := (LocalFS{}).Open(context.Background(), dir+"/notes", p); !errors.Is(err, fs.ErrNotExist) {
 		if r != nil {
 			b, _ := io.ReadAll(r)
 			r.Close()
@@ -285,7 +274,7 @@ func TestSFTPOpenRefusesASwappedPath(t *testing.T) {
 	dir, p := openTree(t)
 	fsys := volumeFS{SFTPFS(inProcessSFTP(t, dir))}
 	swapNotes(t, dir)
-	if r, _, err := fsys.Open(context.Background(), dir, "", p); !errors.Is(err, fs.ErrNotExist) {
+	if r, _, err := fsys.Open(context.Background(), dir, p); !errors.Is(err, fs.ErrNotExist) {
 		if r != nil {
 			r.Close()
 		}
@@ -319,7 +308,7 @@ func TestSFTPFileGrowingWhileCheckedIsServed(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	r, _, err := fsys.Open(context.Background(), dir, "", p)
+	r, _, err := fsys.Open(context.Background(), dir, p)
 	if err != nil {
 		t.Fatalf("a file written to while it was checked: %v", err)
 	}
@@ -353,7 +342,7 @@ func TestSFTPFolderSwappedDuringCheckIsMissing(t *testing.T) {
 			swapNotes(t, dir)
 		}
 	})
-	if r, _, err := fsys.Open(context.Background(), dir, "", p); !errors.Is(err, fs.ErrNotExist) {
+	if r, _, err := fsys.Open(context.Background(), dir, p); !errors.Is(err, fs.ErrNotExist) {
 		if r != nil {
 			r.Close()
 		}
@@ -404,28 +393,10 @@ func TestOpenedFileIsJudgedByItsOwnName(t *testing.T) {
 	})
 }
 
-func TestTreeBindsItsRootHandle(t *testing.T) {
-	f := newFixture(t)
-	want := ""
-	switch runtime.GOOS {
-	case "linux", "darwin", "windows":
-		want = rootHandlePath(f.root)
-		if want == "" {
-			t.Fatal("rootHandlePath gave nothing for the fixture's root")
-		}
-	}
-	if f.tree.RootHandle != want {
-		t.Errorf("RootHandle = %q, want %q", f.tree.RootHandle, want)
-	}
-	if tr := f.table.Add("apollo", f.root, "claude", "plan.md"); tr.RootHandle != "" {
-		t.Errorf("a tree on a server has RootHandle %q, want none", tr.RootHandle)
-	}
-}
-
 func TestFolderAboveRootSwappedServesNothing(t *testing.T) {
 	// The tree's root is dir/a/root. dir/a is swapped for a link to dir/b,
-	// which holds a root/ of its own, after the checks: the root folder
-	// opened then isn't the one the tree was made with.
+	// which holds a root/ of its own, after the checks: the file opened then
+	// isn't below the root's path.
 	f := newFixtureAt(t, "a/root")
 	f.write(t, "notes/x.md", "# X")
 	b := filepath.Join(f.dir, "b", "root", "notes")
@@ -451,9 +422,8 @@ func TestFolderAboveRootSwappedServesNothing(t *testing.T) {
 }
 
 func TestUnreadableRootStillServes(t *testing.T) {
-	// A root the laptop may search but not list can't be opened when the
-	// tree is made, so the tree has no RootHandle and each file is checked
-	// by its identity instead.
+	// A root the laptop may search but not list can't be opened. Only the
+	// file is, so it is no obstacle.
 	if runtime.GOOS == "windows" {
 		t.Skip("folder permission bits are Unix only")
 	}
@@ -477,9 +447,6 @@ func TestUnreadableRootStillServes(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(root, 0o755) })
 	tbl := NewTable(time.Now)
 	tr := tbl.Add(LocalServer, root, "claude", "notes/a.md")
-	if tr.RootHandle != "" {
-		t.Fatalf("RootHandle of an unreadable root = %q, want none", tr.RootHandle)
-	}
 	h := NewHandler(tbl, NewCollections(time.Now), func(context.Context, string) (FS, error) { return LocalFS{}, nil })
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/d/"+tr.ID+"/notes/a.md?raw", nil))
@@ -502,8 +469,8 @@ func TestFileDeletedAfterOpenIsMissing(t *testing.T) {
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openedBelowRoot(f, dir, rootHandlePath(dir), p); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a file deleted after the open: err = %v, want fs.ErrNotExist", err)
+	if rel, ok := openedBelowRoot(f, dir, p); ok {
+		t.Errorf("a file deleted after the open is %q below the root, want it refused", rel)
 	}
 }
 
@@ -540,7 +507,7 @@ func TestSFTPFolderWrittenDuringChecksIsServedOnceItSettles(t *testing.T) {
 	// the later tries are left spare.
 	const written = 2
 	checks := touchFolderDuringChecks(t, dir, written)
-	r, rel, err := fsys.Open(context.Background(), dir, "", p)
+	r, rel, err := fsys.Open(context.Background(), dir, p)
 	if err != nil {
 		t.Fatalf("a folder written to during %d checks: %v", written, err)
 	}
@@ -557,7 +524,7 @@ func TestSFTPFolderWrittenDuringEveryCheckIsChanging(t *testing.T) {
 	dir, p := openTree(t)
 	fsys := volumeFS{SFTPFS(inProcessSFTP(t, dir))}
 	checks := touchFolderDuringChecks(t, dir, openTries)
-	r, _, err := fsys.Open(context.Background(), dir, "", p)
+	r, _, err := fsys.Open(context.Background(), dir, p)
 	if r != nil {
 		r.Close()
 	}
@@ -587,7 +554,7 @@ func TestSFTPSwappedPathIsCheckedOnce(t *testing.T) {
 			checks++
 		}
 	})
-	r, _, err := fsys.Open(context.Background(), dir, "", p)
+	r, _, err := fsys.Open(context.Background(), dir, p)
 	if r != nil {
 		r.Close()
 	}
@@ -619,7 +586,7 @@ func TestSFTPOpenStopsTryingWhenTheRequestEnds(t *testing.T) {
 			close(ended)
 		}
 	})
-	r, _, err := fsys.Open(ctx, dir, "", p)
+	r, _, err := fsys.Open(ctx, dir, p)
 	if r != nil {
 		r.Close()
 	}
@@ -1043,6 +1010,12 @@ func TestOpenedAtGoesByTheName(t *testing.T) {
 	}
 	if !openedAt(f, other) {
 		t.Error("the link isn't at its own path")
+	}
+	if rel, ok := openedBelowRoot(f, dir+"/notes", p); ok {
+		t.Errorf("the link is %q below notes, want it refused", rel)
+	}
+	if rel, ok := openedBelowRoot(f, dir, p); !ok || rel != "outside/link.md" {
+		t.Errorf("the link below the folder above both = %q, %v; want its own path", rel, ok)
 	}
 }
 

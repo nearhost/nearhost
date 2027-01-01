@@ -365,7 +365,7 @@ func TestStateRoundTrip(t *testing.T) {
 			Local:           5173, Opened: at,
 		}},
 		Documents: []documents.Tree{{
-			ID: "t1", Server: "leto", Root: "/srv/shop/docs", Requester: "claude-code", RootHandle: "/h",
+			ID: "t1", Server: "leto", Root: "/srv/shop/docs", Requester: "claude-code",
 			Docs:   []documents.Doc{{Path: "plan.md", Opened: at}, {Path: "spec.md", Opened: at.Add(-time.Minute)}},
 			Opened: at, Hidden: true,
 		}},
