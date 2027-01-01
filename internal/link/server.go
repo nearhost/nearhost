@@ -30,6 +30,8 @@ import (
 //	POST /hello   tells the other core's digest, and answers this one's
 //	GET  /state   this core's State, which the digest is of
 //	POST /record  one record of the other core, new or changed
+//	POST /push    pushes a notification that the other core can't push
+//	POST /send    sends one for a machine whose own core doesn't answer
 //
 // Every other one needs the link token. A field that a body has and this core
 // doesn't know is ignored, as the other core may be of another release.
@@ -84,6 +86,8 @@ type Service struct {
 	joining bool // one core is joining another: this one, or one this one gave a code
 	codes   map[string]*codeState
 	seen    time.Time  // when the other core last called or answered
+	lost    bool       // it didn't answer when it was last called, and hasn't been heard from since
+	missed  int        // how many checks in a row it has missed: see checked
 	usedFor *codeState // the code that the link was made with, if this core gave it
 
 	// What the loop goes by (see sync.go).
@@ -101,6 +105,8 @@ type Service struct {
 	workMu    sync.Mutex // may be taken with mu or a store's lock held, and takes none
 	waiting   work
 	woken     chan struct{}      // of one: there is something in waiting
+	unsent    []string           // this core's own records that are new or changed, by ID
+	toSend    chan struct{}      // of one: there is something in unsent
 	stopLoop  context.CancelFunc // nil while no loop runs
 	loopEnded chan struct{}      // closed once the last loop started has ended
 
@@ -130,11 +136,12 @@ type codeState struct {
 
 // New returns the service. Nothing is read until it is used.
 func New(o Options) *Service {
-	s := &Service{o: o, tries: devices.NewTries(o.Now), codes: map[string]*codeState{}, woken: make(chan struct{}, 1)}
+	s := &Service{o: o, tries: devices.NewTries(o.Now), codes: map[string]*codeState{}, woken: make(chan struct{}, 1), toSend: make(chan struct{}, 1)}
 	s.running, s.stop = context.WithCancel(context.Background())
 	o.Store.OnChange(s.recordsChanged)
 	o.Push.OnChange(s.changed)
 	o.Tokens.OnChange(s.changed)
+	o.Notes.SetLinked(s)
 	return s
 }
 
@@ -267,8 +274,10 @@ func (s *Service) tell(p Peer) bool {
 }
 
 // dropShared drops what the files hold of another core, and writes none that
-// holds nothing of one. The caller holds s.mu.
+// holds nothing of one. What an earlier run had left to push ends, as only a
+// core that is linked goes on with that. The caller holds s.mu.
 func (s *Service) dropShared() error {
+	s.o.Notes.Settle()
 	return errors.Join(s.o.Notes.ApplyPeer("", nil, ""), s.o.Push.SetPeer(nil, ""), s.o.Tokens.SetPeer(nil, ""))
 }
 
@@ -287,6 +296,7 @@ func (s *Service) forget() error {
 	}
 	s.halt()
 	s.seen, s.usedFor = time.Time{}, nil
+	s.lost, s.missed = false, 0
 	s.failedOn, s.refused = "", ""
 	return nil
 }
@@ -357,9 +367,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveUnlink(w, r)
 		return
 	}
-	p, ok := s.called(r)
-	if !ok {
-		s.refuse(w, notLinked())
+	// What a machine sends says nothing of its core, which may be dead.
+	p, err := s.called(r, route != "POST /send")
+	if err != nil {
+		s.refuse(w, err)
 		return
 	}
 	switch route {
@@ -372,6 +383,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /record":
 		s.serveRecord(w, r, p)
 		return
+	case "POST /push":
+		s.servePush(w, r, p)
+		return
+	case "POST /send":
+		s.serveSend(w, r, p)
+		return
 	}
 	s.refuse(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path))
 }
@@ -382,17 +399,24 @@ func notLinked() error {
 }
 
 // called returns the other core if r has the token it calls with, and notes
-// that it called.
-func (s *Service) called(r *http.Request) (Peer, bool) {
+// that it called if it was the core itself. While the link can't be read, that is
+// the error for any token, as the other core may have the right one: it is not to
+// take this one for unlinked, nor for one that it can rely on.
+func (s *Service) called(r *http.Request, itself bool) (Peer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok, _ := s.accepts(r)
-	if !ok {
-		return Peer{}, false
+	p, ok, err := s.accepts(r)
+	switch {
+	case err != nil:
+		return Peer{}, err
+	case !ok:
+		return Peer{}, notLinked()
 	}
-	s.seen = s.o.Now()
+	if itself {
+		s.heard()
+	}
 	s.run(0) // in case the link file couldn't be read when this core started
-	return p, true
+	return p, nil
 }
 
 // accepts returns the other core, and whether r has the token it calls with. A

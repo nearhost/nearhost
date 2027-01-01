@@ -27,7 +27,13 @@ type fileData struct {
 	// Copies are the records of the core this one is linked with. They are
 	// apart, so that an earlier release leaves them out.
 	Copies []copied `json:"copies,omitempty"`
-	// Applied is the digest of the other core's State that they are from.
+	// Pushes is how the pushes of this core's own records stand, by the ID of
+	// each record. Only a core that is linked keeps them, for itself and the
+	// other one to go by when this one stops.
+	Pushes map[string]pushes `json:"pushes,omitempty"`
+	// Early is what was pushed for the other core before its record came.
+	Early []early `json:"early,omitempty"`
+	// Applied is the digest of the other core's State that the copies are from.
 	Applied string `json:"applied,omitempty"`
 }
 
@@ -39,12 +45,19 @@ type Store struct {
 	now  func() time.Time
 
 	mu      sync.Mutex
-	records []Notification // this core's own, newest first
-	copies  []copied       // the other core's, newest first; see ApplyPeer
-	applied string         // the digest of the State they are from; see PeerDigest
-	blocked error          // why the file must not be written, for now
-	unsaved bool           // records holds changes the file does not
-	aside   error          // where a file that was no history went
+	records []Notification    // this core's own, newest first
+	copies  []copied          // the other core's, newest first; see ApplyPeer
+	pushes  map[string]pushes // as in the file, and those under way without a link
+	early   []early           // as in the file
+	linked  func() bool       // see isLinked; nil without a link
+	// stranded are those in pushes that an earlier run was pushing, until
+	// Service.TakeUp or Settle has dealt with them.
+	stranded map[string]bool
+	settled  bool   // nothing takes them up: see settle
+	applied  string // the digest of the State they are from; see PeerDigest
+	blocked  error  // why the file must not be written, for now
+	unsaved  bool   // records holds changes the file does not
+	aside    error  // where a file that was no history went
 
 	// unread is when each unread record that List shows was made, newest
 	// first, for Unread to count without mu. It changes with records, but for
@@ -53,6 +66,10 @@ type Store struct {
 
 	onChange func(own []string) // see OnChange
 }
+
+// writePrivate is config.WritePrivate, replaced in the one test that saves too
+// often to wait for the disk each time.
+var writePrivate = config.WritePrivate
 
 // rename is os.Rename, replaced in tests to act as a file that can't be moved.
 var rename = os.Rename
@@ -73,8 +90,10 @@ func OpenStore(path string, now func() time.Time) *Store {
 // last tried, and sets blocked while the file holds something that writing
 // would lose. The file's own records are from a core that has stopped, as this
 // one writes only what it has read, so a delivery pending there has ended: one
-// that reached no device failed. The copies are as the other core said, which
-// may still be running. The caller holds s.mu, or has the only reference to s.
+// that reached no device failed. But one in pushes may be taken up yet, if it is
+// no older than retryFor, and stays as it is for that. The copies are as the
+// other core said, which may still be running. The caller holds s.mu, or has the
+// only reference to s.
 func (s *Store) load() {
 	s.blocked = nil
 	data, err := os.ReadFile(s.path)
@@ -96,15 +115,30 @@ func (s *Store) load() {
 		return
 	}
 	for _, n := range d.Notifications {
-		if n.Reason == ReasonPending {
+		if slices.ContainsFunc(s.records, func(held Notification) bool { return held.ID == n.ID }) {
+			continue
+		}
+		p, ok := d.Pushes[n.ID]
+		under := ok && (p.Left == nil || len(p.Left) > 0)
+		p.kept, p.Unsure = true, p.Unsure || under && n.Delivered == 0
+		if under && !s.settled && s.now().Sub(n.Created) < retryFor {
+			if s.stranded == nil {
+				s.stranded = map[string]bool{}
+			}
+			s.stranded[n.ID] = true
+		} else {
+			p.Left, under = []string{}, false
+		}
+		if ok {
+			s.putPushes(n.ID, p)
+		}
+		if n.Reason == ReasonPending && !under {
 			n.Reason = ReasonPushFailed
 			if n.Delivered > 0 {
 				n.Reason = ReasonDelivered
 			}
 		}
-		if !slices.ContainsFunc(s.records, func(held Notification) bool { return held.ID == n.ID }) {
-			s.records = append(s.records, n)
-		}
+		s.records = append(s.records, n)
 	}
 	// Read late, the file's copies may be older than those there are, so the
 	// two together are from no State.
@@ -118,6 +152,7 @@ func (s *Store) load() {
 			s.copies = append(s.copies, c)
 		}
 	}
+	s.early = append(s.early, d.Early...)
 	sortNewestFirst(s.records)
 	sortCopies(s.copies)
 	s.count()
@@ -219,18 +254,19 @@ func (s *Store) commitAll(records []Notification, copies []copied) error {
 	sortCopies(copies)
 	s.records, s.copies = s.kept(records), s.keptCopies(copies)
 	s.count()
+	pushing := s.keptPushes()
 	s.unsaved = true
 	if s.blocked != nil {
 		return s.blocked
 	}
-	data, err := json.Marshal(fileData{Notifications: s.records, Copies: s.copies, Applied: s.applied})
+	data, err := json.Marshal(fileData{Notifications: s.records, Copies: s.copies, Pushes: pushing, Early: s.early, Applied: s.applied})
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	if err := config.WritePrivate(s.path, append(data, '\n')); err != nil {
+	if err := writePrivate(s.path, append(data, '\n')); err != nil {
 		return err
 	}
 	s.unsaved = false
@@ -249,10 +285,19 @@ func (s *Store) flush() error {
 // Add puts n in the history, in place of any record with its ID, such as one
 // read from a file that couldn't be read before. An error means n was not saved: List, Get and
 // Latest still have it for this run, and the caller should still send it.
-func (s *Store) Add(n Notification) error {
+func (s *Store) Add(n Notification) error { return s.add(n, false) }
+
+// add is Add. pushing says that n is about to be pushed and that it is to be
+// known where: see left.go.
+func (s *Store) add(n Notification, pushing bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.retry()
+	delete(s.pushes, n.ID)
+	delete(s.stranded, n.ID)
+	if pushing {
+		s.putPushes(n.ID, pushes{})
+	}
 	defer s.tell(n.ID)
 	others := slices.DeleteFunc(slices.Clone(s.records), func(held Notification) bool { return held.ID == n.ID })
 	return s.commit(append([]Notification{n}, others...))

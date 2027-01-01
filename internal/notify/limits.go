@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"math"
 	"time"
 
 	"github.com/nearhost/nearhost/internal/report"
@@ -23,6 +24,12 @@ func RetryAfter(err error) int {
 	}
 	seconds, _ := m.Data["seconds"].(int)
 	return max(seconds, 1)
+}
+
+// overLimit is the error for a notification that has to wait for so long.
+func overLimit(left time.Duration) error {
+	seconds := int(math.Ceil(left.Seconds()))
+	return report.Errorf(report.NotifyLimited, "Too many notifications in 5 minutes; try again in %d s.", seconds).With("seconds", seconds)
 }
 
 // sender is what a limit counts by: one app of a source, or all of it.

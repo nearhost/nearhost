@@ -23,7 +23,6 @@ import (
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
-	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -65,7 +64,8 @@ type Settings struct {
 
 // PushDevice is what is held for one paired device.
 type PushDevice struct {
-	DeviceID  string        `json:"-"`             // devices.Device.ID
+	DeviceID  string        `json:"-"` // devices.Device.ID
+	name      string        // what both cores call it: see Service.subscribed
 	Sub       *Subscription `json:"sub,omitempty"` // nil when it takes no pushes
 	Key       string        `json:"key,omitempty"` // the public key Sub was made for
 	Settings  Settings      `json:"settings"`
@@ -270,7 +270,7 @@ func (s *PushStore) save(d pushData) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	if err := config.WritePrivate(s.path, append(data, '\n')); err != nil {
+	if err := writePrivate(s.path, append(data, '\n')); err != nil {
 		return err
 	}
 	was := s.data

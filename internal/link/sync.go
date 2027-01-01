@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -24,7 +25,8 @@ import (
 // other's as that one last gave it. A core learns from a digest whether the
 // other's State has changed, and then takes it again whole, so catching up
 // after an outage is the same as any other change. A new record is sent at once
-// besides, as the list and the pushes depend on it.
+// besides, as the list and the pushes depend on it, and nothing that the rest
+// takes its time for holds it up: this core may be about to die.
 
 // syncEvery is how often a core asks the other whether anything has changed.
 // A change here is told without waiting for it. Tests shorten it.
@@ -64,12 +66,15 @@ type State struct {
 	// Machines are the sender's own machine, then its servers as its config
 	// lists them: names go by that order (see Names).
 	Machines []Machine                    `json:"machines,omitempty"`
-	Records  []notify.Notification        `json:"records,omitempty"` // its own only, newest first
+	Records  []notify.Shared              `json:"records,omitempty"` // its own only, newest first
 	Devices  map[string]notify.PushDevice `json:"devices,omitempty"` // its own only, by device ID
 	Tokens   []notify.TokenHash           `json:"tokens,omitempty"`  // its own only
 	Read     []string                     `json:"read,omitempty"`    // the receiver's records that are read here
 	Pushed   map[string]int               `json:"pushed,omitempty"`  // the receiver's records pushed here, and to how many devices
-	Gone     []notify.GoneSub             `json:"gone,omitempty"`    // the receiver's subscriptions that ended here
+	// Reached is the devices that are known here to have each of the receiver's
+	// records, but for those that the receiver names itself.
+	Reached map[string][]string `json:"reached,omitempty"`
+	Gone    []notify.GoneSub    `json:"gone,omitempty"` // the receiver's subscriptions that ended here
 }
 
 // digestOf is the digest of a State, from the bytes it is sent as. So a core
@@ -115,8 +120,7 @@ func encodeState(st State, limit int) ([]byte, error) {
 // decodeState reads a State of the core p. One that isn't valid is refused
 // whole, with an error that quotes nothing of it. A field that isn't known is
 // ignored, and so is a record that isn't p's own.
-func decodeState(p Peer, body []byte) (State, error) {
-	var st State
+func decodeState(p Peer, body []byte) (st State, err error) {
 	if json.Unmarshal(body, &st) != nil {
 		return State{}, errors.New("it is not JSON of the form this release knows")
 	}
@@ -136,13 +140,11 @@ func decodeState(p Peer, body []byte) (State, error) {
 			return State{}, errors.New("a machine has too many host keys, or one that is too long")
 		}
 	}
-	st.Records = slices.DeleteFunc(st.Records, func(n notify.Notification) bool { return n.Core != p.Core })
+	st.Records = slices.DeleteFunc(st.Records, func(n notify.Shared) bool { return n.Core != p.Core })
 	for i, n := range st.Records {
-		n, err := notify.CleanCopy(n)
-		if err != nil {
+		if st.Records[i], err = notify.CleanShared(n); err != nil {
 			return State{}, err
 		}
-		st.Records[i] = n
 	}
 	for id, d := range st.Devices {
 		if id == "" || long(id) {
@@ -163,9 +165,8 @@ func decodeState(p Peer, body []byte) (State, error) {
 
 // work is what waits for the loop.
 type work struct {
-	records []string // this core's own that are new or changed, by ID
-	changed bool     // something else that the other core is told
-	ask     bool     // the other core has changed
+	changed bool // something that the other core is told, besides records
+	ask     bool // the other core has changed
 }
 
 // Start begins to keep this core and the other in step, for as long as they
@@ -175,6 +176,10 @@ type work struct {
 // that could be had later. Without a link it isn't called, and nothing runs.
 // What is still held of another core then goes, as when link.json was deleted
 // by hand.
+//
+// What this core was pushing when it last stopped goes on once the other one has
+// been asked what it pushed meanwhile. With a link that can't be read it goes on
+// at once, and with none it has ended.
 func (s *Service) Start(machines func(context.Context) ([]Machine, error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -184,6 +189,7 @@ func (s *Service) Start(machines func(context.Context) ([]Machine, error)) {
 	_, linked, err := s.o.File.Peer()
 	switch {
 	case err != nil:
+		s.o.Notes.TakeUp()
 	case linked:
 		s.run(0)
 	default:
@@ -192,8 +198,9 @@ func (s *Service) Start(machines func(context.Context) ([]Machine, error)) {
 	}
 }
 
-// run starts the loop, unless it runs already or Start hasn't been called. The
-// other core is first asked after delay. The caller holds s.mu.
+// run starts the loop, and what sends the records beside it, unless it runs
+// already or Start hasn't been called. The other core is first asked after
+// delay. The caller holds s.mu.
 func (s *Service) run(delay time.Duration) {
 	s.workMu.Lock()
 	defer s.workMu.Unlock()
@@ -209,7 +216,10 @@ func (s *Service) run(delay time.Duration) {
 		if earlier != nil {
 			<-earlier
 		}
+		var records sync.WaitGroup
+		records.Go(func() { s.sendRecords(ctx) })
 		s.loop(ctx, delay)
+		records.Wait()
 	})
 }
 
@@ -220,7 +230,7 @@ func (s *Service) halt() {
 	defer s.workMu.Unlock()
 	if s.stopLoop != nil {
 		s.stopLoop()
-		s.stopLoop, s.waiting = nil, work{}
+		s.stopLoop, s.waiting, s.unsent = nil, work{}, nil
 	}
 }
 
@@ -245,16 +255,87 @@ func (s *Service) changed() { s.wake(func(w *work) { w.changed = true }) }
 // recordsChanged notes that this core's own records with ids are new or have
 // changed, or with none that something else has in the history.
 func (s *Service) recordsChanged(ids []string) {
-	s.wake(func(w *work) {
+	if len(ids) == 0 {
+		s.changed()
+		return
+	}
+	s.workMu.Lock()
+	defer s.workMu.Unlock()
+	if s.stopLoop == nil {
+		return
+	}
+	for _, id := range ids {
+		if len(s.unsent) <= maxSingly && !slices.Contains(s.unsent, id) {
+			s.unsent = append(s.unsent, id)
+		}
+	}
+	select {
+	case s.toSend <- struct{}{}:
+	default: // what sends them has yet to take what waits
+	}
+}
+
+// sendRecords sends the other core this core's own records that are new or
+// changed, as they are by then, one after another until ctx ends.
+func (s *Service) sendRecords(ctx context.Context) {
+	for {
+		// What waits is looked at first: the loop before this one may have
+		// taken the word of it.
+		s.workMu.Lock()
+		if ctx.Err() != nil { // what waits is for the next link's
+			s.workMu.Unlock()
+			return
+		}
+		ids := s.unsent
+		s.unsent = nil
+		s.workMu.Unlock()
 		if len(ids) == 0 {
-			w.changed = true
-		}
-		for _, id := range ids {
-			if len(w.records) <= maxSingly && !slices.Contains(w.records, id) {
-				w.records = append(w.records, id)
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.toSend:
 			}
+			continue
 		}
-	})
+		if len(ids) > maxSingly {
+			s.wake(func(w *work) { w.ask = true })
+			continue
+		}
+		if err := s.send(ctx, ids); err != nil && ctx.Err() == nil {
+			s.failed(err)
+		}
+	}
+}
+
+// send is sendRecords for the records with ids. One that the other core doesn't
+// take keeps it from none of the rest, and is left to the State, as all are while
+// that core can't be reached.
+func (s *Service) send(ctx context.Context, ids []string) error {
+	p, linked, err := s.o.File.Peer()
+	if err != nil || !linked {
+		return err
+	}
+	c, err := NewClient(p)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		own := s.o.Store.Shared(s.o.Core)
+		i := slices.IndexFunc(own, func(n notify.Shared) bool { return n.ID == id })
+		if i < 0 {
+			continue
+		}
+		err := c.Call(ctx, http.MethodPost, Prefix+"/record", recordBody{Record: own[i]}, nil)
+		s.noteCall(ctx, p, err)
+		if err != nil {
+			if ctx.Err() != nil || report.From(err).Code == report.LinkUnreachable {
+				return err
+			}
+			s.failed(err)
+			s.changed()
+		}
+	}
+	return nil
 }
 
 // ConfigChanged notes that the config has changed, and with it perhaps the
@@ -264,8 +345,8 @@ func (s *Service) ConfigChanged() {
 	s.changed()
 }
 
-// loop keeps the two cores in step until ctx ends. It alone calls the other
-// core for that, so there is one call at a time.
+// loop keeps the two cores in step until ctx ends. But for new records, it alone
+// calls the other core for that, so there is one call at a time.
 func (s *Service) loop(ctx context.Context, delay time.Duration) {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -292,6 +373,13 @@ func (s *Service) loop(ctx context.Context, delay time.Duration) {
 		if told, err = s.round(ctx, w, told); err != nil && ctx.Err() == nil {
 			s.failed(err)
 		}
+		if due && ctx.Err() == nil {
+			// The other core has said what it pushed, or didn't answer.
+			s.o.Notes.TakeUp()
+			if s.checked() >= missedToAdopt {
+				s.o.Notes.AdoptPending()
+			}
+		}
 	}
 }
 
@@ -305,8 +393,7 @@ func (s *Service) failed(err error) {
 	s.log(report.Warnf(m.Code, "Nearhost couldn't share notifications with the other core.").Because("%s", err).Wrap(err))
 }
 
-// round deals with w. A record that the other core doesn't take keeps it from
-// nothing else, and is left to the State. told is the digest the other core was
+// round deals with w. told is the digest the other core was
 // last told, and what it returns is the one it is told now.
 func (s *Service) round(ctx context.Context, w work, told string) (string, error) {
 	p, linked, err := s.o.File.Peer()
@@ -317,59 +404,30 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	if err != nil {
 		return told, err
 	}
-	if len(w.records) > maxSingly {
-		w.records, w.ask = nil, true
-	}
-	if len(w.records) > 0 {
-		own := map[string]notify.Notification{}
-		for _, n := range s.o.Store.Owned(s.o.Core) {
-			own[n.ID] = n
-		}
-		for _, id := range w.records {
-			n, ok := own[id]
-			if !ok {
-				continue
-			}
-			if err := c.Call(ctx, http.MethodPost, Prefix+"/record", recordBody{Record: n}, nil); err != nil {
-				if ctx.Err() != nil || report.From(err).Code == report.LinkUnreachable {
-					return told, err
-				}
-				s.failed(err)
-				w.changed = true
-				continue
-			}
-			s.answered(p)
-		}
-	}
 	if !w.ask && !w.changed {
 		return told, nil
 	}
 	s.refreshMachines(ctx)
 	_, digest, err := s.state(ctx)
 	if err != nil {
+		if w.ask {
+			s.ping(ctx, c, p) // whether the other core is there is to be known all the same
+		}
 		return told, err
 	}
 	if !w.ask && digest == told {
 		return told, nil
 	}
 	var out helloAnswer
-	if err := c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest}, &out); err != nil {
+	err = c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest}, &out)
+	if err == nil && out.Core != p.Core {
+		err = anotherCore(p)
+	}
+	s.noteCall(ctx, p, err)
+	if err != nil {
 		return "", err
 	}
-	if out.Core != p.Core {
-		return "", report.Errorf(report.LinkRefused, "What answers at the address of %s is another core.", p.Machine)
-	}
-	s.answered(p)
 	return digest, s.catchUp(ctx, c, p, out)
-}
-
-// answered notes that p has answered.
-func (s *Service) answered(p Peer) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.still(p) {
-		s.seen = s.o.Now()
-	}
 }
 
 // still reports whether p is the core this one is linked with yet, by the same
@@ -467,7 +525,7 @@ func (s *Service) apply(ctx context.Context, p Peer, body []byte, said string, c
 	}
 	errs := []error{
 		s.o.Notes.ApplyPeer(p.Core, st.Records, digest),
-		s.o.Notes.ApplyOwn(st.Read, st.Pushed),
+		s.o.Notes.ApplyOwn(st.Read, st.Pushed, st.Reached),
 		s.o.Push.SetPeer(st.Devices, digest),
 		s.o.Tokens.SetPeer(st.Tokens, digest),
 	}
@@ -501,7 +559,7 @@ func (s *Service) state(ctx context.Context) (body []byte, digest string, err er
 	if err != nil {
 		return nil, "", err
 	}
-	st := State{Machines: s.ownMachines(ctx), Records: s.o.Store.Owned(s.o.Core)}
+	st := State{Machines: s.ownMachines(ctx), Records: s.o.Store.Shared(s.o.Core)}
 	if st.PushKey, st.Devices, st.Gone, err = s.o.Push.Own(paired); err != nil {
 		return nil, "", err
 	}
@@ -509,6 +567,7 @@ func (s *Service) state(ctx context.Context) (body []byte, digest string, err er
 		return nil, "", err
 	}
 	st.Read, st.Pushed = s.o.Store.ReadAndPushed()
+	st.Reached = s.o.Store.Reached()
 	if body, err = encodeState(st, maxAnswer); err != nil {
 		return nil, "", err
 	}
@@ -597,42 +656,44 @@ func (s *Service) KeysDiffer(p Peer) bool {
 }
 
 type helloBody struct {
-	Digest string `json:"digest"` // of the caller's State
+	Digest string `json:"digest"` // of the caller's State; "" only asks whether the core is there
 }
 
 type helloAnswer struct {
-	Digest  string `json:"digest"` // of the answering core's State
+	Digest  string `json:"digest"` // of the answering core's State; "" when it was given none
 	Core    string `json:"core"`
 	Machine string `json:"machine,omitempty"`
 }
 
 type recordBody struct {
-	Record notify.Notification `json:"record"`
+	Record notify.Shared `json:"record"`
 }
 
 // serveHello answers whether this core has changed, and has the loop ask the
 // other one in turn when its digest is a new one. p is the other core.
 func (s *Service) serveHello(w http.ResponseWriter, r *http.Request, p Peer) {
 	var in helloBody
-	if json.NewDecoder(r.Body).Decode(&in) != nil || in.Digest == "" {
+	if json.NewDecoder(r.Body).Decode(&in) != nil {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
 		return
 	}
-	_, digest, err := s.state(s.running)
-	if err != nil {
-		s.refuse(w, err)
-		return
+	out := helloAnswer{Core: s.o.Core}
+	if in.Digest != "" {
+		var err error
+		if _, out.Digest, err = s.state(s.running); err != nil {
+			s.refuse(w, err)
+			return
+		}
+		named := s.namedBy(s.running, p)
+		s.mu.Lock()
+		// One that could not be applied is tried again every syncEvery, and not
+		// each time the other core says so: two that can't would never rest.
+		ask := in.Digest != s.failedOn && s.needs(p, named, in.Digest)
+		s.mu.Unlock()
+		if ask {
+			s.wake(func(w *work) { w.ask = true })
+		}
 	}
-	named := s.namedBy(s.running, p)
-	s.mu.Lock()
-	// One that could not be applied is tried again every syncEvery, and not
-	// each time the other core says so: two that can't would never rest.
-	ask := in.Digest != s.failedOn && s.needs(p, named, in.Digest)
-	s.mu.Unlock()
-	if ask {
-		s.wake(func(w *work) { w.ask = true })
-	}
-	out := helloAnswer{Digest: digest, Core: s.o.Core}
 	if self, err := s.o.Self(); err == nil {
 		out.Machine = self.Machine
 	}
@@ -658,7 +719,7 @@ func (s *Service) serveRecord(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the body is not a record of the core that calls"))
 		return
 	}
-	n, err := notify.CleanCopy(in.Record)
+	n, err := notify.CleanShared(in.Record)
 	if err != nil {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the record can't be used: %s", err))
 		return

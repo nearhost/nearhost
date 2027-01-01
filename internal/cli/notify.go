@@ -25,6 +25,8 @@ import (
 
 	"github.com/nearhost/nearhost/internal/agentapi"
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/hostname"
+	"github.com/nearhost/nearhost/internal/link"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/transport"
@@ -87,7 +89,9 @@ time, and for all it writes. In a loop that reads its own standard input, add
 
 It sends to a Nearhost on this machine, its own or one connected to it over
 SSH, taking one that can push first, its own among those, and tries the next
-when one can't push. NEARHOST_SOCKET names the only one to use.
+when one can't push. When this machine's own doesn't answer, it sends to the one
+that is linked with it too, after the others. NEARHOST_SOCKET names the only one
+to use.
 
 It exits 0 once a Nearhost has listed the notification, with a warning when
 nothing was pushed, unless its priority is low, and 1 when none took it. With
@@ -127,11 +131,12 @@ func runNotifySend(cmd *cobra.Command, f notifyFlags, args []string) error {
 		return err
 	}
 	ctx := orBackground(cmd.Context())
-	cores, err := notifyCores(ctx)
+	paths, err := notifyPaths()
 	if err != nil {
 		return err
 	}
-	to, result, err := sendNotification(ctx, cores, in)
+	cores, heard, none := notifyCores(ctx, paths)
+	to, result, err := sendNotification(ctx, cores, none, !mayUseLink(heard), in)
 	if err != nil {
 		return err
 	}
@@ -398,13 +403,11 @@ func notifyPaths() ([]string, error) {
 
 // notifyCores is the Nearhosts that answer and take notifications, the one to
 // try first at the front: those that can push before the rest, and this
-// machine's own first among each. With none, it is the error to report.
-func notifyCores(ctx context.Context) ([]*notifyCore, error) {
-	paths, err := notifyPaths()
-	if err != nil {
-		return nil, err
-	}
+// machine's own first among each. With none, none is the error to report. heard
+// is every one at paths that gave any answer, a refusal too.
+func notifyCores(ctx context.Context, paths []string) (cores, heard []*notifyCore, none error) {
 	answered := make([]*notifyCore, len(paths))
+	anything := make([]*notifyCore, len(paths))
 	refused := make([]*report.Message, len(paths))
 	var wg sync.WaitGroup
 	for i, path := range paths {
@@ -414,6 +417,9 @@ func notifyCores(ctx context.Context) ([]*notifyCore, error) {
 		}
 		wg.Go(func() {
 			status, _, body, err := c.call(ctx, notifyHelloLimit, http.MethodGet, "/v1", nil)
+			if status != 0 {
+				anything[i] = c
+			}
 			switch {
 			case err != nil:
 			case status == http.StatusUnauthorized:
@@ -424,8 +430,8 @@ func notifyCores(ctx context.Context) ([]*notifyCore, error) {
 		})
 	}
 	wg.Wait()
+	heard = slices.DeleteFunc(anything, func(c *notifyCore) bool { return c == nil })
 
-	var cores []*notifyCore
 	var lacking []string
 	for _, c := range answered {
 		switch {
@@ -441,23 +447,67 @@ func notifyCores(ctx context.Context) ([]*notifyCore, error) {
 			return cmp.Or(falseFirst(!a.hello.Push, !b.hello.Push), falseFirst(!a.own(), !b.own()),
 				cmp.Compare(a.name(), b.name()))
 		})
-		return cores, nil
+		return cores, heard, nil
 	}
 	if len(lacking) > 0 {
-		return nil, report.Errorf(report.CoreAPIMismatch, "Nearhost on %s doesn't support notifications yet.", strings.Join(lacking, ", ")).
+		return nil, heard, report.Errorf(report.CoreAPIMismatch, "Nearhost on %s doesn't support notifications yet.", strings.Join(lacking, ", ")).
 			Then("Update Nearhost there, then send it again.")
 	}
 	// A token that is refused is worth saying only when no other answers.
 	for _, m := range refused {
 		if m != nil {
-			return nil, m
+			return nil, heard, m
 		}
 	}
 	m := coreNotRunning(nil)
 	if path := os.Getenv("NEARHOST_SOCKET"); path != "" {
 		m.Because("Nothing answers on NEARHOST_SOCKET (%s). Unset it to look in ~/%s.", printable(path), transport.AgentDir)
 	}
-	return nil, m
+	return nil, heard, m
+}
+
+// mayUseLink reports whether a notification may go to the core that this
+// machine's own is linked with, when heard are those that gave any answer: only
+// when its own gave none.
+func mayUseLink(heard []*notifyCore) bool {
+	if slices.ContainsFunc(heard, (*notifyCore).own) {
+		return false
+	}
+	if len(heard) == 0 {
+		return true
+	}
+	// One that refused the call didn't say whose it is, but its socket does.
+	// Without a link there is no need to know, nor to make the ID.
+	if _, linked, err := linkedPeer(); err != nil || !linked {
+		return true
+	}
+	id, err := config.InstallID()
+	home, homeErr := os.UserHomeDir()
+	if err != nil || homeErr != nil {
+		return true
+	}
+	return !slices.ContainsFunc(heard, func(c *notifyCore) bool { return c.path == agentSocket(home, id) })
+}
+
+// linkedPeer is the core that this machine's own is linked with, as that one
+// left it in link.json.
+func linkedPeer() (p link.Peer, linked bool, err error) {
+	path, err := config.LinkPath()
+	if err != nil {
+		return link.Peer{}, false, err
+	}
+	return link.OpenFile(path).Peer()
+}
+
+// sendThroughLink gives in to p, a linked core, as its own core would name this
+// machine.
+func sendThroughLink(ctx context.Context, p link.Peer, in notify.Input) (notify.Result, error) {
+	c, err := link.NewClient(p)
+	if err != nil {
+		return notify.Result{}, err
+	}
+	host, _ := osHostname() // without a name p takes it for its own core's machine
+	return c.Send(ctx, hostname.Short(host), in)
 }
 
 // falseFirst orders false before true.
@@ -476,8 +526,12 @@ func falseFirst(a, b bool) int {
 // same ID, so that a core that has it does not alert twice; one that did not
 // answer may still send it, and a second alert beats none. It returns the
 // best answer and who gave it: a core that listed it beats ones that didn't
-// take it. With none it returns the error to report.
-func sendNotification(ctx context.Context, cores []*notifyCore, in notify.Input) (*notifyCore, notify.Result, error) {
+// take it. With none it returns the error to report, which is none when there
+// are no cores.
+//
+// Unless ownAnswers, or once this machine's own gives no answer to the send, the
+// core linked with that one is tried last, if NEARHOST_SOCKET names no other.
+func sendNotification(ctx context.Context, cores []*notifyCore, none error, ownAnswers bool, in notify.Input) (*notifyCore, notify.Result, error) {
 	data, err := json.Marshal(in)
 	if err != nil {
 		return nil, notify.Result{}, err
@@ -487,13 +541,17 @@ func sendNotification(ctx context.Context, cores []*notifyCore, in notify.Input)
 		listed   notify.Result
 		failures []string
 		cause    error
+		limited  error // a core had too many, which the linked one may not have had
 	)
+	throughLink := func() bool { return !ownAnswers && os.Getenv("NEARHOST_SOCKET") == "" }
+cores:
 	for _, c := range cores {
 		status, header, body, err := c.call(ctx, notifySendLimit, http.MethodPost, "/v1/notifications", data)
 		var result notify.Result
 		switch {
 		case err != nil:
 			cause = err
+			ownAnswers = ownAnswers && !c.own()
 			failures = append(failures, fmt.Sprintf("Nearhost on %s didn't answer; it may still send it.", c.name()))
 		case status == http.StatusOK && json.Unmarshal(body, &result) == nil && result.ID != "":
 			switch {
@@ -507,10 +565,15 @@ func sendNotification(ctx context.Context, cores []*notifyCore, in notify.Input)
 			problem := problemIn(body)
 			// Another would be given the same mistake, or the same flood.
 			if status == http.StatusBadRequest || status == http.StatusTooManyRequests {
+				refused := refusal(c, status, header, problem)
+				if status == http.StatusTooManyRequests && throughLink() {
+					limited = refused
+					break cores
+				}
 				if listedBy != nil {
 					return listedBy, listed, nil
 				}
-				return nil, notify.Result{}, refusal(c, status, header, problem)
+				return nil, notify.Result{}, refused
 			}
 			said := fmt.Sprintf("it answered %d.", status)
 			if problem != nil {
@@ -519,11 +582,40 @@ func sendNotification(ctx context.Context, cores []*notifyCore, in notify.Input)
 			failures = append(failures, fmt.Sprintf("Nearhost on %s: %s", c.name(), said))
 		}
 	}
+	tried := len(cores) > 0
+	if throughLink() {
+		p, linked, err := linkedPeer()
+		switch {
+		case err != nil:
+			failures = append(failures, report.From(err).Title)
+		case linked:
+			to := &notifyCore{hello: notifyHello{Machine: p.Machine}}
+			result, err := sendThroughLink(ctx, p, in)
+			switch m := report.From(err); {
+			case err == nil && (listedBy == nil || result.Delivered > 0 || result.Reason == notify.ReasonPending):
+				return to, result, nil
+			case err == nil, listedBy != nil:
+			case m.Code == report.NotifyInvalid, m.Code == report.NotifyLimited:
+				return nil, notify.Result{}, m
+			default:
+				tried = true
+				failures = append(failures, fmt.Sprintf("Nearhost on %s, which is linked with this machine's: %s", to.name(), printable(m.Title)))
+			}
+		}
+	}
 	if listedBy != nil {
 		return listedBy, listed, nil
 	}
+	if limited != nil {
+		return nil, notify.Result{}, limited
+	}
 	m := coreNotRunning(cause)
-	m.Title = "No Nearhost took the notification."
+	if none != nil {
+		m = report.From(none)
+	}
+	if tried && m.Code == report.CoreNotRunning {
+		m.Title = "No Nearhost took the notification."
+	}
 	for _, f := range failures {
 		m.Because("%s", f)
 	}

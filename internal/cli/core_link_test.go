@@ -437,7 +437,7 @@ func TestReadOnTheOtherCoreIsPublished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := notes.ApplyOwn([]string{r.ID}, nil); err != nil {
+	if err := notes.ApplyOwn([]string{r.ID}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	select {

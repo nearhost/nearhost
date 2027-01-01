@@ -82,6 +82,7 @@ func (p *fakePusher) times() []time.Duration {
 type world struct {
 	*Service
 	t         *testing.T
+	core      string
 	store     *Store
 	push      *PushStore
 	storePath string
@@ -102,8 +103,13 @@ type world struct {
 // called in a synctest bubble, whose clock it uses, and is closed at the end.
 func newWorld(t *testing.T, devices ...string) *world {
 	t.Helper()
+	return newWorldOf(t, "core-1", devices...)
+}
+
+func newWorldOf(t *testing.T, core string, devices ...string) *world {
+	t.Helper()
 	dir := t.TempDir()
-	w := &world{t: t, pushPath: filepath.Join(dir, "push.json"), networked: true, paired: devices, pusher: &fakePusher{began: time.Now()}}
+	w := &world{t: t, core: core, pushPath: filepath.Join(dir, "push.json"), networked: true, paired: devices, pusher: &fakePusher{began: time.Now()}}
 	w.storePath = filepath.Join(dir, "notifications.json")
 	w.push = OpenPushStore(w.pushPath, time.Now)
 	for _, d := range devices {
@@ -119,7 +125,7 @@ func (w *world) open() {
 	w.store = OpenStore(w.storePath, time.Now)
 	w.push = OpenPushStore(w.pushPath, time.Now)
 	w.Service = New(Options{
-		Store: w.store, Push: w.push, Pusher: w.pusher, Core: "core-1", Now: time.Now,
+		Store: w.store, Push: w.push, Pusher: w.pusher, Core: w.core, Now: time.Now,
 		Paired: func() ([]string, error) {
 			w.mu.Lock()
 			paired, err, lookUp := slices.Clone(w.paired), w.pairedErr, w.lookUp

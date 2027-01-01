@@ -1411,6 +1411,12 @@
       "summary": "A token that sends notifications was made on the other core, which alone can remove it."
     },
     {
+      "code": "link.no-device",
+      "level": "error",
+      "status": 404,
+      "summary": "The other core asked this one to push to an address that no device here takes pushes at, so it was not called."
+    },
+    {
       "code": "doctor.not-checked",
       "level": "info",
       "summary": "nearhost doctor could not run a check, and says what it did not check."
