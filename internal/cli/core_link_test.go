@@ -1,0 +1,323 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/control"
+	"github.com/nearhost/nearhost/internal/devices"
+	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/firewall"
+	"github.com/nearhost/nearhost/internal/link"
+	"github.com/nearhost/nearhost/internal/notify"
+	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/testutil"
+)
+
+// A core that doesn't listen on the network gives no link and joins none, for
+// the reasons it gives no pairing code.
+func TestLinkRefusesWhileNotListening(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	t.Setenv("XDG_CONFIG_HOME", testutil.TempDir(t, "nh"))
+	eng := new(atomic.Pointer[engine.Engine])
+	notes, _, err := openNotifications(false, eng, new(atomic.Pointer[devices.Store]), control.NewHub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(notes.Close)
+	o := &coreOps{notes: notes}
+	want := func(what string, code report.Code, says string) {
+		t.Helper()
+		_, made := o.NewLinkCode()
+		_, joined := o.JoinLink(context.Background(), "https://nearhost.mini.example.dev/link#K7Q2MFXD")
+		for name, err := range map[string]error{"NewLinkCode": made, "JoinLink": joined} {
+			if m, ok := report.As(err); !ok || m.Code != code || !strings.Contains(m.Error(), says) {
+				t.Errorf("%s, %s = %v, want %s saying %q", what, name, err, code, says)
+			}
+		}
+	}
+	want("starting", report.NetworkNotListening, "doesn't listen")
+	eng.Store(engine.New(&config.Config{}, engine.Options{WebPort: 6327}))
+	want("not networked", report.NetworkOff, "can't be linked")
+	networked := &config.Config{Network: &config.Network{Domain: "lab.example.dev", Certificates: "ca"}}
+	eng.Store(engine.New(networked, engine.Options{WebPort: 6327, Firewall: func() bool { return false }}))
+	want("behind a firewall", report.NetworkNotListening, "waiting for the firewall rule")
+	if info, err := o.LinkInfo(); err != nil || info.Linked {
+		t.Errorf("LinkInfo = %+v, %v, want no link", info, err)
+	}
+}
+
+// On a core that joined another, a device hears that its pushes come through
+// that one, until it asks for them here too.
+func TestPushOnACoreThatJoined(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	t.Setenv("XDG_CONFIG_HOME", testutil.TempDir(t, "nh"))
+	store, err := openDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pair(store.NewPairCode().Code, "iPad", "192.168.77.9"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := list[0].ID
+	path, err := config.LinkPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := link.OpenFile(path).Save(link.Peer{Core: "c", Machine: "leto", URL: "https://nearhost.lab.example.dev", Token: "s3cret", Joined: true}); err != nil {
+		t.Fatal(err)
+	}
+	notes, _, err := openNotifications(true, new(atomic.Pointer[engine.Engine]), new(atomic.Pointer[devices.Store]), control.NewHub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(notes.Close)
+	o := &coreOps{devices: store, notes: notes}
+	if info, err := o.PushInfo(id); err != nil || info.Through != "leto" {
+		t.Errorf("PushInfo = %+v, %v, want it through leto", info, err)
+	}
+	sub := testSubscription(t, "https://web.push.apple.com/secret")
+	if m, ok := report.As(o.SubscribePush(id, sub, false)); !ok || m.Code != report.NotifyThroughLink {
+		t.Errorf("SubscribePush = %v, want %s", m, report.NotifyThroughLink)
+	}
+	if err := o.SubscribePush(id, sub, true); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := o.PushInfo(id); err != nil || info.Through != "" || info.Endpoint != sub.Endpoint {
+		t.Errorf("PushInfo once asked for = %+v, %v", info, err)
+	}
+	if err := o.SubscribePush(id, sub, false); err != nil {
+		t.Errorf("a renewal: %v", err)
+	}
+}
+
+// A link file that is damaged keeps an app from its settings no more than it
+// must: only subscribing waits for it.
+func TestDamagedLinkFile(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	t.Setenv("XDG_CONFIG_HOME", testutil.TempDir(t, "nh"))
+	path, err := config.LinkPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notes, _, err := openNotifications(true, new(atomic.Pointer[engine.Engine]), new(atomic.Pointer[devices.Store]), control.NewHub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(notes.Close)
+	o := &coreOps{notes: notes}
+	if info, err := o.PushInfo("ipad"); err != nil || info.PublicKey == "" || info.Through != "" {
+		t.Errorf("PushInfo = %+v, %v", info, err)
+	}
+	info, err := o.LinkInfo()
+	if err != nil || info.Linked || !strings.Contains(info.Problem, "nearhost unlink") || strings.Contains(info.Problem, "broken") {
+		t.Errorf("LinkInfo = %+v, %v, want a problem", info, err)
+	}
+	err = o.SubscribePush("ipad", testSubscription(t, "https://web.push.apple.com/secret"), false)
+	if m, ok := report.As(err); !ok || m.Code != report.LinkFile {
+		t.Errorf("SubscribePush = %v, want %s", err, report.LinkFile)
+	}
+}
+
+// What the link logs goes where the core's other messages do.
+func TestLinkLogsToTheCore(t *testing.T) {
+	eng := engine.New(&config.Config{}, engine.Options{})
+	events, stop := eng.Events().Subscribe(4)
+	defer stop()
+	at := new(atomic.Pointer[engine.Engine])
+	at.Store(eng)
+	linkLog(at)(report.Errorf(report.CAUnreadable, "No root."))
+	select {
+	case e := <-events:
+		if e.Report == nil || e.Report.Code != report.CAUnreadable || e.Message != "No root." {
+			t.Errorf("the event is %+v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("nothing was logged")
+	}
+}
+
+// A running core links with another, as the first one and as the one that
+// joins, and says nothing secret of it.
+func TestCoreLinks(t *testing.T) {
+	fakeFirewall(t)
+	if _, err := netshRun(firewall.AddCommand(firewallTestExe)...); err != nil {
+		t.Fatal(err)
+	}
+	u := newUpRun(t, &config.Config{
+		Projects: []config.Project{localProject("web", testutil.Upstream(t, "web"), true)},
+		Network:  &config.Network{Domain: "lab.example.dev", Certificates: "ca"},
+	})
+	u.noHosts = true
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	u.start()
+	u.waitFor("Serving until interrupted")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := u.control()
+
+	// mini is a core on loopback. Its server's certificate is its own root.
+	other := notify.OpenPushStore(filepath.Join(t.TempDir(), "push.json"), time.Now)
+	public, private, err := other.Keys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const miniToken = "s3cret-from-mini"
+	var joined atomic.Pointer[map[string]string]
+	var unlinked atomic.Int32
+	var rootPEM []byte
+	mini := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/link/v1/root":
+			w.Write(rootPEM)
+		case "POST /api/link/v1/join":
+			var in map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				t.Error(err)
+			}
+			joined.Store(&in)
+			json.NewEncoder(w).Encode(map[string]any{"core": "core-mini", "machine": "mini", "token": miniToken,
+				"vapid": map[string]string{"public": public, "private": private}})
+		case "POST /api/link/v1/unlink":
+			if r.Header.Get("Authorization") == "Bearer "+miniToken {
+				unlinked.Add(1)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(mini.Close)
+	rootPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: mini.Certificate().Raw})
+	print := sha256.Sum256(mini.Certificate().Raw)
+
+	if info, err := c.LinkInfo(ctx); err != nil || info.Linked {
+		t.Fatalf("LinkInfo at first = %+v, %v", info, err)
+	}
+	_, err = c.Unlink(ctx)
+	if m, ok := report.As(err); !ok || m.Code != report.LinkNone {
+		t.Errorf("Unlink with no link = %v", err)
+	}
+
+	secrets := []string{miniToken, private}
+	quiet := func(what string, v any) {
+		t.Helper()
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range secrets {
+			if bytes.Contains(data, []byte(s)) {
+				t.Errorf("%s holds a secret: %s", what, data)
+			}
+		}
+	}
+	state := func() control.LinkInfo {
+		t.Helper()
+		info, err := c.LinkInfo(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := c.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quiet("GET /v1/link", info)
+		quiet("status", st)
+		return info
+	}
+
+	// This core joins mini.
+	info, err := c.JoinLink(ctx, mini.URL+"/link#K7Q2MFXD."+hex.EncodeToString(print[:]))
+	if err != nil || !info.Linked || info.Machine != "mini" || info.URL != mini.URL || !info.Joined || info.LastSeen.IsZero() {
+		t.Fatalf("JoinLink = %+v, %v", info, err)
+	}
+	sent := *joined.Load()
+	secrets = append(secrets, sent["token"])
+	if sent["code"] != "K7Q2MFXD" || sent["core"] == "" || sent["url"] != "https://nearhost.lab.example.dev:"+strconv.Itoa(u.webPort) || !strings.Contains(sent["root"], "BEGIN CERTIFICATE") || sent["token"] == "" {
+		t.Errorf("mini was sent the wrong things: url %s, core %s", sent["url"], sent["core"])
+	}
+	if got := state(); !got.Linked || got.Machine != "mini" {
+		t.Errorf("LinkInfo = %+v, want mini", got)
+	}
+	if told, err := c.Unlink(ctx); err != nil || !told || unlinked.Load() != 1 {
+		t.Errorf("Unlink = %v, %v, and mini was told %d times", told, err, unlinked.Load())
+	}
+
+	// And mini joins this core, at the network host.
+	code, err := c.NewLinkCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := link.CodeIn(code.URL)
+	if st, err := c.LinkCodeState(ctx, id); err != nil || st.Linked || st.Expired {
+		t.Errorf("LinkCodeState at first = %+v, %v", st, err)
+	}
+	leto := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(u.webPort)))
+		},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableKeepAlives: true,
+	}}
+	body, _ := json.Marshal(map[string]string{"code": id, "core": "core-mini", "machine": "mini", "url": mini.URL, "root": string(rootPEM), "token": miniToken})
+	resp, err := leto.Post("https://nearhost.lab.example.dev:"+strconv.Itoa(u.webPort)+link.Prefix+"/join", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var out struct {
+		Machine, Token string
+		VAPID          struct{ Public, Private string }
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(answer, &out) != nil || out.Token == "" || out.VAPID.Private == "" || out.VAPID.Public == public {
+		t.Fatalf("POST /join = %d, for %s", resp.StatusCode, out.Machine)
+	}
+	secrets = append(secrets, out.Token, out.VAPID.Private, id)
+	if st, err := c.LinkCodeState(ctx, id); err != nil || !st.Linked || st.Machine != "mini" {
+		t.Errorf("LinkCodeState = %+v, %v, want linked with mini", st, err)
+	}
+	if got := state(); !got.Linked || got.Joined || got.Machine != "mini" {
+		t.Errorf("LinkInfo = %+v, want mini, which joined", got)
+	}
+	if err := u.stop(); err != nil {
+		t.Fatalf("up returned %v", err)
+	}
+	for _, s := range secrets {
+		if strings.Contains(u.out.String(), s) {
+			t.Error("the output holds a secret")
+		}
+	}
+	if path, err := config.LinkPath(); err != nil {
+		t.Error(err)
+	} else if _, err := os.Stat(path); err != nil {
+		t.Errorf("the link is not kept: %v", err)
+	}
+}

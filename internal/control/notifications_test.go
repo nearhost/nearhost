@@ -29,6 +29,7 @@ import (
 // notesFake is a Backend with a real history and push file, which records
 // the device-only calls it gets.
 type notesFake struct {
+	anyway bool // as SubscribePush last got it
 	*fakeBackend
 	history *notify.Store
 	push    *notify.PushStore
@@ -79,8 +80,12 @@ func (f *notesFake) PushInfo(device string) (PushInfo, error) {
 	}
 	return info, nil
 }
-func (f *notesFake) SubscribePush(device string, sub notify.Subscription) error {
+func (f *notesFake) SubscribePush(device string, sub notify.Subscription, anyway bool) error {
 	f.record("subscribe %s", device)
+	f.anyway = anyway
+	if anyway {
+		return f.push.SubscribeAnyway(device, sub)
+	}
 	return f.push.Subscribe(device, sub)
 }
 func (f *notesFake) UnsubscribePush(device string) error {
@@ -326,6 +331,26 @@ func TestPushInfoIsTheDevicesOwn(t *testing.T) {
 		want := `{"available":true,"publicKey":"key","endpoint":"` + ep + `"` + rest
 		if code, body := g.do(name, "GET", "/v1/push", ""); code != 200 || body != want {
 			t.Errorf("GET /v1/push from the %s = %d %s, want %s", name, code, body, want)
+		}
+	}
+}
+
+// An app says that its user wants pushes from this core too, though it joined
+// another; without that the core hears that nobody asked.
+func TestSubscribeAnyway(t *testing.T) {
+	b := newNotesFake(t)
+	s, _ := serveNetwork(t, b)
+	g := gate(t, s)
+	sub := strings.TrimSuffix(asJSON(t, subscription(t, "https://web.push.apple.com/secret")), "}")
+	for _, tc := range []struct {
+		device, body string
+		anyway       bool
+	}{{"iPhone", sub + "}", false}, {"iPhone", sub + `,"anyway":false}`, false}, {"iPhone", sub + `,"anyway":true}`, true}} {
+		if code, body := g.do(tc.device, "PUT", "/v1/push/subscription", tc.body); code != 204 {
+			t.Fatalf("PUT subscription = %d %s", code, body)
+		}
+		if b.anyway != tc.anyway {
+			t.Errorf("anyway = %v, want %v", b.anyway, tc.anyway)
 		}
 	}
 }

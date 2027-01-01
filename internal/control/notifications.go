@@ -39,10 +39,21 @@ type PushInfo struct {
 	PublicKey string `json:"publicKey"`
 	// Endpoint is where this device takes pushes, "" when it is not
 	// subscribed. It is a secret address: only the device itself is told it.
-	Endpoint string          `json:"endpoint"`
+	Endpoint string `json:"endpoint"`
+	// Through is the machine whose app this device's notifications come
+	// through, as this core joined that one; "" when it may subscribe here.
+	Through  string          `json:"through,omitempty"`
 	Settings notify.Settings `json:"settings"`
 	// Events is every row a device can turn off, in the order to show them.
 	Events []string `json:"events"`
+}
+
+// SubscriptionBody is where the device that sends it takes pushes.
+type SubscriptionBody struct {
+	notify.Subscription
+	// Anyway has a core that joined another take it all the same. Its user
+	// has to have asked for that.
+	Anyway bool `json:"anyway,omitempty"`
 }
 
 // DevicePush is how pushes to one paired device go, for any of the user's
@@ -162,9 +173,9 @@ func (s *Server) registerNotifications(body func(http.ResponseWriter, *http.Requ
 		reply(w, http.StatusOK, info)
 	}))
 	s.handle("PUT /v1/push/subscription", ofDevice(func(w http.ResponseWriter, r *http.Request, device string) {
-		var in notify.Subscription
+		var in SubscriptionBody
 		if body(w, r, &in) {
-			done(w, b.SubscribePush(device, in))
+			done(w, b.SubscribePush(device, in.Subscription, in.Anyway))
 		}
 	}))
 	s.handle("DELETE /v1/push/subscription", ofDevice(func(w http.ResponseWriter, r *http.Request, device string) {

@@ -152,8 +152,9 @@ type Actions interface {
 	SetVisible(device string, visible bool)
 	// PushInfo is what the device's app needs to take pushes.
 	PushInfo(device string) (PushInfo, error)
-	// SubscribePush keeps sub as where the device takes pushes.
-	SubscribePush(device string, sub notify.Subscription) error
+	// SubscribePush keeps sub as where the device takes pushes. A core that
+	// joined another refuses until anyway is set.
+	SubscribePush(device string, sub notify.Subscription, anyway bool) error
 	// UnsubscribePush stops pushes to the device, keeping its settings.
 	UnsubscribePush(device string) error
 	// SetPushSettings replaces the device's choices.
@@ -166,6 +167,19 @@ type Actions interface {
 	AddNotifyToken(name string) (token string, err error)
 	// RemoveNotifyToken ends the token called name.
 	RemoveNotifyToken(name string) error
+
+	// The link to another core.
+
+	// NewLinkCode gives a link that has another core join this one.
+	NewLinkCode() (LinkCode, error)
+	// LinkCodeState says what became of the code in such a link.
+	LinkCodeState(code string) (LinkCodeState, error)
+	// JoinLink links this core with the one that gave url.
+	JoinLink(ctx context.Context, url string) (LinkInfo, error)
+	// LinkInfo is the link there is, if any.
+	LinkInfo() (LinkInfo, error)
+	// Unlink ends the link. told is whether the other core ended it too.
+	Unlink() (told bool, err error)
 
 	// The setup routes: what the forms that add, change and remove servers
 	// and projects ask of the core.
@@ -285,7 +299,7 @@ func (UnimplementedActions) MarkNotificationsRead([]string) []string { return ni
 func (UnimplementedActions) NotificationShown(string, string)        {}
 func (UnimplementedActions) SetVisible(string, bool)                 {}
 func (UnimplementedActions) PushInfo(string) (PushInfo, error)       { return PushInfo{}, ErrUnimplemented }
-func (UnimplementedActions) SubscribePush(string, notify.Subscription) error {
+func (UnimplementedActions) SubscribePush(string, notify.Subscription, bool) error {
 	return ErrUnimplemented
 }
 func (UnimplementedActions) UnsubscribePush(string) error                  { return ErrUnimplemented }
@@ -296,6 +310,16 @@ func (UnimplementedActions) TestPush(context.Context, string) (notify.Result, er
 func (UnimplementedActions) NotifyTokens() ([]NotifyToken, error)  { return nil, ErrUnimplemented }
 func (UnimplementedActions) AddNotifyToken(string) (string, error) { return "", ErrUnimplemented }
 func (UnimplementedActions) RemoveNotifyToken(string) error        { return ErrUnimplemented }
+
+func (UnimplementedActions) NewLinkCode() (LinkCode, error) { return LinkCode{}, ErrUnimplemented }
+func (UnimplementedActions) LinkCodeState(string) (LinkCodeState, error) {
+	return LinkCodeState{}, ErrUnimplemented
+}
+func (UnimplementedActions) JoinLink(context.Context, string) (LinkInfo, error) {
+	return LinkInfo{}, ErrUnimplemented
+}
+func (UnimplementedActions) LinkInfo() (LinkInfo, error) { return LinkInfo{}, ErrUnimplemented }
+func (UnimplementedActions) Unlink() (bool, error)       { return false, ErrUnimplemented }
 
 func (UnimplementedActions) SSHHosts(context.Context) ([]SSHHost, error) {
 	return nil, ErrUnimplemented
@@ -610,6 +634,7 @@ func (s *Server) registerActions() {
 		}{u})
 	})
 	s.registerNotifications(body, noContent)
+	s.registerLink(body)
 	s.registerSetup(body, noContent)
 }
 

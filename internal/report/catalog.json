@@ -846,7 +846,7 @@
       "code": "pair.too-many-tries",
       "level": "error",
       "status": 429,
-      "summary": "A device made too many wrong attempts to pair or sign in, so it must wait."
+      "summary": "A device or another core made too many wrong attempts to pair, sign in or link, so it must wait."
     },
     {
       "code": "pair.needed",
@@ -1277,6 +1277,12 @@
       "summary": "The request is about one device's notifications, so only a paired device can make it, for itself."
     },
     {
+      "code": "notify.through-link",
+      "level": "error",
+      "status": 409,
+      "summary": "This core joined another, so a device's notifications come through that one unless its user asks for them from this one too."
+    },
+    {
       "code": "notify.token-exists",
       "level": "error",
       "status": 409,
@@ -1330,19 +1336,37 @@
       "code": "link.exists",
       "level": "error",
       "status": 409,
-      "summary": "This core, or the other one, is already linked, and a core links to one other."
+      "summary": "This core, or the other one, is already linked, and a core links to one other.",
+      "steps": [
+        {
+          "text": "End the link that is there, on the machine that has it:",
+          "command": "nearhost unlink"
+        }
+      ]
     },
     {
       "code": "link.none",
       "level": "error",
       "status": 404,
-      "summary": "The request is about the link to another core, and this core has none."
+      "summary": "The request is about the link to another core, and this core has none.",
+      "steps": [
+        {
+          "text": "Link this core with another:",
+          "command": "nearhost link"
+        }
+      ]
     },
     {
       "code": "link.code-invalid",
       "level": "error",
       "status": 400,
-      "summary": "The link code is wrong, has been used or has expired."
+      "summary": "The link code is wrong, has been used or has expired.",
+      "steps": [
+        {
+          "text": "Get a new link on the other machine:",
+          "command": "nearhost link"
+        }
+      ]
     },
     {
       "code": "link.unreachable",
@@ -1372,7 +1396,13 @@
       "code": "link.file",
       "level": "error",
       "status": 500,
-      "summary": "Nearhost could not read or understand link.json, which holds the link to another core, so it left the file as it is."
+      "summary": "Nearhost could not read or understand link.json, which holds the link to another core, so it left the file as it is.",
+      "steps": [
+        {
+          "text": "End the link, then link the two cores again:",
+          "command": "nearhost unlink"
+        }
+      ]
     },
     {
       "code": "doctor.not-checked",

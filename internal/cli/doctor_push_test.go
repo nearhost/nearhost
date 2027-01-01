@@ -458,7 +458,7 @@ func TestCoreStatusSaysHowPushesGo(t *testing.T) {
 	if p := c.Status().Push; p != nil {
 		t.Errorf("with no device subscribed = %+v", p)
 	}
-	if err := c.SubscribePush(list[1].ID, testSubscription(t, pushEndpoint)); err != nil {
+	if err := c.SubscribePush(list[1].ID, testSubscription(t, pushEndpoint), false); err != nil {
 		t.Fatal(err)
 	}
 	named := func(p *control.PushStatus) {

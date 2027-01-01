@@ -37,6 +37,10 @@ info:
     takes ntfy's JSON, or text at `/ntfy/<topic>`, by `POST` or `PUT`, with the
     same token as a bearer token or as the password of basic auth.
 
+    Linked cores. Another core, linked with this one, calls it at
+    `/api/link/v1` on the network host, which is not part of this API. Nothing
+    that opens a route here opens those, and the link's token opens none here.
+
     The page host's gate. At `/api`, any path may be answered `401` with the
     code `proxy.api-sign-in` when the request carries neither the page's
     cookie nor a paired device's, nor a paired device's token as
@@ -1268,6 +1272,110 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/PairState"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/link/code:
+    post:
+      operationId: newLinkCode
+      tags: [network]
+      summary: Give a link that has another core join this one.
+      description: |
+        The link works once, for 10 minutes. The user gives it to `nearhost link`
+        on the other machine. Answers 409 with `network.off` when the core does
+        not serve to the network, and with `link.exists` when it is linked already.
+      responses:
+        "201":
+          description: The link.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LinkCode"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/link/code/{code}:
+    get:
+      operationId: getLinkCode
+      tags: [network]
+      summary: What became of a link's code.
+      parameters:
+        - name: code
+          in: path
+          required: true
+          description: The code, which is what follows the `#` in the link, up to a dot.
+          schema: {type: string}
+      responses:
+        "200":
+          description: The code's state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LinkCodeState"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+
+  /v1/link:
+    post:
+      operationId: joinLink
+      tags: [network]
+      summary: Link this core with the one that gave a link.
+      description: |
+        This core takes the other's push key, and its own devices' push
+        subscriptions end. It can take some 10 seconds. When it fails neither
+        core is linked, or the problem says what to run to put that right.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/LinkBody"}
+      responses:
+        "200":
+          description: The link.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LinkInfo"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+    get:
+      operationId: getLink
+      tags: [network]
+      summary: The link to another core, if there is one.
+      responses:
+        "200":
+          description: The link.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LinkInfo"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
+    delete:
+      operationId: unlink
+      tags: [network]
+      summary: End the link to another core.
+      description: |
+        This core gets a new push key, so its devices subscribe again when their
+        app next opens. Answers 404 with `link.none` when there is no link.
+      responses:
+        "200":
+          description: The link has ended on this core.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Unlinked"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "500": {$ref: "#/components/responses/InternalError"}
@@ -3008,6 +3116,68 @@ components:
         paired: {type: boolean}
         expired: {type: boolean}
 
+    LinkCode:
+      description: A link that has another core join this one.
+      type: object
+      additionalProperties: false
+      required: [url, expires]
+      properties:
+        url: {type: string, description: "The link, which holds a secret code after its `#`."}
+        expires: {type: string, format: date-time}
+
+    LinkCodeState:
+      description: What became of a link's code.
+      type: object
+      additionalProperties: false
+      required: [linked, machine, expired]
+      properties:
+        linked: {type: boolean}
+        machine: {type: string, description: The machine that joined with it; empty until one has.}
+        expired:
+          type: boolean
+          description: |
+            Whether it can no longer be used, though no machine joined with it.
+            False while one is joining. An unknown code has expired.
+        failed:
+          type: boolean
+          description: |
+            Whether the machine that joined then ended the link, as one does that
+            couldn't save its half. `linked` is false then. Absent when it didn't.
+
+    LinkBody:
+      description: The link to join with.
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url: {type: string, description: "The link, as `POST /v1/link/code` gave it on the other core."}
+
+    LinkInfo:
+      description: The link to another core. All but `linked` and `problem` is empty when there is none.
+      type: object
+      additionalProperties: false
+      required: [linked, machine, url, joined]
+      properties:
+        linked: {type: boolean}
+        machine: {type: string, description: The other core's machine.}
+        url: {type: string, description: The address of the other core's page on the network.}
+        joined:
+          type: boolean
+          description: Whether this core joined the other, and so took its push key, rather than the other way round.
+        last_seen:
+          type: string
+          format: date-time
+          description: When the other core last called or answered this one; absent when it hasn't since this one started.
+        problem: {type: string, description: "What is wrong with the link, in words for the user; absent when nothing is known to be. It is set with `linked` false when the file that holds the link can't be read."}
+
+    Unlinked:
+      description: How a link ended.
+      type: object
+      additionalProperties: false
+      required: [told]
+      properties:
+        told: {type: boolean, description: "Whether the other core ended it too. When it couldn't be reached, it has to be unlinked there as well."}
+
     DeviceInfo:
       description: One paired device.
       type: object
@@ -3148,6 +3318,7 @@ components:
         available: {type: boolean, description: "Whether networked mode is on. When it is off nothing is pushed."}
         publicKey: {type: string, description: "The `applicationServerKey` to subscribe with, in unpadded base64url."}
         endpoint: {type: string, description: "Where this device takes pushes; empty when it is not subscribed. It is a secret address, told to this device alone."}
+        through: {type: string, description: "The machine whose app this device's notifications come through, as this core joined that one. While it is set, a subscription is refused unless it has `anyway`. Absent otherwise."}
         settings: {$ref: "#/components/schemas/PushSettings"}
         events:
           type: array
@@ -3165,6 +3336,13 @@ components:
         endpoint: {type: string, maxLength: 2048}
         auth: {type: string}
         p256dh: {type: string}
+        anyway:
+          type: boolean
+          description: |
+            Take it though this core joined another (see `PushInfo.through`).
+            Only for when the device's user asks: a device that takes pushes from
+            both cores gets each notification twice. It is remembered, so a later
+            renewal doesn't need it.
 
     PushSettings:
       description: One device's choices. The core always sends both lists, empty rather than null.

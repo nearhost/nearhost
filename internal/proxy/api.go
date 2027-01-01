@@ -102,8 +102,9 @@ func setAPIHeaders(hdr http.Header) {
 // of the API is. Otherwise it needs a credential (see apiCredential): a
 // paired device's bearer token or cookie at a page host, or the page
 // cookie at hostname.PageHost. Without, 401, the same for every path, except
-// two at the network host that are answered before the credential is looked
-// for: POST /api/v1/devices/pair, which pairs an app (see serveAPIPair), and
+// three at the network host that are answered before the credential is looked
+// for: all below linkPrefix, which another core calls (see SetLink);
+// POST /api/v1/devices/pair, which pairs an app (see serveAPIPair); and
 // POST /api/v1/notifications, which takes a sender's token and no other
 // credential (see serveAPISend). A sender's token opens nothing else. Only
 // GET and HEAD read; any other method is a write, which needs a JSON body
@@ -129,6 +130,10 @@ func (h *Home) serveAPI(w http.ResponseWriter, r *http.Request) {
 	a := currentAPI()
 	if a == nil {
 		report.WriteProblemStatus(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path), http.StatusNotFound, nil)
+		return
+	}
+	if l := currentLink(); l != nil && strings.HasPrefix(r.URL.EscapedPath(), linkPrefix+"/") && h.atNetworkHost(r) {
+		l.ServeHTTP(w, r)
 		return
 	}
 	if r.Method == http.MethodPost && r.URL.EscapedPath() == apiPairPath && h.atNetworkHost(r) && currentDevices() != nil {

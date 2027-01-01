@@ -84,7 +84,8 @@ func (f *File) read() ([]byte, error) {
 // damaged is the error for a file that can't be used.
 func (f *File) damaged() *report.Message {
 	return report.Errorf(report.LinkFile, "Nearhost could not read or understand %s, which holds the link to another core.", f.path).
-		Then("Repair the file, or delete it and link the two cores again.")
+		Then("Repair the file.").
+		Step("Or end the link, then link the two cores again:", "nearhost unlink")
 }
 
 // Save keeps p as the other core, in place of any before it. The file is left
@@ -106,11 +107,14 @@ func (f *File) Save(p Peer) error {
 	return config.WritePrivate(f.path, append(data, '\n'))
 }
 
+// removeFile is os.Remove; tests stand in one that fails.
+var removeFile = os.Remove
+
 // Clear forgets the other core, whether or not its file can be understood.
 func (f *File) Clear() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := os.Remove(f.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := removeFile(f.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil

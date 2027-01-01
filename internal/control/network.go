@@ -88,6 +88,11 @@ var networkDenied = map[string]bool{
 	"GET /v1/notify/tokens":             true, // local administration
 	"POST /v1/notify/tokens":            true, // gives out a secret that sends notifications
 	"DELETE /v1/notify/tokens/{name}":   true, // local administration
+	"POST /v1/link/code":                true, // linking must start on the machine
+	"GET /v1/link/code/{code}":          true, // linking must start on the machine
+	"POST /v1/link":                     true, // gives this core's push key to another
+	"GET /v1/link":                      true, // local administration
+	"DELETE /v1/link":                   true, // unlinking must start on the machine
 }
 
 // NetworkAllowed reports whether the control route pattern (as Patterns

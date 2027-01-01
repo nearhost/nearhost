@@ -327,7 +327,7 @@ func TestDevicePushes(t *testing.T) {
 	}
 
 	const endpoint = "https://web.push.apple.com/secret"
-	if err := o.SubscribePush(id, testSubscription(t, endpoint)); err != nil {
+	if err := o.SubscribePush(id, testSubscription(t, endpoint), false); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := o.PushInfo(id); err != nil || info.Endpoint != endpoint || !slices.Equal(info.Settings.Off, []string{"opened"}) {
@@ -345,7 +345,7 @@ func TestDevicePushes(t *testing.T) {
 	if p := pushOf(0); p == nil || p.LastError != "" {
 		t.Errorf("push of a device that unsubscribed = %+v, want no error", p)
 	}
-	if err := o.SubscribePush(id, testSubscription(t, endpoint)); err != nil {
+	if err := o.SubscribePush(id, testSubscription(t, endpoint), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := notes.push.Gone(id, endpoint); err != nil {
@@ -381,7 +381,7 @@ func TestDevicePushes(t *testing.T) {
 	// A write that passed the gate before the revocation, and ends after it,
 	// leaves nothing either.
 	for name, write := range map[string]func() error{
-		"SubscribePush":   func() error { return o.SubscribePush(id, testSubscription(t, endpoint)) },
+		"SubscribePush":   func() error { return o.SubscribePush(id, testSubscription(t, endpoint), false) },
 		"SetPushSettings": func() error { return o.SetPushSettings(id, notify.Settings{Off: []string{"opened"}}) },
 	} {
 		if m, ok := report.As(write()); !ok || m.Code != report.NotifyDeviceNeeded {
