@@ -154,7 +154,7 @@ export interface paths {
          *     `GET /v1/push`, fetches those each time its stream has attached, the
          *     first time included, after each `reset`, and on each `config`. On
          *     `config` alone it would miss a change: a `reset` can take the place of
-         *     the envelope, and a core that starts again sends neither.
+         *     the envelope, and a core that starts again may send neither.
          */
         get: operations["streamEvents"];
         put?: never;
