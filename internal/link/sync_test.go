@@ -19,6 +19,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/testutil"
 )
 
 // sharedFakes stand for what a core shares its notifications with: its paired
@@ -1487,6 +1488,44 @@ func TestSyncListsMachinesRarely(t *testing.T) {
 	if n := listed(); n != before+1 {
 		t.Errorf("the machines were listed %d times more, want once", n-before)
 	}
+}
+
+// A server whose keys can't be had keeps those it had, and no other waits for it.
+// Once the config has changed its name may be another machine's.
+func TestSyncKeepsTheKeysOfOneThatFails(t *testing.T) {
+	c, leto, mini := linkedCores(t, 10*time.Millisecond)
+	list := func(err error, machines ...Machine) {
+		leto.mu.Lock()
+		defer leto.mu.Unlock()
+		leto.shared.machines, leto.shared.missing = machines, err
+	}
+	wantKeys := func(when string, want ...[]string) {
+		t.Helper()
+		var got [][]string
+		if !testutil.Eventually(10*time.Second, func() bool {
+			got = nil
+			for _, m := range mini.peer().Machines {
+				got = append(got, m.Keys)
+			}
+			return slices.EqualFunc(got, want, slices.Equal)
+		}) {
+			t.Fatalf("%s: leto's machines have the keys %q, want %q", when, got, want)
+		}
+	}
+	failed := errors.New("ssh -G hera failed")
+	self := Machine{Name: "leto", Keys: []string{"ssh-ed25519 L"}}
+	list(nil, self, Machine{Name: "build-mac", Keys: []string{"ssh-ed25519 M"}}, Machine{Name: "hera", Keys: []string{"ssh-ed25519 H"}})
+	leto.s.ConfigChanged()
+	wantKeys("at first", []string{"ssh-ed25519 L"}, []string{"ssh-ed25519 M"}, []string{"ssh-ed25519 H"})
+
+	list(failed, self, Machine{Name: "build-mac", Keys: []string{"ssh-rsa M2"}}, Machine{Name: "hera", KeysUnknown: true})
+	c.ahead.Add(int64(11 * time.Minute))
+	wantKeys("with hera's unknown", []string{"ssh-ed25519 L"}, []string{"ssh-rsa M2"}, []string{"ssh-ed25519 H"})
+	list(failed, self, Machine{Name: "build-mac"}, Machine{Name: "hera", KeysUnknown: true})
+	c.ahead.Add(int64(11 * time.Minute))
+	wantKeys("with build-mac's gone too", []string{"ssh-ed25519 L"}, nil, []string{"ssh-ed25519 H"})
+	leto.s.ConfigChanged()
+	wantKeys("with another config", []string{"ssh-ed25519 L"}, nil, nil)
 }
 
 // A record that was held up, and is older than the State that came since,

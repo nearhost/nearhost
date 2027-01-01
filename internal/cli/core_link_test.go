@@ -545,7 +545,7 @@ func TestLinkMachines(t *testing.T) {
 		t.Error("nothing says that a server's keys are missing")
 	}
 	if len(got) != 4 || got[0].Name != "leto" || got[1].Name != "studio" || got[2].Name != "away" || got[3].Name != "hera" ||
-		!slices.Equal(got[1].Keys, []string{"ssh-ed25519 ecs@mini"}) || got[2].Keys != nil || !slices.Equal(got[3].Keys, []string{"ssh-ed25519 hera"}) {
+		!slices.Equal(got[1].Keys, []string{"ssh-ed25519 ecs@mini"}) || got[2].Keys != nil || !got[2].KeysUnknown || got[1].KeysUnknown || got[3].KeysUnknown || !slices.Equal(got[3].Keys, []string{"ssh-ed25519 hera"}) {
 		t.Errorf("the machines are %+v", got)
 	}
 	if got, err := linkMachines(t.Context(), "", nil, keys); err != nil || len(got) != 1 || got[0].Name != "this machine" {

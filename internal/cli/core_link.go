@@ -81,6 +81,7 @@ func linkMachines(ctx context.Context, own string, servers []config.Server, host
 		asked.Go(func() {
 			list[i+1].Name = srv.Name
 			list[i+1].Keys, errs[i] = hostKeys(ctx, srv.SSHHost)
+			list[i+1].KeysUnknown = errs[i] != nil
 		})
 	}
 	asked.Wait()

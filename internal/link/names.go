@@ -13,6 +13,9 @@ import (
 type Machine struct {
 	Name string   `json:"name"`
 	Keys []string `json:"keys,omitempty"`
+	// KeysUnknown is that the keys couldn't be had this time, so that those it had
+	// before hold. It is for this core alone.
+	KeysUnknown bool `json:"-"`
 }
 
 // Names translates the names of machines between this core and the other one,

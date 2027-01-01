@@ -219,9 +219,9 @@ type work struct {
 // are linked, and now if they are. It is called once the core has begun.
 // machines lists this machine, by the name that its notifications have, then
 // the servers in the config. An error says that what it returned may lack keys
-// that could be had later. Without a link it isn't called, and nothing runs.
-// What is still held of another core then goes, as when link.json was deleted
-// by hand.
+// that could be had later, of those with KeysUnknown. Without a link it isn't
+// called, and nothing runs. What is still held of another core then goes, as when
+// link.json was deleted by hand.
 //
 // What this core was pushing when it last stopped goes on once the other one has
 // been asked what it pushed meanwhile. With a link that can't be read it goes on
@@ -730,9 +730,9 @@ func (s *Service) refreshMachines(ctx context.Context) {
 
 // listMachines lists the machines anew. It asks ssh about each server, which
 // takes a while, so it is done for each change of the config, and otherwise
-// only every machinesEvery, also while some of the keys can't be had. An error
-// then leaves the list as it was: names would change for the while. The caller
-// holds s.listing.
+// only every machinesEvery, also while some of the keys can't be had. A server
+// whose keys can't then keeps those it had: names would change for the while. The
+// caller holds s.listing.
 func (s *Service) listMachines(ctx context.Context) []Machine {
 	s.mu.Lock()
 	machines := s.machines
@@ -741,14 +741,18 @@ func (s *Service) listMachines(ctx context.Context) []Machine {
 		return nil
 	}
 	changed := s.stale.Swap(false) // before, so that a change meanwhile isn't missed
-	list, err := machines(ctx)
+	list, _ := machines(ctx)
 	if ctx.Err() != nil {
 		s.stale.Store(true)
 		return list // cut short
 	}
 	s.listedAt = s.o.Now()
-	if old := s.own.Load(); err != nil && !changed && old != nil {
-		return *old
+	if old := s.own.Load(); old != nil && !changed {
+		for i := range list {
+			if had, ok := named(*old, list[i].Name); ok && list[i].KeysUnknown {
+				list[i].Keys = had.Keys
+			}
+		}
 	}
 	s.own.Store(&list)
 	return list
