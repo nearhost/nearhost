@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -17,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -309,6 +311,45 @@ func TestCallEndedByTheCaller(t *testing.T) {
 	}
 }
 
+// What isn't HTTP is said to be that, and none of it is quoted, whether it comes
+// to a call or to what fetches the root.
+func TestCallAnsweredByWhatIsNotHTTP(t *testing.T) {
+	root := newTestRoot(t)
+	var raw string
+	s := serve(t, root, func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		io.WriteString(conn, raw)
+	})
+	c := newClient(t, s.URL, root.pem)
+	for what, sent := range map[string]string{
+		"another protocol":  "SSH-2.0-s3cret\r\n\r\n",
+		"a broken status":   "HTTP/1.1 s3cret OK\r\n\r\n",
+		"a broken version":  "HTTP/s3cret 200 OK\r\n\r\n",
+		"a broken header":   "HTTP/1.1 200 OK\r\ns3cret\r\n\r\n",
+		"a folded header":   "HTTP/1.1 200 OK\r\n s3cret: x\r\n\r\n",
+		"a broken length":   "HTTP/1.1 200 OK\r\nContent-Length: s3cret\r\n\r\n",
+		"a broken encoding": "HTTP/1.1 200 OK\r\nTransfer-Encoding: s3cret\r\n\r\n",
+	} {
+		raw = sent
+		_, rootErr := fetchRoot(t.Context(), s.URL, [sha256.Size]byte{})
+		for _, err := range []error{c.Call(t.Context(), http.MethodGet, "/x", nil, nil), rootErr} {
+			m := wantFailure(t, err, report.LinkUnreachable)
+			if said := err.Error() + report.LogText(m); strings.Contains(said, "s3cret") || !strings.Contains(said, "not HTTP that") {
+				t.Errorf("%s: it says %s", what, said)
+			}
+		}
+	}
+	raw = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort"
+	if m := wantFailure(t, c.Call(t.Context(), http.MethodGet, "/x", nil, nil), report.LinkUnreachable); m.Why != "unexpected EOF" {
+		t.Errorf("for one that was cut off it says %q", m.Why)
+	}
+}
+
 func TestCallNobodyListening(t *testing.T) {
 	root := newTestRoot(t)
 	s := serve(t, root, func(http.ResponseWriter, *http.Request) {})
@@ -340,7 +381,7 @@ func TestCallAnswers(t *testing.T) {
 	for name, body := range map[string]string{
 		"no code":       `{"title":"mini says no.","level":"error"}`,
 		"unknown code":  `{"title":"mini says no.","level":"error","code":"link.from-the-future"}`,
-		"unknown level": `{"title":"mini says no.","level":"fatal","code":"link.none"}`,
+		"unknown level": `{"title":"mini says no.","level":"fatal","code":"link.from-the-future"}`,
 	} {
 		answer = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusConflict)
@@ -349,6 +390,18 @@ func TestCallAnswers(t *testing.T) {
 		m := wantFailure(t, call(nil), report.LinkRefused)
 		if m.Title != "mini says no." || m.Level != report.Error || m.Context != "mini answered 409" {
 			t.Errorf("%s: the problem became %+v", name, m)
+		}
+	}
+
+	// Nor does a level that isn't known, or isn't one, take the rest from it.
+	for _, level := range []string{`"fatal"`, `7`} {
+		answer = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"title":"mini says no.","detail":"It is late.","fix":[{"text":"Go on:","command":"nearhost doctor"}],"level":`+level+`,"code":"link.none"}`)
+		}
+		m := wantFailure(t, call(nil), report.LinkNone)
+		if m.Title != "mini says no." || m.Level != report.Error || m.Why != "It is late." || !slices.Equal(m.Fix, []report.Step{{Text: "Go on:", Command: "nearhost doctor"}}) {
+			t.Errorf("with the level %s the problem became %+v", level, m)
 		}
 	}
 
