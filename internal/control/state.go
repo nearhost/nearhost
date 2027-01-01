@@ -30,8 +30,10 @@ const (
 	// served or was shown again: the projects, their routes and servers, or
 	// what is served, may have changed, so the client fetches the state again.
 	// For a config it follows the event that tells of it in the log. It is sent
-	// too once this core is linked with another or no longer is, for which the
-	// client fetches the status, and how its device gets pushes, again.
+	// too once this core is linked with another or no longer is, or its push key
+	// has changed in a failed unlink. So the client fetches the status, and how
+	// its device gets pushes, again, as it does each time its stream has
+	// attached and after each reset.
 	KindConfig = "config"
 	// KindNotification carries a notification: a new one, or one the client
 	// has seen, by its ID, as it is now. It is in the history by then.

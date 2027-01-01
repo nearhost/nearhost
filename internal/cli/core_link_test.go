@@ -165,6 +165,64 @@ func TestPushOnceTheLinkHasEnded(t *testing.T) {
 	}
 }
 
+// An unlink that fails once the push key is new has dropped the subscriptions. An
+// open app is told, and what it reads has it subscribe again, unless this core
+// joined the other: then its pushes still come through that one.
+func TestPushOnceAnUnlinkHasFailed(t *testing.T) {
+	for _, joined := range []bool{false, true} {
+		t.Run(fmt.Sprintf("joined %v", joined), func(t *testing.T) {
+			hub := control.NewHub()
+			o := &coreOps{notes: linkedNotes(t, link.Peer{Core: "c", Machine: "leto", URL: "https://127.0.0.1:1", Token: "s3cret", Joined: joined}, hub)}
+			store, err := openDevices()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Pair(store.NewPairCode().Code, "iPad", "192.168.77.9"); err != nil {
+				t.Fatal(err)
+			}
+			list, err := store.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, sub := list[0].ID, testSubscription(t, "https://web.push.apple.com/secret")
+			if err := o.SubscribePush(id, sub, joined); err != nil {
+				t.Fatal(err)
+			}
+			before, err := o.PushInfo(id)
+			if err != nil || before.Endpoint != sub.Endpoint {
+				t.Fatalf("PushInfo = %+v, %v, want it subscribed", before, err)
+			}
+			// What is kept of the other core's tokens can't be dropped.
+			path, err := config.NotifyTokensPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			seq := hub.Seq()
+			if _, err := o.Unlink(); err == nil {
+				t.Fatal("unlinked")
+			}
+			if n := hub.Seq() - seq; n != 1 {
+				t.Errorf("%d envelopes were published, want one", n)
+			}
+			through := ""
+			if joined {
+				through = "leto"
+			}
+			info, err := o.PushInfo(id)
+			if err != nil || info.Endpoint != "" || info.PublicKey == before.PublicKey || info.Through != through {
+				t.Errorf("PushInfo = %+v, %v, want a new key, no endpoint and through %q", info, err, through)
+			}
+			err = o.SubscribePush(id, sub, false)
+			if m, ok := report.As(err); joined && (!ok || m.Code != report.NotifyThroughLink) || !joined && err != nil {
+				t.Errorf("SubscribePush = %v", err)
+			}
+		})
+	}
+}
+
 // A link file that is damaged keeps an app from its settings no more than it
 // must: only subscribing waits for it.
 func TestDamagedLinkFile(t *testing.T) {

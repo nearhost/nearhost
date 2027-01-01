@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -154,8 +155,8 @@ func TestToldOfNoJoinThatFails(t *testing.T) {
 	mini.wantToldOf("after mini failed")
 }
 
-// An Unlink that fails has ended nothing, and one that the other core doesn't
-// hear of has.
+// An Unlink that fails once the push keys are new has ended the subscriptions, so
+// it is told of, each time. One that fails before that has ended nothing.
 func TestToldOfAnUnlink(t *testing.T) {
 	c := newCores(t)
 	leto, mini := c.add("leto", "acme"), c.add("mini", "acme")
@@ -168,14 +169,51 @@ func TestToldOfAnUnlink(t *testing.T) {
 	if _, err := mini.s.Unlink(); err == nil {
 		t.Fatal("unlinked")
 	}
-	mini.wantToldOf("after an Unlink that failed", "joined leto")
+	mini.wantToldOf("after an Unlink that failed", "joined leto", "joined leto")
+	if _, err := mini.s.Unlink(); err == nil {
+		t.Fatal("unlinked")
+	}
+	mini.wantToldOf("after another", "joined leto", "joined leto", "joined leto")
 	removeFile = was
+	push := mini.s.o.Push
+	broken := filepath.Join(t.TempDir(), "push.json")
+	if err := os.WriteFile(broken, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mini.s.o.Push = notify.OpenPushStore(broken, c.now)
+	if _, err := mini.s.Unlink(); err == nil {
+		t.Fatal("unlinked without new push keys")
+	}
+	mini.s.o.Push = push
+	mini.wantToldOf("with the keys as they were", "joined leto", "joined leto", "joined leto")
 	leto.setBefore(hangUp)
 	if told, err := mini.s.Unlink(); err != nil || told {
 		t.Fatalf("Unlink = %v, %v, want leto not told", told, err)
 	}
-	mini.wantToldOf("unlinked", "joined leto", "none")
+	mini.wantToldOf("unlinked", "joined leto", "joined leto", "joined leto", "none")
 	leto.wantToldOf("not told", "mini")
+}
+
+// The end of a link is told of though what its file says can't be read then.
+func TestToldOfAnEndThatCannotBeRead(t *testing.T) {
+	c := newCores(t)
+	leto, mini := c.add("leto", "acme"), c.add("mini", "acme")
+	if err := mini.join(leto.code()); err != nil {
+		t.Fatal(err)
+	}
+	was := removeFile
+	t.Cleanup(func() { removeFile = was })
+	removeFile = func(path string) error {
+		if err := was(path); err != nil {
+			return err
+		}
+		return os.Mkdir(path, 0o700) // which is no file that can be read
+	}
+	if told, err := mini.s.Unlink(); err != nil || !told {
+		t.Fatalf("Unlink = %v, %v", told, err)
+	}
+	mini.wantToldOf("unlinked", "joined leto", "a link file that can't be used")
+	leto.wantToldOf("unlinked by mini", "mini", "a link file that can't be used")
 }
 
 // A link file that goes, or comes to name another link, while the core runs is

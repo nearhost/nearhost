@@ -68,8 +68,9 @@ type Options struct {
 	// Log takes what is wrong on this core that the other one isn't told.
 	Log func(*report.Message)
 	// Changed, when set, is told that this core is linked with another core than
-	// before, or with none any more, once that is saved and in force. It may use
-	// the service, which holds no lock then.
+	// before, or with none any more, once that is saved and in force. So it is
+	// when an Unlink failed but has dropped the devices' subscriptions. It may
+	// use the service, which holds no lock then.
 	Changed func()
 }
 
@@ -109,7 +110,7 @@ type Service struct {
 	// What Changed is told of goes by this: see lookAtLink.
 	linkSeen   bool   // whether linkWas is known
 	linkWas    string // the token of the link when it was last looked at, or "" for none
-	linkChange bool   // it has changed since Changed was last told
+	linkChange bool   // it, or the push key with it, has changed since Changed was last told
 
 	// What the loop goes by (see sync.go).
 	machines func(context.Context) ([]Machine, error) // from Start; nil before it
@@ -302,6 +303,7 @@ func (s *Service) end() (Peer, error) {
 		return Peer{}, err
 	}
 	if err := s.forget(); err != nil {
+		s.linkChange = true // the subscriptions went with the old key
 		m := report.Errorf(report.LinkFile, "Nearhost could not delete the link, so the two cores are still linked.").
 			Because("%s", err)
 		switch {
@@ -353,6 +355,9 @@ func (s *Service) forget() error {
 		s.came++ // what went is to be taken again if the link stays
 		return err
 	}
+	// It is known to have ended, whether or not the file can be read after.
+	s.linkChange = s.linkChange || s.linkSeen && s.linkWas != ""
+	s.linkSeen, s.linkWas = true, ""
 	s.halt()
 	s.endAlert(alert)
 	s.seen, s.usedFor = time.Time{}, nil

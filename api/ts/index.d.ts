@@ -147,8 +147,14 @@ export interface paths {
          *     and when an agent shows one again within seconds: its files may have
          *     been written again, and its `Opened` is newer. And it sends it once it
          *     has been linked with another core or no longer is, whichever of the two
-         *     did that: a client that shows `link` of `GET /v1/status`, or
-         *     `GET /v1/push`, fetches those again too.
+         *     did that, and when an unlink failed but has dropped the devices'
+         *     subscriptions.
+         *
+         *     A client that shows `link` of `GET /v1/status`, or uses
+         *     `GET /v1/push`, fetches those each time its stream has attached, the
+         *     first time included, after each `reset`, and on each `config`. On
+         *     `config` alone it would miss a change: a `reset` can take the place of
+         *     the envelope, and a core that starts again sends neither.
          */
         get: operations["streamEvents"];
         put?: never;
