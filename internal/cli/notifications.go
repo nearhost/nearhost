@@ -158,7 +158,7 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 		networked: networked, paired: pairedIDs,
 		offline: sync.OnceValues(offlineDevices),
 	}
-	if notes.link, err = openLink(core, eng, notes); err != nil {
+	if notes.link, err = openLink(core, eng, notes, hub); err != nil {
 		svc.Close()
 		return nil, nil, err
 	}

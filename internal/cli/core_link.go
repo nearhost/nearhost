@@ -23,8 +23,9 @@ import (
 
 // openLink makes the core's link to another core, over link.json in the data
 // directory, for what notes holds. core is this core's ID, and eng holds the
-// run's engine once there is one.
-func openLink(core string, eng *atomic.Pointer[engine.Engine], notes *notifications) (*link.Service, error) {
+// run's engine once there is one. The clients that follow hub are told to ask
+// again when a link is made or ended.
+func openLink(core string, eng *atomic.Pointer[engine.Engine], notes *notifications, hub *control.Hub) (*link.Service, error) {
 	path, err := config.LinkPath()
 	if err != nil {
 		return nil, err
@@ -34,6 +35,9 @@ func openLink(core string, eng *atomic.Pointer[engine.Engine], notes *notificati
 		Push: notes.push, Notes: notes.Service, Store: notes.history, Tokens: notes.tokens, Paired: notes.paired,
 		Self: func() (link.Self, error) { return linkSelf(core, eng.Load()) },
 		Log:  linkLog(eng),
+		// Released apps know this kind. The terminal's client asks every second
+		// anyway, and takes no notice of it.
+		Changed: func() { hub.Publish(control.Envelope{Kind: control.KindConfig}) },
 	}), nil
 }
 

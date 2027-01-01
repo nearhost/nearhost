@@ -152,6 +152,7 @@ func TestMirrorFollowsNotifications(t *testing.T) {
 	}
 
 	h.hub.Publish(control.Envelope{Kind: "from-a-newer-core", ID: "x"})
+	h.hub.Publish(control.Envelope{Kind: control.KindConfig}) // it looks again every refreshEvery anyway
 	h.core.set(func(st *control.State) { st.Unread = 2 })
 	h.hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &notify.Seen{Notification: notify.Notification{ID: "a", Title: "Build done"}}})
 	unread(2)
