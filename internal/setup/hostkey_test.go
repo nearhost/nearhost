@@ -3,11 +3,14 @@ package setup
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -392,5 +395,127 @@ func TestHostKeyUnreadableKnownHostsIsAProblem(t *testing.T) {
 	_, err := KnownState(cfg, fetch(t, cfg))
 	if codeOf(err) != report.SSHConfigConflict || !strings.Contains(err.Error(), kh) {
 		t.Errorf("KnownState = %v", err)
+	}
+}
+
+// publicKey is a new host key.
+func publicKey(t *testing.T) ssh.PublicKey {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func prints(keys ...ssh.PublicKey) []string {
+	var out []string
+	for _, k := range keys {
+		out = append(out, ssh.FingerprintSHA256(k))
+	}
+	return out
+}
+
+func knownKeys(t *testing.T, cfg SSHHostConfig) []string {
+	t.Helper()
+	got, err := KnownKeys(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestKnownKeys(t *testing.T) {
+	first, second, other := publicKey(t), publicKey(t), publicKey(t)
+	line := func(host string, k ssh.PublicKey) string { return knownhosts.Line([]string{host}, k) + "\n" }
+	for name, c := range map[string]struct {
+		extra, known, more string
+		port               int
+		want               []string
+	}{
+		"nothing":     {port: 22},
+		"another":     {port: 22, known: line("elsewhere.example.dev", other)},
+		"plain":       {port: 22, known: line("127.0.0.1", first) + line("elsewhere.example.dev", other), want: prints(first)},
+		"hashed":      {port: 22, known: line(knownhosts.HashHostname("127.0.0.1"), first), want: prints(first)},
+		"port":        {port: 2222, known: line("[127.0.0.1]:2222", first) + line("127.0.0.1", other), want: prints(first)},
+		"alias":       {port: 2222, extra: "hostkeyalias boxkey\n", known: line("boxkey", first) + line("[127.0.0.1]:2222", other), want: prints(first)},
+		"proxy jump":  {port: 22, extra: "proxyjump bastion\n", known: line("127.0.0.1", first), want: prints(first)},
+		"two files":   {port: 22, known: line("127.0.0.1", first), more: line("127.0.0.1", second) + line("127.0.0.1", first), want: prints(first, second)},
+		"revoked":     {port: 22, known: line("127.0.0.1", first) + line("127.0.0.1", second), more: "@revoked " + line("*", first), want: prints(second)},
+		"authority":   {port: 22, known: "@cert-authority " + line("127.0.0.1", other) + line("127.0.0.1", first), want: prints(first)},
+		"only marked": {port: 22, known: "@cert-authority " + line("127.0.0.1", other) + "@revoked " + line("127.0.0.1", first)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := hostCfg(t, c.port, c.extra)
+			if c.known != "" {
+				writeKnownHosts(t, cfg.UserKnownHostsFiles[0], []byte(c.known))
+			}
+			if c.more != "" {
+				writeKnownHosts(t, cfg.UserKnownHostsFiles[1], []byte(c.more))
+			}
+			if got := knownKeys(t, cfg); !slices.Equal(got, c.want) {
+				t.Errorf("KnownKeys = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestKnownKeysOpensNoConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	cfg := hostCfg(t, ln.Addr().(*net.TCPAddr).Port, "")
+	knownKeys(t, cfg)
+	if err := ln.(*net.TCPListener).SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if conn, err := ln.Accept(); err == nil {
+		conn.Close()
+		t.Error("KnownKeys connected to the host")
+	}
+}
+
+func TestKnownKeysRefusesAnUnexpandedToken(t *testing.T) {
+	cfg := ParseSSHConfig("userknownhostsfile "+filepath.Join(tempHome(t), "known_hosts.%h")+"\n", "box")
+	if _, err := KnownKeys(cfg); codeOf(err) != report.SSHConfigConflict {
+		t.Errorf("KnownKeys = %v", err)
+	}
+}
+
+func TestOwnHostKeys(t *testing.T) {
+	was := HostKeyDir
+	t.Cleanup(func() { HostKeyDir = was })
+	HostKeyDir = t.TempDir()
+	first, second, other := publicKey(t), publicKey(t), publicKey(t)
+	for name, content := range map[string][]byte{
+		"ssh_host_ecdsa_key.pub":        ssh.MarshalAuthorizedKey(first),
+		"ssh_host_ed25519_key.pub":      ssh.MarshalAuthorizedKey(second),
+		"ssh_host_rsa_key.pub":          []byte("not a key\n"),
+		"ssh_host_ed25519_key":          ssh.MarshalAuthorizedKey(other),
+		"ssh_host_ed25519_key-cert.pub": ssh.MarshalAuthorizedKey(other),
+		"id_ed25519.pub":                ssh.MarshalAuthorizedKey(other),
+	} {
+		if err := os.WriteFile(filepath.Join(HostKeyDir, name), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One that cannot be read as a file.
+	if err := os.Mkdir(filepath.Join(HostKeyDir, "ssh_host_dsa_key.pub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := OwnHostKeys(), prints(first, second); !slices.Equal(got, want) {
+		t.Errorf("OwnHostKeys = %q, want %q", got, want)
+	}
+	for _, dir := range []string{filepath.Join(HostKeyDir, "absent"), ""} {
+		HostKeyDir = dir
+		if got := OwnHostKeys(); len(got) != 0 {
+			t.Errorf("OwnHostKeys in %q = %q", dir, got)
+		}
 	}
 }

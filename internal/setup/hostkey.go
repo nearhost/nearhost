@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -276,17 +277,110 @@ func FetchHostKey(ctx context.Context, cfg SSHHostConfig) (ssh.PublicKey, error)
 	return nil, unreachable(err)
 }
 
+// heldKeys are the lines known_hosts holds for the host, as lookup gives
+// them for a key that none of them can be.
+func heldKeys(cfg SSHHostConfig) ([]knownhosts.KnownKey, error) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	probe, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return nil, err
+	}
+	want, _, err := lookup(cfg, probe)
+	return want, err
+}
+
+// KnownKeys are the SHA256 fingerprints of the keys known_hosts holds for the
+// host, each once. It connects to nothing, so it works for a host behind a
+// jump host too. A revoked key, and the key of a certificate authority, are
+// not the host's.
+func KnownKeys(cfg SSHHostConfig) ([]string, error) {
+	held, err := heldKeys(cfg)
+	if err != nil {
+		return nil, err
+	}
+	// knownhosts gives neither mark with a key, so the files are read again.
+	files := map[string][]string{}
+	revoked := map[string]bool{}
+	for _, f := range append(slices.Clone(cfg.UserKnownHostsFiles), cfg.GlobalKnownHostsFiles...) {
+		if fi, err := os.Stat(f); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		files[f] = strings.Split(string(b), "\n")
+		for _, line := range files[f] {
+			if marker, _, key, _, _, err := ssh.ParseKnownHosts([]byte(line)); err == nil && marker == "revoked" {
+				revoked[ssh.FingerprintSHA256(key)] = true
+			}
+		}
+	}
+	var out []string
+	for _, k := range held {
+		fp := ssh.FingerprintSHA256(k.Key)
+		// A file rewritten since lookup may no longer have the line.
+		lines := files[k.Filename]
+		authority := k.Line <= len(lines) && strings.HasPrefix(strings.TrimSpace(lines[k.Line-1]), "@cert-authority")
+		if !authority && !revoked[fp] && !slices.Contains(out, fp) {
+			out = append(out, fp)
+		}
+	}
+	return out, nil
+}
+
+// HostKeyDir is where this machine's own host keys are; empty where that
+// can't be told. Tests set it.
+var HostKeyDir = defaultHostKeyDir()
+
+func defaultHostKeyDir() string {
+	if runtime.GOOS != "windows" {
+		return "/etc/ssh"
+	}
+	if data := os.Getenv("ProgramData"); data != "" {
+		return filepath.Join(data, "ssh")
+	}
+	return ""
+}
+
+// OwnHostKeys are the SHA256 fingerprints of this machine's host keys, as
+// KnownKeys gives another's. A key that is missing or can't be read is left
+// out.
+func OwnHostKeys() []string {
+	if HostKeyDir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(HostKeyDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if name := e.Name(); !strings.HasPrefix(name, "ssh_host_") || !strings.HasSuffix(name, "_key.pub") {
+			continue
+		}
+		path := filepath.Join(HostKeyDir, e.Name())
+		// Only a regular file is read: anything else may never end.
+		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if key, _, _, _, err := ssh.ParseAuthorizedKey(b); err == nil {
+			out = append(out, ssh.FingerprintSHA256(key))
+		}
+	}
+	return out
+}
+
 // knownKeyTypes are the types of the keys known_hosts holds for the host.
 func knownKeyTypes(cfg SSHHostConfig) []string {
-	_, probe, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil
-	}
-	signer, err := ssh.NewSignerFromKey(probe)
-	if err != nil {
-		return nil
-	}
-	want, _, err := lookup(cfg, signer.PublicKey())
+	want, err := heldKeys(cfg)
 	if err != nil {
 		return nil
 	}
