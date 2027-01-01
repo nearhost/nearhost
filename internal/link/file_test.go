@@ -16,7 +16,8 @@ import (
 func testPeer() Peer {
 	return Peer{
 		Core: "abc234", Machine: "mini", URL: "https://nearhost.mini.example.dev:6327",
-		Token: "token-for-mini", Accepts: "0f0f", Joined: true,
+		RootPEM: "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmg\n-----END CERTIFICATE-----\n",
+		Token:   "token-for-mini", Accepts: "0f0f", Joined: true,
 		Linked: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC), Digest: "abcd",
 	}
 }
@@ -88,6 +89,35 @@ func TestFileIsKeptPrivate(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantMode(t, path, 0o600)
+	}
+}
+
+func TestFileRefusesAnIncompletePeer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "link.json")
+	f := OpenFile(path)
+	if err := f.Save(testPeer()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, strip := range map[string]func(*Peer){
+		"no core":  func(p *Peer) { p.Core = "" },
+		"no url":   func(p *Peer) { p.URL = "" },
+		"no token": func(p *Peer) { p.Token = "" },
+	} {
+		p := testPeer()
+		strip(&p)
+		err := f.Save(p)
+		if err == nil {
+			t.Errorf("%s: saved", name)
+		} else if strings.Contains(err.Error(), "token-for-mini") {
+			t.Errorf("%s: the error holds the token: %v", name, err)
+		}
+		if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+			t.Errorf("%s: the file is now %q, %v", name, after, err)
+		}
 	}
 }
 

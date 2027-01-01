@@ -273,6 +273,40 @@ func TestCallTimesOut(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("error does not say the deadline passed: %v", err)
 	}
+	if m, _ := report.As(err); m.Why != "It did not answer within 100ms." {
+		t.Errorf("why = %q", m.Why)
+	}
+}
+
+func TestCallEndedByTheCaller(t *testing.T) {
+	root := newTestRoot(t)
+	arrived, release := make(chan struct{}, 2), make(chan struct{})
+	s := serve(t, root, func(http.ResponseWriter, *http.Request) {
+		arrived <- struct{}{}
+		<-release
+	})
+	t.Cleanup(func() { close(release) }) // before the server is closed
+	c := newClient(t, s.URL, root.pem)
+
+	// The caller's own context error, and nothing about this package's limit.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := c.Call(ctx, http.MethodGet, "/", nil, nil); err != context.DeadlineExceeded {
+		t.Errorf("past the caller's deadline: %v", err)
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	for len(arrived) > 0 {
+		<-arrived
+	}
+	go func() {
+		<-arrived
+		cancel()
+	}()
+	if err := c.Call(ctx, http.MethodGet, "/", nil, nil); err != context.Canceled {
+		t.Errorf("cancelled by the caller: %v", err)
+	}
 }
 
 func TestCallNobodyListening(t *testing.T) {
@@ -301,8 +335,25 @@ func TestCallAnswers(t *testing.T) {
 		t.Errorf("the problem became %+v", m)
 	}
 
+	// A core of another release may leave out the code, or send one or a
+	// level that this one does not know: its words are kept.
 	for name, body := range map[string]string{
-		"no body": "", "not JSON": "<h1>gone</h1>", "no code": `{"title":"no"}`, "no title": `{"code":"link.none"}`,
+		"no code":       `{"title":"mini says no.","level":"error"}`,
+		"unknown code":  `{"title":"mini says no.","level":"error","code":"link.from-the-future"}`,
+		"unknown level": `{"title":"mini says no.","level":"fatal","code":"link.none"}`,
+	} {
+		answer = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, body)
+		}
+		m := wantFailure(t, call(nil), report.LinkRefused)
+		if m.Title != "mini says no." || m.Level != report.Error || m.Context != "mini answered 409" {
+			t.Errorf("%s: the problem became %+v", name, m)
+		}
+	}
+
+	for name, body := range map[string]string{
+		"no body": "", "not JSON": "<h1>gone</h1>", "no title": `{"code":"link.none"}`,
 	} {
 		answer = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -319,6 +370,17 @@ func TestCallAnswers(t *testing.T) {
 	wantFailure(t, call(&out), report.LinkRefused)
 	if err := call(nil); err != nil {
 		t.Errorf("an answer nobody reads: %v", err)
+	}
+
+	// Decoding some types quotes what they were given, and answers carry
+	// secrets.
+	answer = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"at":"push-private-key"}`) }
+	var dated struct {
+		At time.Time `json:"at"`
+	}
+	m = wantFailure(t, call(&dated), report.LinkRefused)
+	if s := m.Error() + report.LogText(m); strings.Contains(s, "push-private-key") {
+		t.Errorf("the error quotes the answer: %s", s)
 	}
 
 	// 8 MiB is taken, and one byte more is not.

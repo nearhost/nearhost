@@ -71,10 +71,13 @@ func NewClient(p Peer) (*Client, error) {
 // Call sends in as JSON and reads the answer into out; either may be nil.
 //
 // An answer that is not a success is an error: the other core's own message
-// when it sent one, and otherwise link.refused. A core that can't be reached
-// is link.unreachable, and one whose certificate can't be verified, to which
-// nothing is sent, is link.certificate.
+// when it sent one with a code this core knows, and otherwise link.refused,
+// which keeps its title if it has one. A core that can't be reached is
+// link.unreachable, and one whose certificate can't be verified, to which
+// nothing is sent, is link.certificate. When ctx ends the call, the error is
+// ctx.Err().
 func (c *Client) Call(ctx context.Context, method, path string, in, out any) error {
+	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	var body io.Reader
@@ -97,12 +100,12 @@ func (c *Client) Call(ctx context.Context, method, path string, in, out any) err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return c.failed(err)
+		return c.failed(caller, ctx, err)
 	}
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err != nil {
-		return c.failed(err)
+		return c.failed(caller, ctx, err)
 	}
 	if len(answer) > maxAnswer {
 		return report.Errorf(report.LinkRefused, "The answer from %s is over %d MiB.", c.machine, maxAnswer>>20)
@@ -113,20 +116,26 @@ func (c *Client) Call(ctx context.Context, method, path string, in, out any) err
 	if out == nil {
 		return nil
 	}
-	if err := json.Unmarshal(answer, out); err != nil {
-		return report.Errorf(report.LinkRefused, "Nearhost did not understand the answer from %s.", c.machine).Wrap(err)
+	// Why it can't be decoded is left out: that may quote the answer, which
+	// can hold secrets.
+	if json.Unmarshal(answer, out) != nil {
+		return report.Errorf(report.LinkRefused, "Nearhost did not understand the answer from %s.", c.machine)
 	}
 	return nil
 }
 
-// failed is the error for a call that got no whole answer.
-func (c *Client) failed(err error) error {
+// failed is the error for a call that got no whole answer. caller is the
+// context Call was given, and ctx the one bounded by callTimeout.
+func (c *Client) failed(caller, ctx context.Context, err error) error {
+	if ended := caller.Err(); ended != nil {
+		return ended
+	}
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
 		return report.Errorf(report.LinkCertificate, "Nearhost could not verify the certificate of %s.", c.machine).
 			Because("%s", reason(err)).Wrap(err)
 	}
 	why := reason(err)
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		why = fmt.Sprintf("It did not answer within %v.", callTimeout)
 	}
 	return report.Errorf(report.LinkUnreachable, "Nearhost could not reach %s.", c.machine).
@@ -143,10 +152,23 @@ func reason(err error) string {
 
 // problem is the error for an answer with the status code code: the message
 // in its problem body, or one that says the status when the body holds none.
+// The other core may run another release, so a message whose code is missing
+// or unknown here, or whose level is, keeps its words under link.refused.
 func (c *Client) problem(code int, body []byte) error {
 	var m report.Message
-	if json.Unmarshal(body, &m) != nil || m.Title == "" || m.Code == "" {
+	if json.Unmarshal(body, &m) != nil {
+		var words struct {
+			Title string `json:"title"`
+		}
+		// A body that is not JSON leaves the title empty.
+		_ = json.Unmarshal(body, &words)
+		m = report.Message{Title: words.Title}
+	}
+	if m.Title == "" {
 		return report.Errorf(report.LinkRefused, "Nearhost's call was refused: %s answered %d.", c.machine, code)
+	}
+	if _, known := report.Lookup(m.Code); !known {
+		m.Code = report.LinkRefused
 	}
 	m.Level = report.Error
 	m.Context = fmt.Sprintf("%s answered %d", c.machine, code)

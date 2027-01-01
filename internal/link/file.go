@@ -56,11 +56,15 @@ func (f *File) Peer() (Peer, bool, error) {
 	}
 	var p Peer
 	// Why it can't be parsed is left out: that may quote the file.
-	if json.Unmarshal(data, &p) != nil || p.Core == "" || p.URL == "" || p.Token == "" {
+	if json.Unmarshal(data, &p) != nil || !p.whole() {
 		return Peer{}, false, f.damaged()
 	}
 	return p, true, nil
 }
+
+// whole reports whether p has what no link does without: the other core's ID,
+// address and token.
+func (p Peer) whole() bool { return p.Core != "" && p.URL != "" && p.Token != "" }
 
 // read returns what the file holds, having taken away others' access to it.
 // On Windows modes mean nothing.
@@ -84,8 +88,12 @@ func (f *File) damaged() *report.Message {
 }
 
 // Save keeps p as the other core, in place of any before it. The file is left
-// readable by its user alone.
+// readable by its user alone. A p without the other core's ID, address and
+// token is refused, and the file is left as it is.
 func (f *File) Save(p Peer) error {
+	if !p.whole() {
+		return errors.New("a link needs the other core's ID, address and token")
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	data, err := json.Marshal(p)
