@@ -3262,19 +3262,20 @@ components:
             one.
         title: {type: string, description: "At most 200 characters."}
         body: {type: string, description: "At most 4,000 characters, with line breaks."}
-        link: {type: string, description: "What to open: an http or https address, or a path in the app starting with one /."}
+        link: {type: string, description: "What to open: an http or https address, or a path in the app starting with one /. For a notification `from` the linked core, a path has that core's address in front."}
         priority: {$ref: "#/components/schemas/NotificationPriority"}
         app: {type: string, description: "What sent it, on its source."}
         key: {type: string, description: "What it is about: a newer one with the same source, app and key replaces it."}
         source: {$ref: "#/components/schemas/NotificationSource"}
         core: {type: string, description: "The ID of the Nearhost install it was made on."}
         event: {$ref: "#/components/schemas/NotificationEvent"}
-        approval: {type: string, description: "The `id` of the approval it is about."}
+        approval: {type: string, description: "The `id` of the approval it is about. Absent for one that waits on the linked core, where its `link` opens it."}
         expires: {type: string, format: date-time, description: "It is not pushed after this."}
         created: {type: string, format: date-time}
         read: {type: boolean}
         delivered: {type: integer, minimum: 0, description: "The devices a push service took it for, or whose app showed it."}
         reason: {$ref: "#/components/schemas/NotificationReason"}
+        from: {type: string, description: "The machine of the linked core, when that core made it. Absent for this core's own."}
 
     NotificationInput:
       description: A notification to send.

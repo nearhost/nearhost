@@ -804,7 +804,7 @@ func (r reviewer) ShownMedia(m agentapi.ShownMedia) {
 }
 
 // Notified tells the interface of a notification that has just arrived.
-func (r reviewer) Notified(n notify.Notification) { r.to.Notified(n) }
+func (r reviewer) Notified(n notify.Seen) { r.to.Notified(n) }
 
 // Ended takes back from the interface a request that waits no longer.
 func (r reviewer) Ended(id string) { r.to.Ended(id) }

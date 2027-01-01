@@ -20,7 +20,7 @@ type Inbox struct {
 	// none, and the interface then offers no list.
 	Listed bool
 	// Notifications are newest first. It is shared and read-only.
-	Notifications []notify.Notification
+	Notifications []notify.Seen
 	// Unread is how many are unread: of Notifications once Listed, and of
 	// the core's state until then.
 	Unread int
@@ -28,14 +28,14 @@ type Inbox struct {
 
 // Notified gives the interface a notification that has just arrived, in
 // order with the proposals. It never blocks.
-func (s *Proposals) Notified(n notify.Notification) { s.push(notifiedMsg{n}) }
+func (s *Proposals) Notified(n notify.Seen) { s.push(notifiedMsg{n}) }
 
 // Arrived returns the notifications queued and not yet sent to the
 // interface, oldest first. It exists for tests.
-func (s *Proposals) Arrived() []notify.Notification {
+func (s *Proposals) Arrived() []notify.Seen {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []notify.Notification
+	var out []notify.Seen
 	for _, m := range s.waiting {
 		if m, ok := m.(notifiedMsg); ok {
 			out = append(out, m.n)
@@ -45,14 +45,15 @@ func (s *Proposals) Arrived() []notify.Notification {
 }
 
 // notifiedMsg is a notification arriving.
-type notifiedMsg struct{ n notify.Notification }
+type notifiedMsg struct{ n notify.Seen }
 
 // maxNotified is the most cells of a title the terminal is given.
 const maxNotified = 200
 
 // gotNotification notifies the terminal of a high notification that has just
-// arrived. One about a request is left out, as the request did so already.
-func (m *Model) gotNotification(n notify.Notification) tea.Cmd {
+// arrived. One about a request is left out, as the request did so already. A
+// request that waits on the other core isn't given here, and has no approval.
+func (m *Model) gotNotification(n notify.Seen) tea.Cmd {
 	title := prose(n.Title)
 	if n.Priority != notify.High || n.Approval != "" || title == "" {
 		return nil
@@ -124,9 +125,9 @@ type notificationsReadMsg struct{ err error }
 
 // selected is the notifications and the place of the selected one among
 // them, -1 with none.
-func (f *notificationsForm) selected() ([]notify.Notification, int) {
+func (f *notificationsForm) selected() ([]notify.Seen, int) {
 	list := f.m.b.Inbox().Notifications
-	at := slices.IndexFunc(list, func(n notify.Notification) bool { return n.ID == f.sel })
+	at := slices.IndexFunc(list, func(n notify.Seen) bool { return n.ID == f.sel })
 	if at < 0 {
 		f.reading = false // the one being read has gone
 		at = min(f.at, len(list)-1)
@@ -154,7 +155,7 @@ func (f *notificationsForm) move(delta int) {
 func linkTarget(link string) (to string, page, ok bool) {
 	link = strings.TrimSpace(link)
 	// A sender's text, which an older core may not have checked.
-	if !notify.TakesLink(link) {
+	if !notify.OpensLink(link) {
 		return "", false, false
 	}
 	if strings.HasPrefix(link, "/") {
@@ -168,7 +169,7 @@ func linkTarget(link string) (to string, page, ok bool) {
 func (f *notificationsForm) width() int { return f.m.boxInner(f) }
 
 // cut reports whether the list shows only a part of n's title or body.
-func (f *notificationsForm) cut(n notify.Notification) bool {
+func (f *notificationsForm) cut(n notify.Seen) bool {
 	room := f.width() - notificationIndent
 	return ansi.StringWidth(prose(n.Title)) > room || ansi.StringWidth(prose(n.Body)) > room
 }
@@ -302,7 +303,7 @@ func (f *notificationsForm) click(a action, double bool) tea.Cmd {
 }
 
 // from says who sent n, as "app on source".
-func from(n notify.Notification) string {
+func from(n notify.Seen) string {
 	app, source := prose(n.App), prose(n.Source.Name)
 	if app == "" && n.Source.Kind == notify.FromNearhost {
 		app = "Nearhost"
@@ -316,24 +317,44 @@ func from(n notify.Notification) string {
 	return app
 }
 
+// via says which machine n is from, when the other core made it, or is "".
+func via(n notify.Seen) string {
+	if machine := prose(n.From); machine != "" {
+		return "from " + machine
+	}
+	return ""
+}
+
+// sender is from and via in room cells. What is too long is cut, and leaves the
+// other half of them to the other.
+func sender(n notify.Seen, room int) string {
+	who, machine := from(n), via(n)
+	if who != "" && machine != "" {
+		const gap = " · "
+		both := room - ansi.StringWidth(gap)
+		machine = gap + ansi.Truncate(machine, max(both/2, both-ansi.StringWidth(who), 0), "…")
+	}
+	return ansi.Truncate(who, max(room-ansi.StringWidth(machine), 0), "…") + ansi.Truncate(machine, max(room, 0), "…")
+}
+
 // about says who sent n and how long ago, and High where it is, in width
 // cells; the sender is what is cut.
-func (f *notificationsForm) about(n notify.Notification, width int) string {
-	who, tail := from(n), age(f.m.now(), n.Created)
-	if who != "" {
+func (f *notificationsForm) about(n notify.Seen, width int) string {
+	tail := age(f.m.now(), n.Created)
+	if from(n) != "" || via(n) != "" {
 		tail = " · " + tail
 	}
 	high := ""
 	if n.Priority == notify.High {
 		tail, high = tail+" · ", "High"
 	}
-	who = ansi.Truncate(who, max(width-ansi.StringWidth(tail+high), 0), "…")
+	who := sender(n, width-ansi.StringWidth(tail+high))
 	return styleDim.Render(who+tail) + styleAmber.Render(high)
 }
 
 // whole is all of n: its title, who sent it, its age and priority, its body
 // and its link.
-func (f *notificationsForm) whole(n notify.Notification, width int) []string {
+func (f *notificationsForm) whole(n notify.Seen, width int) []string {
 	out := wrap(styleTitle.Render(prose(n.Title)), width)
 	priority := "Normal"
 	switch n.Priority {
@@ -342,10 +363,8 @@ func (f *notificationsForm) whole(n notify.Notification, width int) []string {
 	case notify.Low:
 		priority = "Low"
 	}
-	parts := []string{age(f.m.now(), n.Created), priority}
-	if who := from(n); who != "" {
-		parts = append([]string{who}, parts...)
-	}
+	parts := []string{from(n), via(n), age(f.m.now(), n.Created), priority}
+	parts = slices.DeleteFunc(parts, func(s string) bool { return s == "" })
 	for _, l := range wrap(strings.Join(parts, " · "), width) {
 		out = append(out, styleDim.Render(l))
 	}

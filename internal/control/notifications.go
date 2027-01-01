@@ -14,7 +14,7 @@ import (
 type NotificationList struct {
 	// Notifications is the history, newest first, with only the newest of
 	// each source, app and key; never null.
-	Notifications []notify.Notification `json:"notifications"`
+	Notifications []notify.Seen `json:"notifications"`
 	// Unread is how many of them are unread.
 	Unread int `json:"unread"`
 }
@@ -120,7 +120,7 @@ func (s *Server) registerNotifications(body func(http.ResponseWriter, *http.Requ
 	s.handle("GET /v1/notifications", func(w http.ResponseWriter, r *http.Request) {
 		list := NotificationList{Notifications: b.Notifications()}
 		if list.Notifications == nil {
-			list.Notifications = []notify.Notification{}
+			list.Notifications = []notify.Seen{}
 		}
 		for _, n := range list.Notifications {
 			if !n.Read {

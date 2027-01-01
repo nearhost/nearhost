@@ -2339,7 +2339,7 @@ export interface components {
             title: string;
             /** @description At most 4,000 characters, with line breaks. */
             body?: string;
-            /** @description What to open: an http or https address, or a path in the app starting with one /. */
+            /** @description What to open: an http or https address, or a path in the app starting with one /. For a notification `from` the linked core, a path has that core's address in front. */
             link?: string;
             priority: components["schemas"]["NotificationPriority"];
             /** @description What sent it, on its source. */
@@ -2350,7 +2350,7 @@ export interface components {
             /** @description The ID of the Nearhost install it was made on. */
             core: string;
             event?: components["schemas"]["NotificationEvent"];
-            /** @description The `id` of the approval it is about. */
+            /** @description The `id` of the approval it is about. Absent for one that waits on the linked core, where its `link` opens it. */
             approval?: string;
             /**
              * Format: date-time
@@ -2363,6 +2363,8 @@ export interface components {
             /** @description The devices a push service took it for, or whose app showed it. */
             delivered: number;
             reason?: components["schemas"]["NotificationReason"];
+            /** @description The machine of the linked core, when that core made it. Absent for this core's own. */
+            from?: string;
         };
         /** @description A notification to send. */
         NotificationInput: {

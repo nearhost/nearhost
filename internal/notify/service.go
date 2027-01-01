@@ -43,7 +43,7 @@ type Result struct {
 	Reason    Reason `json:"reason,omitempty"`
 }
 
-// Options is what a Service works with. Every field is needed.
+// Options is what a Service works with. Every field but Other is needed.
 type Options struct {
 	Store *Store
 	Push  *PushStore
@@ -52,6 +52,10 @@ type Options struct {
 	Paired    func() ([]string, error) // the IDs of the paired devices
 	Networked func() bool              // networked mode is on, so devices may take pushes
 	Core      string                   // config.ID
+	// Other is the core that this one is linked with, as it is now, and false
+	// when there is none or it can't be known. It is called with locks held, so
+	// it must not use the service, nor take long. Nil is never linked.
+	Other func() (OtherCore, bool)
 	// Publish gives a notification to the apps that are open. It is called
 	// once for each new record, when it is in the history and before any push,
 	// so that a visible app can show it and call Shown. It is called once more
@@ -820,7 +824,7 @@ func (s *Service) pushTo(n Notification, d *delivery, t target, steps chan<- ste
 		}
 		outcome := Retry // what an error above comes to: whether it may be pushed to isn't known
 		if err == nil {
-			outcome, _ = s.pushOnce(s.ctx, s.pusherFor(d, over), device, n)
+			outcome, _ = s.pushOnce(s.ctx, s.pusherFor(d, device, over), device, n)
 		}
 		if outcome == Took {
 			end.delivered = true
@@ -951,7 +955,7 @@ func (s *Service) SendTest(ctx context.Context, deviceID string) (Result, error)
 	pushing, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
-	test := s.pusherFor(&delivery{}, func() bool { return false })
+	test := s.pusherFor(&delivery{}, devices[i], func() bool { return false })
 	outcome, _ := s.pushOnce(pushing, test, devices[i], n)
 	switch {
 	case outcome == Took:

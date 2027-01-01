@@ -220,13 +220,16 @@ func (d *delivery) stop(devices ...string) {
 	}
 }
 
-// pusherFor is what makes the pushes of d, asking the other core when this one
-// can't, unless over says that d is pushed no more by then.
-func (s *Service) pusherFor(d *delivery, over func() bool) pusher {
-	p := RelayPusher{Direct: s.o.Pusher}
+// pusherFor is what makes the pushes of d to device, asking the other core when
+// this one can't, unless over says that d is pushed no more by then.
+func (s *Service) pusherFor(d *delivery, device PushDevice, over func() bool) pusher {
+	direct := seenPusher{s, device.Peer}
+	p := RelayPusher{Direct: direct}
 	linked := s.isLinked()
 	if d.adopted || linked {
-		p.Direct = &s.once // the other core may ask for it too, or have asked
+		// The other core may ask for it too, or have asked. The delivery keeps
+		// what was taken.
+		p.Direct = notingPusher{&s.once, direct, func() {}}
 	}
 	if !linked {
 		return p
@@ -270,7 +273,7 @@ func (s *Service) PushFor(ctx context.Context, endpoint string, n Notification) 
 		return Took, nil
 	}
 	// Whoever asked may not hear of it, as it stops or the push takes too long.
-	return s.pushOnce(ctx, notingPusher{&s.once, func() { s.reachedFor(n, device.name) }}, device, n)
+	return s.pushOnce(ctx, notingPusher{&s.once, seenPusher{s, device.Peer}, func() { s.reachedFor(n, device.name) }}, device, n)
 }
 
 // reachedFor notes that device has n, which was pushed for the other core.
@@ -292,15 +295,16 @@ func (s *Service) reachedFor(n Notification, device string) {
 	}
 }
 
-// notingPusher is oncePusher for a push whose outcome is to be kept even when
-// nobody waits for it any more.
+// notingPusher is oncePusher for one device, with what makes the push, and took
+// for one whose outcome is to be kept even when nobody waits for it any more.
 type notingPusher struct {
 	*oncePusher
-	took func()
+	direct seenPusher
+	took   func()
 }
 
 func (p notingPusher) Push(ctx context.Context, sub Subscription, n Notification) (Outcome, error) {
-	return p.push(ctx, sub, n, p.took)
+	return p.push(ctx, p.direct, sub, n, p.took)
 }
 
 // holding is the device that takes pushes at endpoint, if one does now.
@@ -364,13 +368,9 @@ func (o *oncePusher) allow(n Notification) error {
 	return nil
 }
 
-func (o *oncePusher) Push(ctx context.Context, sub Subscription, n Notification) (Outcome, error) {
-	return o.push(ctx, sub, n, func() {}) // the delivery keeps it
-}
-
-// push is Push, which calls took, if it starts the push and that is taken,
-// before anyone hears of it.
-func (o *oncePusher) push(ctx context.Context, sub Subscription, n Notification, took func()) (Outcome, error) {
+// push has direct push n to sub, unless that was done or is under way. It calls
+// took, if it starts the push and that is taken, before anyone hears of it.
+func (o *oncePusher) push(ctx context.Context, direct pusher, sub Subscription, n Notification, took func()) (Outcome, error) {
 	to := pushedTo{keptAt{n.Core, n.ID}, sub.Endpoint}
 	now := o.s.o.Now()
 	o.mu.Lock()
@@ -383,7 +383,7 @@ func (o *oncePusher) push(ctx context.Context, sub Subscription, n Notification,
 		o.pushes[to] = p
 		o.s.work.Go(func() { // the caller is counted there, so Close waits yet
 			defer close(p.done)
-			p.outcome, p.err = o.s.o.Pusher.Push(o.s.ctx, sub, n)
+			p.outcome, p.err = direct.Push(o.s.ctx, sub, n)
 			p.ended = o.s.o.Now()
 			if p.outcome == Took {
 				took()

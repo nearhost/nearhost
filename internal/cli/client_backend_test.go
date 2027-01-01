@@ -35,7 +35,7 @@ type mirrorCore struct {
 	answerErr error
 	// notes is the history, holdNotes holds it back while set, and
 	// noteFetches counts the times it was asked for.
-	notes       []notify.Notification
+	notes       []notify.Seen
 	holdNotes   chan struct{}
 	noteFetches int
 	// info, when set, is what Info says; otherwise a core of the API this

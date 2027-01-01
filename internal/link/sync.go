@@ -649,6 +649,26 @@ func (s *Service) host(own []Machine) string {
 	return ""
 }
 
+// OtherCore is the other core as showing a notification takes it, and false when
+// there is none or the link can't be read.
+func (s *Service) OtherCore() (notify.OtherCore, bool) {
+	p, linked, err := s.o.File.Peer()
+	if err != nil || !linked {
+		return notify.OtherCore{}, false
+	}
+	return notify.OtherCore{
+		Core: p.Core, Machine: p.Machine, URL: p.URL,
+		Self: func() (machine, url string) {
+			self, err := s.o.Self()
+			if err != nil {
+				return "", ""
+			}
+			return machineName(self.Machine, self.URL), self.URL
+		},
+		ToTheirs: func(src notify.Source) notify.Source { return s.names(s.running, p).ToTheirs(src) },
+	}, true
+}
+
 // KeysDiffer reports whether p, the other core, has another push key than this
 // one, as its last State said. Neither can then push to the other's devices.
 func (s *Service) KeysDiffer(p Peer) bool {

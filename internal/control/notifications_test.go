@@ -33,6 +33,7 @@ type notesFake struct {
 	*fakeBackend
 	history *notify.Store
 	push    *notify.PushStore
+	from    map[string]string // the machine of the other core that made a record, by ID
 
 	nmu sync.Mutex
 	log []string
@@ -59,7 +60,13 @@ func (f *notesFake) recorded() []string {
 	return slices.Clone(f.log)
 }
 
-func (f *notesFake) Notifications() []notify.Notification { return f.history.List() }
+func (f *notesFake) Notifications() []notify.Seen {
+	var out []notify.Seen
+	for _, n := range f.history.List() {
+		out = append(out, notify.Seen{Notification: n, From: f.from[n.ID]})
+	}
+	return out
+}
 func (f *notesFake) MarkNotificationsRead(ids []string) []string {
 	changed, _ := f.history.MarkRead(ids)
 	return changed
@@ -467,6 +474,42 @@ func TestNotificationsAreListedAndMarkedRead(t *testing.T) {
 }
 
 // The token routes say they are not there yet.
+// A notification of the other core's says which machine it is from, in the list
+// and on the stream. One of this core's own says nothing of it, as before.
+func TestNotificationsSayWhichCoreTheyAreFrom(t *testing.T) {
+	b := newNotesFake(t)
+	b.from = map[string]string{"theirs": "mini"}
+	s, ts := serveNetwork(t, b)
+	for _, id := range []string{"theirs", "own"} {
+		n := notify.Notification{ID: id, Title: id, Priority: notify.Normal, Created: time.Now(), Source: notify.Source{Kind: notify.FromMachine, Name: "leto"}}
+		if err := b.history.Add(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, body := netDo(t, ts, http.MethodGet, "/api/v1/notifications")
+	var list struct{ Notifications []map[string]any }
+	if err := json.Unmarshal([]byte(body), &list); err != nil || len(list.Notifications) != 2 {
+		t.Fatalf("the list = %s, %v", body, err)
+	}
+	for _, n := range list.Notifications {
+		from, has := n["from"]
+		if n["id"] == "theirs" && from != "mini" || n["id"] == "own" && has {
+			t.Errorf("listed as %v", n)
+		}
+	}
+
+	envs, _, err := newClient(s.l.Addr().String()).Events(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range b.Notifications() {
+		s.hub.Publish(Envelope{Kind: KindNotification, Notification: &n})
+		if e := <-envs; e.Notification == nil || e.Notification.From != b.from[n.ID] || e.Notification.ID != n.ID {
+			t.Errorf("published as %+v, want %+v", e.Notification, n)
+		}
+	}
+}
+
 func TestNotifyTokenRoutesAreUnimplemented(t *testing.T) {
 	ctx := context.Background()
 	c := dial(t, serve(t, newFake()))

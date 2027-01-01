@@ -96,7 +96,7 @@ var goTypes = map[string]reflect.Type{
 	"RegistryBody":        reflect.TypeFor[RegistryBody](),
 	"PresetsBody":         reflect.TypeFor[PresetsBody](),
 	"ProjectBody":         reflect.TypeFor[ProjectBody](),
-	"Notification":        reflect.TypeFor[notify.Notification](),
+	"Notification":        reflect.TypeFor[notify.Seen](),
 	"NotificationInput":   reflect.TypeFor[notify.Input](),
 	"NotificationSource":  reflect.TypeFor[notify.Source](),
 	"NotificationList":    reflect.TypeFor[NotificationList](),

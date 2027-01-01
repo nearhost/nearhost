@@ -153,7 +153,7 @@ func TestMirrorFollowsNotifications(t *testing.T) {
 
 	h.hub.Publish(control.Envelope{Kind: "from-a-newer-core", ID: "x"})
 	h.core.set(func(st *control.State) { st.Unread = 2 })
-	h.hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &notify.Notification{ID: "a", Title: "Build done"}})
+	h.hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &notify.Seen{Notification: notify.Notification{ID: "a", Title: "Build done"}}})
 	unread(2)
 	h.core.set(func(st *control.State) { st.Unread = 1 })
 	h.hub.Publish(control.Envelope{Kind: control.KindRead, IDs: []string{"a"}})
@@ -165,7 +165,7 @@ func TestMirrorFollowsNotifications(t *testing.T) {
 	start := time.Now()
 	for i := range rounds {
 		h.core.set(func(st *control.State) { st.Unread = 10 + i })
-		h.hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &notify.Notification{ID: "a"}})
+		h.hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &notify.Seen{Notification: notify.Notification{ID: "a"}}})
 		unread(10 + i)
 	}
 	if took := time.Since(start); took > rounds*refreshEvery/2 {

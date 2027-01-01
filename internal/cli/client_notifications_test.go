@@ -20,7 +20,7 @@ import (
 
 // Notifications is the history the test sets, held back until the test lets
 // it go.
-func (f *mirrorCore) Notifications() []notify.Notification {
+func (f *mirrorCore) Notifications() []notify.Seen {
 	f.mu.Lock()
 	list, hold := slices.Clone(f.notes), f.holdNotes
 	f.noteFetches++
@@ -44,7 +44,7 @@ func (f *mirrorCore) MarkNotificationsRead(ids []string) []string {
 	return changed
 }
 
-func (f *mirrorCore) setNotes(ns ...notify.Notification) {
+func (f *mirrorCore) setNotes(ns ...notify.Seen) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.notes = ns
@@ -57,15 +57,15 @@ func (f *mirrorCore) fetches() int {
 }
 
 // sent is a notification made ago.
-func sent(id string, ago time.Duration) notify.Notification {
-	return notify.Notification{
+func sent(id string, ago time.Duration) notify.Seen {
+	return notify.Seen{Notification: notify.Notification{
 		ID: id, Title: "title " + id, Priority: notify.High,
 		Source: notify.Source{Kind: notify.FromMachine, Name: "laptop"}, Created: time.Now().Add(-ago),
-	}
+	}}
 }
 
 // publish puts n on the stream, as the core does once its history has it.
-func (h *mirrorHarness) publish(n notify.Notification) {
+func (h *mirrorHarness) publish(n notify.Seen) {
 	h.hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &n})
 }
 
@@ -106,7 +106,7 @@ func arrived(props *tui.Proposals) string {
 	return strings.Join(ids, " ")
 }
 
-func notesBackend(t *testing.T, notes ...notify.Notification) (*mirrorHarness, *clientBackend, *tui.Proposals) {
+func notesBackend(t *testing.T, notes ...notify.Seen) (*mirrorHarness, *clientBackend, *tui.Proposals) {
 	t.Helper()
 	h := newMirrorHarness(t)
 	h.core.setNotes(notes...)
@@ -217,8 +217,8 @@ func TestInboxJoinsFetchesAndTheStream(t *testing.T) {
 	in := newInbox()
 	first := in.fetching()
 	second := in.fetching()
-	in.fetched(second, []notify.Notification{sent("b", time.Minute)})
-	in.fetched(first, []notify.Notification{sent("stale", time.Hour)})
+	in.fetched(second, []notify.Seen{sent("b", time.Minute)})
+	in.fetched(first, []notify.Seen{sent("stale", time.Hour)})
 	if got := listed(in.view(0)); got != "b*" {
 		t.Errorf("after a stale answer: %q", got)
 	}
@@ -226,12 +226,12 @@ func TestInboxJoinsFetchesAndTheStream(t *testing.T) {
 	came := sent("c", 0)
 	in.came(came)
 	in.readIDs([]string{"b"})
-	in.fetched(third, []notify.Notification{sent("b", time.Minute)})
+	in.fetched(third, []notify.Seen{sent("b", time.Minute)})
 	if got := listed(in.view(0)); got != "c* b" {
 		t.Errorf("after the stream spoke during a fetch: %q", got)
 	}
 	// An answer takes the place of the list: what it lacks has been dropped.
-	in.fetched(in.fetching(), []notify.Notification{sent("d", 0)})
+	in.fetched(in.fetching(), []notify.Seen{sent("d", 0)})
 	if got := listed(in.view(0)); got != "d*" {
 		t.Errorf("after a whole new list: %q", got)
 	}
@@ -248,8 +248,8 @@ func TestInboxAnnouncesWhatAFetchBroughtFirst(t *testing.T) {
 	in := newInbox()
 	old, fresh := sent("old", 0), sent("fresh", 0)
 	in.attached()
-	in.fetched(in.fetching(), []notify.Notification{old})
-	in.fetched(in.fetching(), []notify.Notification{fresh, old})
+	in.fetched(in.fetching(), []notify.Seen{old})
+	in.fetched(in.fetching(), []notify.Seen{fresh, old})
 	if !in.came(fresh) {
 		t.Error("the fetch took its alert")
 	}
@@ -259,7 +259,7 @@ func TestInboxAnnouncesWhatAFetchBroughtFirst(t *testing.T) {
 	// Attached again, one made meanwhile is in the first fetch.
 	missed := sent("missed", 0)
 	in.attached()
-	in.fetched(in.fetching(), []notify.Notification{missed, fresh, old})
+	in.fetched(in.fetching(), []notify.Seen{missed, fresh, old})
 	if in.came(missed) || in.came(fresh) || in.came(old) {
 		t.Error("reconnecting replayed one")
 	}
@@ -274,7 +274,7 @@ func TestInboxLateFetchOfTheOldConnection(t *testing.T) {
 	in.attached()
 	in.fetched(late, nil)
 	missed := sent("missed", 0)
-	in.fetched(in.fetching(), []notify.Notification{missed})
+	in.fetched(in.fetching(), []notify.Seen{missed})
 	if in.came(missed) {
 		t.Error("reconnecting replayed one")
 	}
@@ -282,7 +282,7 @@ func TestInboxLateFetchOfTheOldConnection(t *testing.T) {
 	in.attached()
 	in.fetching()
 	again := sent("again", 0)
-	in.fetched(in.fetching(), []notify.Notification{again})
+	in.fetched(in.fetching(), []notify.Seen{again})
 	if in.came(again) {
 		t.Error("replayed after a second fetch")
 	}
@@ -295,7 +295,7 @@ func TestInboxForgetsWhatTheCoreHasDropped(t *testing.T) {
 	in.since = time.Now().Add(-time.Hour)
 	in.attached()
 	in.fetched(in.fetching(), nil)
-	at := func(i int) notify.Notification {
+	at := func(i int) notify.Seen {
 		n := sent(fmt.Sprint(i), 0)
 		n.Key = "k" // so that the list holds one, and the core's history all
 		n.Created = in.since.Add(time.Duration(i) * time.Millisecond)
@@ -349,7 +349,7 @@ func TestInboxForgetsNoneTooSoon(t *testing.T) {
 // The list is held to the core's own limits, as it tells of nothing it drops.
 func TestInboxTrimsToTheCoresLimits(t *testing.T) {
 	in := newInbox()
-	in.fetched(in.fetching(), []notify.Notification{sent("kept", time.Minute), sent("aged", notify.MaxAge+time.Minute)})
+	in.fetched(in.fetching(), []notify.Seen{sent("kept", time.Minute), sent("aged", notify.MaxAge+time.Minute)})
 	if got := listed(in.view(0)); got != "kept*" {
 		t.Errorf("with one too old: %q", got)
 	}
@@ -360,7 +360,7 @@ func TestInboxTrimsToTheCoresLimits(t *testing.T) {
 	if len(v.Notifications) != notify.MaxRecords || v.Unread != notify.MaxRecords || len(in.held) != notify.MaxRecords {
 		t.Errorf("%d listed, %d unread, %d held", len(v.Notifications), v.Unread, len(in.held))
 	}
-	if slices.ContainsFunc(v.Notifications, func(n notify.Notification) bool { return n.ID == "kept" }) {
+	if slices.ContainsFunc(v.Notifications, func(n notify.Seen) bool { return n.ID == "kept" }) {
 		t.Error("the oldest stayed")
 	}
 }
@@ -573,7 +573,7 @@ func TestInboxMarksOnlyWhatWasThere(t *testing.T) {
 
 // The core takes the IDs of a whole history at once, however long they are.
 func TestInboxMarksAFullHistory(t *testing.T) {
-	var notes []notify.Notification
+	var notes []notify.Seen
 	for i := range notify.MaxRecords {
 		notes = append(notes, sent(fmt.Sprintf("%064d", i), time.Minute))
 	}

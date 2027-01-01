@@ -139,8 +139,9 @@ type Actions interface {
 	// The notifications, and the pushes to paired devices. A device is given
 	// by its ID, which only the page host's gate says.
 
-	// Notifications is the history, newest first.
-	Notifications() []notify.Notification
+	// Notifications is the history as this core's clients see it, newest
+	// first.
+	Notifications() []notify.Seen
 	// MarkNotificationsRead marks the notifications with ids as read, or
 	// every one when ids is nil, and returns the IDs of those that were
 	// unread. The server tells the clients.
@@ -297,7 +298,7 @@ func (UnimplementedActions) Devices() ([]DeviceInfo, error) { return nil, ErrUni
 func (UnimplementedActions) RevokeDevice(string) error      { return ErrUnimplemented }
 func (UnimplementedActions) RecheckFirewall() error         { return ErrUnimplemented }
 
-func (UnimplementedActions) Notifications() []notify.Notification    { return nil }
+func (UnimplementedActions) Notifications() []notify.Seen            { return nil }
 func (UnimplementedActions) MarkNotificationsRead([]string) []string { return nil }
 func (UnimplementedActions) NotificationShown(string, string)        {}
 func (UnimplementedActions) SetVisible(string, bool)                 {}
