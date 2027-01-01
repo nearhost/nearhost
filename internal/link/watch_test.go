@@ -195,6 +195,10 @@ func TestWatchLeavingOutlastsLateCalls(t *testing.T) {
 	if got := mini.watch(); !got.Left.Equal(left.Left) || !got.ForGood {
 		t.Errorf("after late calls mini keeps %+v", got)
 	}
+	// From here on leto answers no check: its answer would be one of another run
+	// than the one that leaves next, and so a return.
+	leto.setBefore(func(http.ResponseWriter, *http.Request) bool { panic(http.ErrAbortHandler) })
+	c.checks(leto)
 	if code := call("POST /leaving", "no JSON", "another"); code != http.StatusBadRequest {
 		t.Errorf("POST /leaving without JSON = %d", code)
 	}
