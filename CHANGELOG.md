@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.24.0](https://github.com/nearhost/nearhost/compare/v0.23.0...v0.24.0) (2027-01-01)
+
+
+### Features
+
+* **agents:** ask Nearhost to show media ([#860](https://github.com/nearhost/nearhost/issues/860)) ([93bc52a](https://github.com/nearhost/nearhost/commit/93bc52a4015c49ec389c7f3b3d1ef0852905885d))
+* **core:** collections in the state, the control API and notifications ([#861](https://github.com/nearhost/nearhost/issues/861)) ([3fd25f0](https://github.com/nearhost/nearhost/commit/3fd25f0033d38becc5e3132874542fdf753f6292))
+* **documents:** byte ranges for files served from /d/ ([#855](https://github.com/nearhost/nearhost/issues/855)) ([9bee0ed](https://github.com/nearhost/nearhost/commit/9bee0edd9e9604375ede899bac1689f07c5b7b48))
+* **documents:** read ahead when a file comes over SSH ([#856](https://github.com/nearhost/nearhost/issues/856)) ([0c22ff4](https://github.com/nearhost/nearhost/commit/0c22ff4d28d7a7e5cc2402776c1c3697db98ae07))
+* **documents:** serve collections of media ([#859](https://github.com/nearhost/nearhost/issues/859)) ([ad7895e](https://github.com/nearhost/nearhost/commit/ad7895e6014e435c74b49731dc19c2fc2b4bf43c))
+* **skill:** show images, video and audio ([#867](https://github.com/nearhost/nearhost/issues/867)) ([bafbbca](https://github.com/nearhost/nearhost/commit/bafbbca7f7a4d1a93521de5b44a993e0701b1e63))
+* the app and the Herdr panel with Files ([#877](https://github.com/nearhost/nearhost/issues/877)) ([1acd4ad](https://github.com/nearhost/nearhost/commit/1acd4ad0ab0afad2dbc9a7ca8f8c40f5a020afe9))
+* **tui:** media requests, and one Files row ([#862](https://github.com/nearhost/nearhost/issues/862)) ([edae489](https://github.com/nearhost/nearhost/commit/edae489eb25405607b1c89f79308a023a63f80ba))
+
+
+### Bug Fixes
+
+* **agents:** judge a project's path as it will be opened ([#870](https://github.com/nearhost/nearhost/issues/870)) ([6d6632b](https://github.com/nearhost/nearhost/commit/6d6632b337da7b0a0cfc834bbe8459790f68d6ac))
+* **agents:** show hidden characters by one rule wherever agents' text is shown ([#872](https://github.com/nearhost/nearhost/issues/872)) ([0b39ee9](https://github.com/nearhost/nearhost/commit/0b39ee9480d13338dd5e3b4f3f2250d852c86403))
+* **agents:** show repeated media anew, and name files plainly ([#863](https://github.com/nearhost/nearhost/issues/863)) ([5c21194](https://github.com/nearhost/nearhost/commit/5c21194678178e8176fda9325717b9266203032b))
+* **deps:** pgx, OpenTelemetry and js-yaml for security fixes ([#878](https://github.com/nearhost/nearhost/issues/878)) ([946101f](https://github.com/nearhost/nearhost/commit/946101fbf112ff704cb4ef0e9358d52cedb96dcc))
+* **documents:** serve only from the folder that was approved ([#868](https://github.com/nearhost/nearhost/issues/868)) ([49700ef](https://github.com/nearhost/nearhost/commit/49700ef20aa719dcf91878424e3cb02536975175))
+
+
+### Performance Improvements
+
+* **documents:** check a path's folders at once over SSH ([#858](https://github.com/nearhost/nearhost/issues/858)) ([3dfc241](https://github.com/nearhost/nearhost/commit/3dfc241de4c8ab810f578a38d34158f63ad00d1c))
+
 ## [0.23.0](https://github.com/nearhost/nearhost/compare/v0.22.0...v0.23.0) (2026-12-31)
 
 
