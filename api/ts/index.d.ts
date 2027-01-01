@@ -1878,7 +1878,6 @@ export interface components {
             Server: string;
             Root: string;
             Requester: string;
-            RootHandle: string;
             Docs: components["schemas"]["Doc"][] | null;
             /** Format: date-time */
             Opened: string;

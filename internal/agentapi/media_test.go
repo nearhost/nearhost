@@ -51,6 +51,13 @@ func newFakeMediaShower(c *clock) *fakeMediaShower {
 	return &fakeMediaShower{table: documents.NewCollections(c.Now), missing: map[string]bool{}, links: map[string]string{}}
 }
 
+// set changes f as change does, while a request may be reading it.
+func (f *fakeMediaShower) set(change func(f *fakeMediaShower)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(f)
+}
+
 func (f *fakeMediaShower) ResolveMedia(_ context.Context, _ string, asked []MediaPath) ([]documents.MediaFile, error) {
 	if f.onResolve != nil {
 		f.onResolve()
@@ -1392,5 +1399,19 @@ func TestPlainTextCountsJoiners(t *testing.T) {
 	}
 	if !plainName("shop") || plainName(five) {
 		t.Error("a project's name takes a joiner")
+	}
+}
+
+// Files that fail for one reason have its code, and others the general one.
+func TestMediaProblemsCode(t *testing.T) {
+	gone, unconfirmed := MediaProblem{Code: report.AgentMediaNotThere}, MediaProblem{Code: report.AgentPathUnconfirmed}
+	for want, files := range map[report.Code][]MediaProblem{
+		report.AgentMediaNotThere:   {gone, gone},
+		report.AgentPathUnconfirmed: {unconfirmed},
+		report.AgentNotMedia:        {gone, unconfirmed},
+	} {
+		if got := (&MediaProblems{Files: files}).code(); got != want {
+			t.Errorf("%+v: %s, want %s", files, got, want)
+		}
 	}
 }

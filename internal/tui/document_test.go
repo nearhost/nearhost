@@ -360,3 +360,23 @@ func TestDocShowsHiddenCharacters(t *testing.T) {
 		t.Errorf("the panel's line is %q", got)
 	}
 }
+
+// A whole drive or share is said to be one, as D: alone is easy to miss.
+func TestDocPromptForAWholeDrive(t *testing.T) {
+	for _, c := range []struct{ origin, root, want string }{
+		{config.LocalServer, "D:", "Nearhost will serve everything on drive D:, except dotfiles."},
+		{config.LocalServer, "D:/", "Nearhost will serve everything on drive D:, except dotfiles."},
+		{"apollo", "/D:", "Nearhost will serve everything on drive D:, except dotfiles."},
+		{config.LocalServer, "//srv/share", `Nearhost will serve everything on the share \\srv\share, except dotfiles.`},
+		{config.LocalServer, "//srv/sha\u200bre", `Nearhost will serve everything on the share \\srv\sha<U+200B>re, except dotfiles.`},
+		{config.LocalServer, "//srv/share/a", "Nearhost will serve files in //srv/share/a, except dotfiles."},
+		{config.LocalServer, "D:/a", "Nearhost will serve files in D:/a, except dotfiles."},
+	} {
+		m, _, _ := projectFormModel(t)
+		m.homeDir = func() (string, error) { return "/Users/dev", nil }
+		r := docReq(m)
+		r.Origin, r.Root = c.origin, c.root
+		askDoc(m, r)
+		wantText(t, m, c.want)
+	}
+}

@@ -283,6 +283,10 @@ func (f *answerFS) RealPath(ctx context.Context, p string) (string, error) {
 	return p, nil
 }
 
+func (f *answerFS) SystemPath(ctx context.Context, p string) (string, error) {
+	return f.RealPath(ctx, p)
+}
+
 func (f *answerFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 	if err := f.call(ctx); err != nil {
 		return nil, err
@@ -398,7 +402,7 @@ func TestResolveMediaFailsWhole(t *testing.T) {
 func TestResolveMediaRefusesWhatTheHandlerWould(t *testing.T) {
 	const p = "/C:/j/a.png"
 	gone := &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
-	const junction, isntThere = "a.png is reached through a junction or a mounted folder, which Nearhost can't serve from. Give the path it leads to.", "a.png isn't there."
+	const unconfirmed, isntThere = "Nearhost can't confirm where a.png is. Give its real path.", "a.png isn't there."
 	there, none := fstest.MapFS{"C:/j/a.png": {}}, fstest.MapFS{}
 	deleted := &answerFS{files: fstest.MapFS{"C:/j/a.png": {}}, openAt: gone}
 	deleted.onOpen = func() { delete(deleted.files, "C:/j/a.png") }
@@ -408,11 +412,8 @@ func TestResolveMediaRefusesWhatTheHandlerWould(t *testing.T) {
 		local bool
 		want  agentapi.MediaProblem
 	}{
-		// filepath.EvalSymlinks stops with a bare ENOTDIR at a junction or a
-		// volume mounted in a folder, which os.Stat follows.
-		{"a junction", &answerFS{files: there, realAt: syscall.ENOTDIR}, true, agentapi.MediaProblem{Path: p, Code: report.AgentNotMedia, Why: junction}},
 		{"a path through a file", &answerFS{files: none, realAt: syscall.ENOTDIR}, true, agentapi.MediaProblem{Path: p, Code: report.AgentMediaNotThere, Why: isntThere}},
-		{"opened as another path", &answerFS{files: there, openAt: gone}, true, agentapi.MediaProblem{Path: p, Code: report.AgentNotMedia, Why: junction}},
+		{"opened as another path", &answerFS{files: there, openAt: gone}, true, agentapi.MediaProblem{Path: p, Code: report.AgentPathUnconfirmed, Why: unconfirmed}},
 		{"deleted before it is opened", deleted, true, agentapi.MediaProblem{Path: p, Code: report.AgentMediaNotThere, Why: isntThere}},
 		{"on a server, not the file at its path", &answerFS{files: there, openAt: gone}, false, agentapi.MediaProblem{Path: p, Code: report.AgentNotMedia, Why: "Nearhost couldn't read a.png."}},
 	} {

@@ -3,6 +3,7 @@ package documents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"io/fs"
@@ -114,7 +115,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rel := strings.Join(segs, "/")
 	if err := h.serve(w, r, tr, rel, segs, slash); err != nil {
-		failed(w, r, tr.Server, path.Join(tr.Root, rel), err)
+		failed(w, r, tr.Server, JoinPath(tr.Root, rel), err)
 	}
 }
 
@@ -158,7 +159,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, tr Tree, rel str
 	if path.Clean(root) != path.Clean(tr.Root) {
 		return fs.ErrNotExist
 	}
-	real, err := fsys.RealPath(ctx, path.Join(root, rel))
+	real, err := fsys.RealPath(ctx, JoinPath(root, rel))
 	if err != nil {
 		return explain(ctx, fsys, root, rel, err)
 	}
@@ -183,7 +184,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, tr Tree, rel str
 			redirectSlash(w, r, url.PathEscape(segs[len(segs)-1]))
 			return nil
 		}
-		real, err = fsys.RealPath(ctx, path.Join(real, "index.html"))
+		real, err = fsys.RealPath(ctx, JoinPath(real, "index.html"))
 		if errors.Is(err, ErrNotConnected) {
 			return err
 		}
@@ -215,12 +216,12 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, tr Tree, rel str
 	// checks above, so they are applied again to the file Open actually
 	// opened: below the root, with no dot segment, and in a hidden tree a
 	// document or asset by its own name. One that fails is missing.
-	f, opened, err := fsys.Open(ctx, root, tr.RootHandle, real)
+	f, opened, err := fsys.Open(ctx, root, real)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	openedReal := path.Join(root, opened)
+	openedReal := JoinPath(root, opened)
 	if _, ok := Below(root, openedReal); !ok {
 		return fs.ErrNotExist
 	}
@@ -228,6 +229,50 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, tr Tree, rel str
 		return fs.ErrNotExist
 	}
 	return sendFile(w, r, f, assetName(name, openedReal), info.Size())
+}
+
+// ConfirmDocument opens rel in a tree at root as a request for it would, and
+// gives the error that would answer the request. It wraps ErrUnconfirmed when
+// that is that the document isn't there, though it is. Both paths are
+// SystemPath's.
+func ConfirmDocument(ctx context.Context, fsys FS, root, rel string) error {
+	p := JoinPath(root, rel)
+	return confirm(ctx, fsys, p, []string{root, p}, func() (File, error) {
+		f, _, err := fsys.Open(ctx, root, p)
+		return f, err
+	})
+}
+
+// ConfirmFile is ConfirmDocument for the one file at p of a collection.
+func ConfirmFile(ctx context.Context, fsys FS, p string) error {
+	return confirm(ctx, fsys, p, []string{p}, func() (File, error) { return fsys.OpenAt(ctx, p) })
+}
+
+// confirm checks that each of paths resolves to itself, and that open opens
+// the file at p.
+func confirm(ctx context.Context, fsys FS, p string, paths []string, open func() (File, error)) error {
+	err := func() error {
+		for _, want := range paths {
+			real, err := fsys.RealPath(ctx, want)
+			if err != nil {
+				return err
+			}
+			if path.Clean(real) != path.Clean(want) {
+				return fs.ErrNotExist
+			}
+		}
+		f, err := open()
+		if err == nil {
+			f.Close()
+		}
+		return err
+	}()
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		if _, missing := fsys.Stat(ctx, p); missing == nil {
+			return fmt.Errorf("%w: %s", ErrUnconfirmed, p)
+		}
+	}
+	return err
 }
 
 // beforeOpen, when set, runs in serve between the first checks on the
@@ -270,7 +315,7 @@ func explain(ctx context.Context, fsys FS, root, rel string, err error) error {
 		return err
 	}
 	for dir := path.Dir(rel); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		real, derr := fsys.RealPath(ctx, path.Join(root, dir))
+		real, derr := fsys.RealPath(ctx, JoinPath(root, dir))
 		if errors.Is(derr, ErrNotConnected) {
 			return derr
 		}

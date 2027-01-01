@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -52,6 +51,7 @@ type mediaFileBody struct {
 	Path    string `json:"path"`
 	Caption string `json:"caption"`
 	given   string // Path as the agent wrote it
+	problem string // why Path can't be looked for, once shownPath has judged it
 }
 
 // badMediaBody is why req, whose paths are as origin's machine names them,
@@ -69,8 +69,8 @@ func badMediaBody(req mediaReqBody) *report.Message {
 		return badMediaText("title", maxMediaTitle)
 	}
 	for i, f := range req.Files {
-		if msg := badDocPath(fmt.Sprintf("files[%d].path", i), f.Path); msg != "" {
-			return report.Errorf(report.AgentBadPath, "%s", msg)
+		if f.problem != "" {
+			return report.Errorf(report.AgentBadPath, "%s", f.problem)
 		}
 		if !plainText(f.Caption, maxMediaCaption) {
 			return badMediaText(fmt.Sprintf("files[%d].caption", i), maxMediaCaption)
@@ -120,7 +120,7 @@ func (s *Server) resolveMedia(w http.ResponseWriter, r *http.Request, origin str
 	var captions []string
 	seen := map[string]bool{}
 	for _, f := range req.Files {
-		if p := path.Clean(f.Path); !seen[p] {
+		if p := f.Path; !seen[p] {
 			seen[p] = true
 			paths, captions = append(paths, MediaPath{Path: p, Given: f.given}), append(captions, f.Caption)
 		}
@@ -176,7 +176,8 @@ func (s *Server) mediaRequest(w http.ResponseWriter, r *http.Request) {
 	// Only spaces are trimmed: a line break stays, and is refused.
 	req.Title = strings.Trim(req.Title, " ")
 	for i, f := range req.Files {
-		req.Files[i] = mediaFileBody{Path: serverPath(o, plainDrivePath(f.Path)), Caption: strings.Trim(f.Caption, " "), given: f.Path}
+		p, problem := s.shownPath(o, fmt.Sprintf("files[%d].path", i), f.Path)
+		req.Files[i] = mediaFileBody{Path: p, Caption: strings.Trim(f.Caption, " "), given: f.Path, problem: problem}
 	}
 	if m := badMediaBody(req); m != nil {
 		fail(w, http.StatusBadRequest, m)

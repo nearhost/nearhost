@@ -58,19 +58,32 @@ func plainDrivePath(v string) string {
 // request, or "" when it can: it must be absolute, without NUL, not a
 // network path, and at most maxDocPath bytes. The Shower checks the rest.
 func badDocPath(name, v string) string {
+	if msg := badDocText(name, v); msg != "" {
+		return msg
+	}
+	if msg := windowsPathProblem(name, v); msg != "" {
+		return msg
+	}
+	if !path.IsAbs(v) && !drivePath(v) {
+		return notAbsolute(name, v)
+	}
+	return ""
+}
+
+// badDocText is why v can't be a path at all, or "" when it can.
+func badDocText(name, v string) string {
 	switch {
 	case strings.ContainsRune(v, 0):
 		return name + " must not contain NUL"
 	case len(v) > maxDocPath:
 		return fmt.Sprintf("%s must be at most %d bytes", name, maxDocPath)
 	}
-	if msg := windowsPathProblem(name, v); msg != "" {
-		return msg
-	}
-	if !path.IsAbs(v) && !drivePath(v) {
-		return fmt.Sprintf("%s must be absolute, not %q", name, v)
-	}
 	return ""
+}
+
+// notAbsolute is why the relative path v can't be the field called name.
+func notAbsolute(name, v string) string {
+	return fmt.Sprintf("%s must be absolute, not %q", name, v)
 }
 
 // hasPrefixFold reports whether v starts with prefix, ignoring case.
@@ -127,9 +140,9 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o := origin(r)
-	req.Path, req.Root = plainDrivePath(req.Path), plainDrivePath(req.Root)
-	req.Path, req.Root = serverPath(o, req.Path), serverPath(o, req.Root)
-	if msg := cmp.Or(badDocPath("path", req.Path), badDocPath("root", req.Root)); msg != "" {
+	doc, badPath := s.shownPath(o, "path", req.Path)
+	root, badRoot := s.shownPath(o, "root", req.Root)
+	if msg := cmp.Or(badPath, badRoot); msg != "" {
 		fail(w, http.StatusBadRequest, report.Errorf(report.AgentBadPath, "%s", msg))
 		return
 	}
@@ -145,10 +158,8 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Label = unlessBlank(req.Label)
-	doc := path.Clean(req.Path)
-
 	ctx, cancel := detached(r.Context(), OpenTimeout)
-	res, err := s.opts.Shower.Resolve(ctx, o, doc, path.Clean(req.Root))
+	res, err := s.opts.Shower.Resolve(ctx, o, doc, root)
 	cancel()
 	switch {
 	case errors.Is(err, ErrNotConnected):
@@ -159,6 +170,9 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, ErrBadDocument):
 		fail(w, http.StatusBadRequest, failed(report.AgentNotADocument, err))
+		return
+	case errors.Is(err, ErrUnconfirmed):
+		fail(w, http.StatusBadRequest, failed(report.AgentPathUnconfirmed, err).With("path", doc))
 		return
 	case err != nil:
 		fail(w, http.StatusBadGateway, failed(report.AgentDocumentFailed, err))

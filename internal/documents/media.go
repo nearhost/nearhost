@@ -38,7 +38,7 @@ func MediaKindOf(p string) (kind MediaKind, ok bool) {
 }
 
 // MediaFile is one file of a collection. Path is resolved, as the server's
-// FS.RealPath gives it, absolute and in slash form: a file whose path
+// FS.SystemPath gives it, absolute and in slash form: a file whose path
 // resolves elsewhere later isn't served.
 type MediaFile struct {
 	Name    string // the base name in the address and on the page

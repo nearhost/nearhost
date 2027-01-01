@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"path"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -46,7 +45,12 @@ func (r MediaRequest) named() string {
 // several.
 func (r MediaRequest) oneFolder() (dir string, ok bool) {
 	for i, f := range r.Files {
-		if d := path.Dir(f.Path); i == 0 {
+		// Not path.Dir, which drops a slash of a share's //srv/share.
+		d := f.Path[:strings.LastIndex(f.Path, "/")+1]
+		if len(d) > 1 {
+			d = strings.TrimSuffix(d, "/")
+		}
+		if i == 0 {
 			dir = d
 		} else if d != dir {
 			return "", false

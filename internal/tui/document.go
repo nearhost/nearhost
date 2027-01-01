@@ -121,6 +121,9 @@ func (f *docForm) lines(width int) []string {
 	}
 	lines := wrap(what, width)
 	serves := "Nearhost will serve files in " + f.root + ", except dotfiles."
+	if all := wholeOf(f.r.Root); all != "" {
+		serves = "Nearhost will serve everything on " + safetext.Visible(all) + ", except dotfiles."
+	}
 	if documents.InHiddenFolder(f.r.Root) {
 		serves = "Nearhost will serve files in " + f.root + ". It is in a hidden folder, so only documents and their assets are served from it."
 	}
@@ -131,6 +134,18 @@ func (f *docForm) lines(width int) []string {
 		lines = append(lines, wrap(granted, width)...)
 	}
 	return append(lines, f.outcome(width)...)
+}
+
+// wholeOf names the drive or Windows share that root is the top of, and is ""
+// for a folder on one.
+func wholeOf(root string) string {
+	if drive := remotepath.Drive(root); drive != "" && remotepath.Within(drive, root) {
+		return "drive " + drive
+	}
+	if share, ok := strings.CutPrefix(root, "//"); ok && strings.Count(strings.TrimSuffix(share, "/"), "/") == 1 {
+		return `the share \\` + strings.ReplaceAll(strings.TrimSuffix(share, "/"), "/", `\`)
+	}
+	return ""
 }
 
 func (f *docForm) heading() heading { return heading{title: "Show a document"} }

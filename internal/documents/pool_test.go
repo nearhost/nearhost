@@ -188,7 +188,7 @@ func TestPoolIdle(t *testing.T) {
 func TestPoolKeepsAnOpenFile(t *testing.T) {
 	for name, open := range map[string]func(ctx context.Context, fsys FS, dir string) (File, error){
 		"Open": func(ctx context.Context, fsys FS, dir string) (File, error) {
-			f, _, err := fsys.Open(ctx, dir, rootHandlePath(dir), dir+"/pool_test.go")
+			f, _, err := fsys.Open(ctx, dir, dir+"/pool_test.go")
 			return f, err
 		},
 		"OpenAt": func(ctx context.Context, fsys FS, dir string) (File, error) {

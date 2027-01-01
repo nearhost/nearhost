@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -15,6 +15,7 @@ import (
 	"github.com/nearhost/nearhost/internal/desktop"
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/oserr"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/safetext"
@@ -35,6 +36,8 @@ type shower struct {
 	eng   *atomic.Pointer[engine.Engine]
 	// open opens a URL in the laptop's browser; tests replace it.
 	open func(url string) error
+	// systemDrive is the top of the drive that holds Windows, or "".
+	systemDrive string
 	// changed, when set, has the core's clients fetch the state again.
 	changed func()
 	// stop ends the watch on the engine's events, once attach has started
@@ -45,7 +48,7 @@ type shower struct {
 // newShower returns a shower with no trees or media, reading servers' files through
 // eng once it is attached.
 func newShower(eng *atomic.Pointer[engine.Engine]) *shower {
-	s := &shower{table: documents.NewTable(time.Now), media: documents.NewCollections(time.Now), eng: eng, open: desktop.OpenURL}
+	s := &shower{table: documents.NewTable(time.Now), media: documents.NewCollections(time.Now), eng: eng, open: desktop.OpenURL, systemDrive: documents.SystemDrive()}
 	s.pool = documents.NewPool(s.dial, documentsIdle)
 	return s
 }
@@ -77,6 +80,32 @@ func (e badDocument) Error() string { return string(e) }
 // Unwrap is agentapi.ErrBadDocument.
 func (e badDocument) Unwrap() error { return agentapi.ErrBadDocument }
 
+// unconfirmed is a document that is there by a path that Nearhost can't serve
+// it from; it reads as what to tell the agent.
+type unconfirmed struct{ error }
+
+// Error is what to tell the agent.
+func (unconfirmed) Error() string {
+	return "Nearhost can't confirm where this file is. Give its real path."
+}
+
+// Unwrap is the cause and agentapi.ErrUnconfirmed.
+func (e unconfirmed) Unwrap() []error { return []error{e.error, agentapi.ErrUnconfirmed} }
+
+// unservable gives err, from looking for the document the agent named p on this
+// machine, as the agent is told of it.
+func unservable(p string, err error) error {
+	switch {
+	case errors.Is(err, documents.ErrUnconfirmed):
+		return unconfirmed{err}
+	case errors.Is(err, fs.ErrPermission):
+		return badDocument("Nearhost isn't allowed to read " + p)
+	case oserr.InUse(err):
+		return badDocument(p + " is in use by another program. Close it there, or ask again later")
+	}
+	return err
+}
+
 // noPage is an error of the engine's PageURL, marked as agentapi.ErrNoPage;
 // it reads as the engine's error.
 type noPage struct{ error }
@@ -97,18 +126,35 @@ func notConnected(err error) error {
 // Resolve finds the document at p on origin's machine, with its symlinks
 // resolved, and the tree it is shown from: root when the root rules accept
 // it, and otherwise the document's folder.
+//
+// On this machine both are in the system's own names before the rules judge
+// them, and everything after goes by those: what the user is asked, the grant,
+// the tree and each request. So a drive letter that is pointed elsewhere
+// changes nothing, and the home folder is known by every path to it. The
+// document is then opened as a request would, so that the user isn't asked
+// about one whose page would say it isn't there.
 func (s *shower) Resolve(ctx context.Context, origin, p, root string) (agentapi.Resolved, error) {
 	// The documents package works in slash form; a path on the laptop may
 	// arrive in the laptop's own form (C:\proj on Windows).
-	if origin == documents.LocalServer {
+	local := origin == documents.LocalServer
+	if local {
 		p, root = filepath.ToSlash(p), filepath.ToSlash(root)
 	}
 	fsys, err := s.pool.Open(ctx, origin)
 	if err != nil {
 		return agentapi.Resolved{}, notConnected(err)
 	}
-	doc, err := fsys.RealPath(ctx, p)
+	return s.resolve(ctx, fsys, local, p, root)
+}
+
+// resolve is Resolve on fsys, whose paths are in slash form. local is whether
+// it is this machine.
+func (s *shower) resolve(ctx context.Context, fsys documents.FS, local bool, p, root string) (agentapi.Resolved, error) {
+	doc, err := fsys.SystemPath(ctx, p)
 	if err != nil {
+		if local {
+			return agentapi.Resolved{}, unservable(p, err)
+		}
 		return agentapi.Resolved{}, notConnected(err)
 	}
 	info, err := fsys.Stat(ctx, doc)
@@ -126,12 +172,21 @@ func (s *shower) Resolve(ctx context.Context, origin, p, root string) (agentapi.
 	if err != nil {
 		return agentapi.Resolved{}, notConnected(err)
 	}
-	if real, err := fsys.RealPath(ctx, home); err == nil {
+	if real, err := fsys.SystemPath(ctx, home); err == nil {
 		home = real
+	}
+	// Windows' own drive is never served whole either, as / isn't elsewhere.
+	onSystemDrive := false
+	var alsoBarred func(dir string) bool
+	if local {
+		alsoBarred = func(dir string) bool {
+			onSystemDrive = s.systemDrive != "" && documents.SameFolder(dir, s.systemDrive)
+			return onSystemDrive || documents.HoldsFolder(dir, home)
+		}
 	}
 	// A root that can't be resolved is set aside for the document's folder,
 	// unless the server went away meanwhile.
-	sent, err := fsys.RealPath(ctx, root)
+	sent, err := fsys.SystemPath(ctx, root)
 	if err != nil {
 		if err := notConnected(err); errors.Is(err, agentapi.ErrNotConnected) {
 			return agentapi.Resolved{}, err
@@ -139,14 +194,17 @@ func (s *shower) Resolve(ctx context.Context, origin, p, root string) (agentapi.
 		sent = ""
 	}
 	hasGit := func(dir string) bool {
-		_, err := fsys.Stat(ctx, path.Join(dir, ".git"))
+		_, err := fsys.Stat(ctx, documents.JoinPath(dir, ".git"))
 		return err == nil
 	}
 	// A root in a hidden folder is served too: its tree, made with
 	// Hidden set, serves only documents and web assets. Table.Add sets
 	// Hidden from chosen, the same resolved string ChooseRoot judged, so
 	// its hidden result is not needed here.
-	chosen, _, ok := documents.ChooseRoot(sent, doc, home, hasGit)
+	chosen, _, ok := documents.ChooseRoot(sent, doc, home, hasGit, alsoBarred)
+	if !ok && onSystemDrive {
+		return agentapi.Resolved{}, badDocument("Nearhost won't serve the whole of the drive that holds Windows; save the document in a project or a folder of its own")
+	}
 	if !ok {
 		return agentapi.Resolved{}, badDocument("Nearhost won't serve your whole home folder; save the document in a project or a folder of its own")
 	}
@@ -157,6 +215,11 @@ func (s *shower) Resolve(ctx context.Context, origin, p, root string) (agentapi.
 	// The served pages refuse a backslash in a name, so its URL would only 404.
 	if strings.Contains(rel, "\\") {
 		return agentapi.Resolved{}, badDocument(shown + ": Nearhost can't serve a file whose name contains a backslash")
+	}
+	if local {
+		if err := documents.ConfirmDocument(ctx, fsys, chosen, rel); err != nil {
+			return agentapi.Resolved{}, unservable(p, err)
+		}
 	}
 	return agentapi.Resolved{Root: chosen, Doc: rel}, nil
 }

@@ -128,6 +128,18 @@ func TestMediaPromptForSeveralFolders(t *testing.T) {
 	lacksText(t, m, "In /home", "~", "more")
 }
 
+// A share's folder keeps both its slashes.
+func TestMediaPromptForAShare(t *testing.T) {
+	r := MediaRequest{Files: images("//srv/share/art/a.png", "//srv/share/art/b.png")}
+	if dir, one := r.oneFolder(); !one || dir != "//srv/share/art" {
+		t.Errorf("the folder is %q, %v", dir, one)
+	}
+	r.Files = images("/a.png")
+	if dir, one := r.oneFolder(); !one || dir != "/" {
+		t.Errorf("the folder of /a.png is %q, %v", dir, one)
+	}
+}
+
 // A Windows server's paths are shown as people there write them.
 func TestMediaPromptOnAWindowsServer(t *testing.T) {
 	m, _, _ := projectFormModel(t)

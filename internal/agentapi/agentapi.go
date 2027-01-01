@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -270,6 +271,8 @@ type Options struct {
 // Server is the API on every socket it listens on. Its methods are safe for
 // concurrent use.
 type Server struct {
+	windows bool // whether this machine opens files by Windows' rules; tests set it
+
 	opts    Options
 	handler http.Handler
 
@@ -388,7 +391,7 @@ func New(opts Options) *Server {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	s := &Server{opts: opts, listeners: map[string]*listener{}, proposals: map[string]*proposal{}, passes: map[string]*passRecord{}, docs: map[string]*docRecord{}, media: map[string]*mediaRecord{}, refused: map[refusal]time.Time{}, doctoring: map[string]bool{}, doctored: map[string]time.Time{}, freeOpens: map[string][]time.Time{}}
+	s := &Server{opts: opts, windows: runtime.GOOS == "windows", listeners: map[string]*listener{}, proposals: map[string]*proposal{}, passes: map[string]*passRecord{}, docs: map[string]*docRecord{}, media: map[string]*mediaRecord{}, refused: map[refusal]time.Time{}, doctoring: map[string]bool{}, doctored: map[string]time.Time{}, freeOpens: map[string][]time.Time{}}
 	s.handler = s.routes()
 	return s
 }

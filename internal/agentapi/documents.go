@@ -21,7 +21,10 @@ type Shower interface {
 	// Resolve finds the document at path on origin's machine and the tree
 	// it is shown from, applying the root rules to root. Its error wraps
 	// ErrNotConnected when the server isn't connected, fs.ErrNotExist when
-	// the document isn't there, or ErrBadDocument when it can't be shown.
+	// the document isn't there, ErrBadDocument when it can't be shown, or
+	// ErrUnconfirmed when Nearhost can't tell where it is. On this machine
+	// what it returns is in the system's own names, which may differ from
+	// what the agent sent.
 	Resolve(ctx context.Context, origin, path, root string) (Resolved, error)
 	// Served reports whether the tree at root on origin is served already,
 	// and the requester it was approved for. It must not block.
@@ -38,6 +41,11 @@ type Shower interface {
 // can't be shown: not a regular file, not markdown or HTML, or below a
 // dot segment.
 var ErrBadDocument = errors.New("not a document nearhost can show")
+
+// ErrUnconfirmed is wrapped by Shower.Resolve's error for a document that is
+// there, but whose place the system doesn't confirm, so its page would say that
+// it isn't.
+var ErrUnconfirmed = errors.New("nearhost can't confirm where the document is")
 
 // ErrNoPage is wrapped by Shower.Show's error when Nearhost's page isn't
 // served anywhere a URL can point to.
