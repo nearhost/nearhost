@@ -5897,7 +5897,7 @@ func TestScriptShowIsInTheSkill(t *testing.T) {
 		t.Fatal("SKILL.md has no show section")
 	}
 	for _, want := range []string{"<script> show <file>... ", "--caption", "--title", "<script> show-wait <id>", "Never write an HTML page", "`opened` is `false`", "MP4 (H.264)", "`.media`",
-		"without quotation marks", "Exit status 1", "exit status 2 and 5", "exit status 3", "Exit status 6", "Exit status 7"} {
+		"without quotes or apostrophes", "Exit status 1", "exit status 2 and 5", "exit status 3", "Exit status 6", "Exit status 7"} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the section lacks %q", want)
 		}
