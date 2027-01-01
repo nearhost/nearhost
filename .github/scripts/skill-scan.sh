@@ -9,14 +9,21 @@
 # From the environment:
 #   SNYK_TOKEN  a Snyk API token (app.snyk.io/account), not a `snyk auth` login
 #
-# Needs uvx and jq. Exits 1 on any finding, with its file and line, or when
-# the scan fails or finds no skill. Snyk's free tier allows few scans a day:
-# when it refuses one, the script says so and exits 0, since nothing was
-# scanned.
+# Needs uvx and jq. Exits 1 on any finding but the expected one below, with its
+# file and line, or when the scan fails or finds no skill. Snyk's free tier
+# allows few scans a day: when it refuses one, the script says so and exits 0,
+# since nothing was scanned.
 set -eu
 
 version=0.7.1
 skills=agents/nearhost/skills
+
+# The one finding that is a warning, up to this score of 1000: the skill is
+# there to ask Nearhost to add projects and open previews, each of which the
+# user approves, and the scan calls that changing services. Any other finding,
+# or a higher score, fails.
+expected=modifying_system_services
+expected_score=100
 
 [ -n "${SNYK_TOKEN:-}" ] || {
 	echo "SNYK_TOKEN is not set: Snyk Agent Scan needs an API token from https://app.snyk.io/account" >&2
@@ -49,17 +56,18 @@ count=$(printf '%s' "$out" | jq '[.scan_path_responses[].skill_risks[]] | length
 	exit 1
 }
 
-# One line per finding: skill, risk, score, first file and line cited, all
-# places cited, and the evidence, split by the unit separator. A tab would do
-# for jq, but read treats tabs as whitespace and merges empty fields, so a
-# finding that cites no place would shift its evidence into "Cited at".
-# Locations are relative to the skill's directory, which is named after the
-# skill.
-findings=$(printf '%s' "$out" | jq -r '
+# One line per finding: error or warning, skill, risk, score, first file and
+# line cited, all places cited, and the evidence, split by the unit separator.
+# A tab would do for jq, but read treats tabs as whitespace and merges empty
+# fields, so a finding that cites no place would shift its evidence into "Cited
+# at". Locations are relative to the skill's directory, which is named after
+# the skill.
+findings=$(printf '%s' "$out" | jq -r --arg expected "$expected" --argjson most "$expected_score" '
 	.scan_path_responses[].skill_risks[] as $s
 	| $s.risk_indexes | to_entries[] | select(.value != null)
 	| (.value.locations // []) as $l
-	| [$s.name, .key, (.value.score | tostring),
+	| (if .key == $expected and (.value.score | type == "number" and . <= $most) then "warning" else "error" end) as $level
+	| [$level, $s.name, .key, (.value.score | tostring),
 	   ($l[0].start.path // "SKILL.md"), ($l[0].start.line // 1 | tostring),
 	   ([$l[] | "\(.start.path):\(.start.line // 1)"] | join(", ")),
 	   (.value.evidence | gsub("\\s+"; " "))]
@@ -69,12 +77,12 @@ if [ -z "$findings" ]; then
 	exit 0
 fi
 
-printf '%s\n' "$findings" | while IFS="$(printf '\037')" read -r skill risk score file line places evidence; do
+printf '%s\n' "$findings" | while IFS="$(printf '\037')" read -r level skill risk score file line places evidence; do
 	if [ "$gh" = true ]; then
-		echo "::error file=$skills/$skill/$file,line=$line,title=Snyk $risk ($score/1000)::$evidence${places:+ Cited at: $places}"
+		echo "::$level file=$skills/$skill/$file,line=$line,title=Snyk $risk ($score/1000)::$evidence${places:+ Cited at: $places}"
 	else
-		echo "$skill: $risk ($score/1000) at ${places:-$file:$line}"
+		echo "$level: $skill: $risk ($score/1000) at ${places:-$file:$line}"
 		echo "  $evidence"
 	fi
 done
-exit 1
+if printf '%s\n' "$findings" | grep -q '^error'; then exit 1; fi
