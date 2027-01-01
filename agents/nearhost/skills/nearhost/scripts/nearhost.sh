@@ -18,6 +18,10 @@
 #                                                       close a session's passthroughs, or one
 #   nearhost.sh open <path> [--label X]                 open a document in the user's browser
 #   nearhost.sh open-wait <id>                          wait up to 50s for the answer
+#   nearhost.sh show <file>... [--title X] [--caption X]...
+#                                                       show images, video and audio; each
+#                                                       caption goes after its file
+#   nearhost.sh show-wait <id>                          wait up to 50s for the answer
 #   nearhost.sh notify <title> [--body X] [--link URL]  send the user a notification
 #       [--priority low|normal|high] [--key K]
 #
@@ -37,6 +41,15 @@ set -u
 
 API=1
 
+# SHOW_PATHS is set by show: the absolute paths of its files, one a line.
+SHOW_PATHS=""
+
+# nothing_shown ends what the script says with the paths of the files show
+# was given, for the agent to give the user.
+nothing_shown() {
+	printf '%s\n' "Nothing was shown. Tell the user the files are at:" "$SHOW_PATHS" >&2
+}
+
 die() {
 	code=$1
 	shift
@@ -51,6 +64,11 @@ die() {
 			printf '%s\n' "Nearhost isn't running or connected, so nothing was opened. Tell the user the document is at $DOCUMENT." >&2
 		fi ;;
 		3 | 5) printf '%s\n' "Nothing was opened. Tell the user the document is at $DOCUMENT." >&2 ;;
+		esac
+	fi
+	if [ -n "$SHOW_PATHS" ]; then
+		case $code in
+		2 | 3 | 5) nothing_shown ;;
 		esac
 	fi
 	# SOFT is set by passthrough-close, which always exits 0.
@@ -425,14 +443,19 @@ follow_id() {
 	BODY=$fi_body
 }
 
-# need CAP exits 5 unless this Nearhost lists CAP in its capabilities. An
-# older Nearhost has no such list, which counts as lacking every one.
-need() {
+# has CAP succeeds when this Nearhost lists CAP in its capabilities. An older
+# Nearhost has no such list, which counts as lacking every one.
+has() {
 	caps=$(printf '%s' "$HELLO" | sed -n 's/.*"capabilities":\[\([^]]*\)\].*/\1/p')
 	case $caps in
-	*\"$1\"*) ;;
-	*) die 5 "Nearhost on $(field laptop "$HELLO") doesn't support $1 yet: update Nearhost there." ;;
+	*\"$1\"*) return 0 ;;
 	esac
+	return 1
+}
+
+# need CAP exits 5 unless this Nearhost has CAP.
+need() {
+	has "$1" || die 5 "Nearhost on $(field laptop "$HELLO") doesn't support $1 yet: update Nearhost there."
 }
 
 # absolute PATH prints PATH as an absolute directory, as the shell sees it:
@@ -524,15 +547,21 @@ utf8() {
 	END { exit (bad || more) }'
 }
 
+# quoted WHAT VALUE sets QUOTED to VALUE as a JSON string. It exits 1, naming
+# it WHAT, for one that is not UTF-8, or too long for quote, which passes it
+# to awk in the environment.
+quoted() {
+	utf8 "$2" || die 1 "$1 is not valid UTF-8, so it was not sent."
+	# The shell says "Argument list too long" itself, which says no more.
+	QUOTED=$(quote "$2" 2>/dev/null) || die 1 "$1 is too long to send."
+}
+
 # json_field NAME VALUE adds the string VALUE, unless it is empty, to the
-# members of a JSON object in JSON. It exits 1 for one that is not UTF-8, or
-# too long for quote, which passes it to awk in the environment.
+# members of a JSON object in JSON, as quoted does.
 json_field() {
 	[ -n "$2" ] || return 0
-	utf8 "$2" || die 1 "The notification's text is not valid UTF-8, so it was not sent."
-	# The shell says "Argument list too long" itself, which says no more.
-	jf=$(quote "$2" 2>/dev/null) || die 1 "The notification's text is too long to send."
-	JSON="$JSON${JSON:+,}\"$1\":$jf"
+	quoted "The notification's text" "$2"
+	JSON="$JSON${JSON:+,}\"$1\":$QUOTED"
 }
 
 # approve_link prints on stderr where the user can answer the request in
@@ -577,18 +606,29 @@ held_back() {
 	n=$(text_field error "$BODY" | sed -n 's/^refused; ask again in \([0-9][0-9]*\) s$/\1/p')
 	[ -n "$n" ] || return 0
 	printf '%s\n' "$BODY"
+	# A No to a document holds back media too, and the other way round.
+	# Nearhost doesn't say here which of them it was.
+	hb_what=$1
+	[ "$1" != passthrough ] && has media && hb_what="document or media"
 	if [ -n "${DOCUMENT:-}" ]; then
-		said_no "The user said No to a $1 from this machine in Nearhost, so nothing was opened." "$n" " Tell the user the document is at $DOCUMENT."
+		said_no "The user said No to a $hb_what from this machine in Nearhost, so nothing was opened." "$n" " Tell the user the document is at $DOCUMENT."
 	fi
-	said_no "The user said No to a $1 from this machine in Nearhost." "$n"
+	said_no "The user said No to a $hb_what from this machine in Nearhost." "$n"
 }
 
 # held exits 6 for a request in BODY that Nearhost ended without asking,
 # as the user said No to another of its KIND from this machine, saying when
-# the agent may ask again. It returns for any other.
+# the agent may ask again. It returns for any other. Nearhost's reason says
+# what the No was to, as one to a document ends requests for media too, and
+# the other way round.
 held() {
 	[ "$(field held "$BODY")" = true ] || return 0
-	said_no "The user said No to another $1 from this machine in Nearhost, so this one was not asked." "$(field retry_after "$BODY")"
+	h_what=$1
+	case $(text_field reason "$BODY") in
+	*"another document request"*) h_what=document ;;
+	*"another media request"*) h_what="request to show media" ;;
+	esac
+	said_no "The user said No to another $h_what from this machine in Nearhost, so this one was not asked." "$(field retry_after "$BODY")"
 }
 
 # said_no exits 6 saying WHAT, that the agent must not ask again by itself,
@@ -599,6 +639,7 @@ said_no() {
 	else
 		printf '%s\n' "$1 Do not ask again on your own; if the user asks you to, you may ask again now.${3:-}" >&2
 	fi
+	[ -n "$SHOW_PATHS" ] && nothing_shown
 	exit 6
 }
 
@@ -912,18 +953,13 @@ private_file() {
 	(umask 077 && printf '%s\n' "$2" >"$1")
 }
 
-# token_file prints the path of this requester's token for this laptop.
+# token_file [KIND] prints the path of this requester's token for this
+# laptop: the passthrough token, or KIND's, documents or media, next to it
+# and apart from it.
 token_file() {
 	lid=$(field id "$HELLO")
 	plain_word "$lid" || return 1
-	printf '%s/tokens/%s/%s' "$(state_dir)" "$lid" "$REQUESTER"
-}
-
-# doc_token_file prints the path of this requester's documents token for
-# this laptop, next to the passthrough token and apart from it.
-doc_token_file() {
-	dtf=$(token_file) || return 1
-	printf '%s.documents' "$dtf"
+	printf '%s/tokens/%s/%s%s' "$(state_dir)" "$lid" "$REQUESTER" "${1:+.$1}"
 }
 
 # save_token [FILE] stores the token in BODY, if it has one, in FILE or by
@@ -940,6 +976,7 @@ save_token() {
 	else
 		tf=$(token_file) || return 0
 	fi
+	[ -n "$tf" ] || return 0
 	private_dir "$(state_dir)" "$(state_dir)/tokens" "$(dirname "$tf")" || return 0
 	private_file "$tf" "$tok"
 }
@@ -947,7 +984,7 @@ save_token() {
 # show_body prints BODY without the one-time token, which belongs in the
 # token file and never in what an agent reads.
 show_body() {
-	printf '%s\n' "$BODY" | sed 's/"token":"[^"]*",\{0,1\}//; s/,}/}/'
+	printf '%s\n' "$BODY" | sed 's/"token":"[^"]*",\{0,1\}//; s/,}$/}/'
 }
 
 # save_session [TARGET] notes that this session has a passthrough open, or
@@ -1352,83 +1389,173 @@ pass_find() {
 	esac
 }
 
-# pass_post POSTS the request, with the stored token. A token Nearhost no
-# longer knows is dropped and the request asked again without it.
-pass_post() {
+# send_with_token URL FILE BODY POSTS BODY, a JSON object without its closing
+# brace, with the token stored in FILE. A token Nearhost no longer knows is
+# dropped and the request asked again without it.
+send_with_token() {
 	tok=""
-	tf=""
-	if [ "$REQUESTER" != agent ] && tf=$(token_file) && [ -f "$tf" ]; then
-		IFS= read -r tok <"$tf" || :
+	if [ "$REQUESTER" != agent ] && [ -n "$2" ] && [ -f "$2" ]; then
+		IFS= read -r tok <"$2" || :
 		case $tok in
 		*[!A-Za-z0-9_-]*) tok="" ;;
 		esac
 	fi
-	attempt=0
 	while :; do
-		body="{\"port\":$PORT,\"requester\":$(quote "$REQUESTER"),\"session\":$(quote "$SESSION")"
-		[ -n "$LABEL" ] && body="$body,\"label\":$(quote "$LABEL")"
-		[ -n "$tok" ] && body="$body,\"token\":$(quote "$tok")"
+		with=""
+		[ -n "$tok" ] && with=",\"token\":$(quote "$tok")"
 		# The body goes on stdin, as it holds the token, which an argument
 		# would show to anyone who lists this machine's processes.
-		call "$SOCK" 60 -X POST -H 'Content-Type: application/json' --data-binary @- http://nearhost/v1/passthroughs <<EOF ||
-$body}
+		call "$SOCK" 60 -X POST -H 'Content-Type: application/json' --data-binary @- "$1" <<EOF ||
+$3$with}
 EOF
 			die 2 "Nearhost stopped answering."
-		if [ "$STATUS" = 401 ] && [ -n "$tok" ] && [ $attempt -eq 0 ]; then
-			rm -f "$tf"
-			tok=""
-			attempt=1
-			continue
-		fi
-		break
+		[ "$STATUS" = 401 ] && [ -n "$tok" ] || break
+		rm -f "$2"
+		tok=""
 	done
 }
 
-# refused exits 1 for a document Nearhost refused to show, leaving the agent
-# with its path to give the user.
+# pass_post POSTS the request, with the stored token.
+pass_post() {
+	body="{\"port\":$PORT,\"requester\":$(quote "$REQUESTER"),\"session\":$(quote "$SESSION")"
+	[ -n "$LABEL" ] && body="$body,\"label\":$(quote "$LABEL")"
+	send_with_token http://nearhost/v1/passthroughs "$(token_file)" "$body"
+}
+
+# refused exits 1 for a document or files Nearhost refused to show, leaving
+# the agent with the paths to give the user.
 refused() {
-	printf '%s\n' "Nothing was opened. Tell the user the document is at $DOCUMENT." >&2
+	if [ -n "$SHOW_PATHS" ]; then
+		nothing_shown
+	else
+		printf '%s\n' "Nothing was opened. Tell the user the document is at $DOCUMENT." >&2
+	fi
 	exit 1
 }
 
-# doc_find finds Nearhost and checks that it shows documents.
-doc_find() {
+# find_for CAP finds Nearhost and checks that it shows CAP, documents or
+# media.
+find_for() {
 	find_socket
-	several || need documents
+	several || need "$1"
 	REQUESTER=$(requester)
 	SESSION=$(session)
 }
 
-# doc_post POSTS the request for DOC under ROOT, with the stored documents
-# token. A token Nearhost no longer knows is dropped and the request asked
-# again without it.
-doc_post() {
-	tok=""
-	tf=""
-	if [ "$REQUESTER" != agent ] && tf=$(doc_token_file) && [ -f "$tf" ]; then
-		IFS= read -r tok <"$tf" || :
-		case $tok in
-		*[!A-Za-z0-9_-]*) tok="" ;;
-		esac
+# file_kind NAME prints what the file called NAME is by its extension, in
+# any case: document for open, media for show, or nothing for neither. As in
+# Nearhost, an extension alone, such as .png, names no kind.
+file_kind() {
+	case $1 in
+	?*.*) ;;
+	*) return ;;
+	esac
+	case $(printf '%s' "${1##*.}" | LC_ALL=C tr '[:upper:]' '[:lower:]') in
+	md | markdown | html | htm) printf document ;;
+	png | jpg | jpeg | gif | webp | avif | svg | ico | bmp) printf media ;;
+	mp4 | m4v | mov | webm | ogv) printf media ;;
+	mp3 | wav | ogg | oga | opus | m4a | aac | flac | weba) printf media ;;
+	esac
+}
+
+# add_file NAME adds the file NAME to SHOW_FILES, the members of the request's
+# files but for the last one's closing brace, which a caption may come
+# before, and to SHOW_PATHS. Nothing holds the names as a list: each may
+# have any character but a line break, which would make two paths of one.
+add_file() {
+	af_nl='
+'
+	af_cr=$(printf '\r')
+	case $1 in
+	*"$af_nl"* | *"$af_cr"*) line_break "$1" ;;
+	esac
+	[ -f "$1" ] || die 1 "$1 is not a file here."
+	[ "$(file_kind "${1##*/}")" != document ] || die 1 "$1 is a document. Use open for it, and show for images, video and audio."
+	# A relative folder starts ./, so cd takes no option from it, and
+	# doesn't look for it in CDPATH.
+	case $1 in
+	/*) af_dir=${1%/*}/ ;;
+	*/*) af_dir=./${1%/*} ;;
+	*) af_dir=. ;;
+	esac
+	# The folder is resolved, as open does. The . keeps a line break that
+	# ends its name, which $() would drop.
+	af_dir=$(cd "$af_dir" 2>/dev/null && pwd -P && printf .) || die 1 "$1 is not a file here."
+	af_dir=${af_dir%"$af_nl".}
+	case $af_dir in
+	*"$af_nl"* | *"$af_cr"*) line_break "$af_dir" ;;
+	esac
+	af_dir=$(native "$af_dir")
+	af_path=${af_dir%/}/${1##*/}
+	quoted "The path $af_path" "$af_path"
+	if [ -n "$SHOW_FILES" ]; then
+		SHOW_FILES="$SHOW_FILES},"
+		SHOW_PATHS=$SHOW_PATHS$af_nl
 	fi
-	attempt=0
-	while :; do
-		body="{\"path\":$(quote "$DOC"),\"root\":$(quote "$ROOT"),\"requester\":$(quote "$REQUESTER"),\"session\":$(quote "$SESSION")"
-		[ -n "$LABEL" ] && body="$body,\"label\":$(quote "$LABEL")"
-		[ -n "$tok" ] && body="$body,\"token\":$(quote "$tok")"
-		# The body goes on stdin, as it holds the token.
-		call "$SOCK" 60 -X POST -H 'Content-Type: application/json' --data-binary @- http://nearhost/v1/documents <<EOF ||
-$body}
-EOF
-			die 2 "Nearhost stopped answering."
-		if [ "$STATUS" = 401 ] && [ -n "$tok" ] && [ $attempt -eq 0 ]; then
-			rm -f "$tf"
-			tok=""
-			attempt=1
-			continue
-		fi
-		break
-	done
+	SHOW_FILES="$SHOW_FILES{\"path\":$QUOTED"
+	SHOW_PATHS=$SHOW_PATHS$af_path
+}
+
+# line_break PATH exits 1 for a path with a line break in it, which could not
+# be told from two paths where the script lists them. It prints each as ?.
+line_break() {
+	die 1 "$(printf '%s' "$1" | tr '\n\r' '??') has a line break in its path, shown here as ?, so nothing was sent. Rename it, then show it again."
+}
+
+# show_answer KIND CAP exits for the answer to a request to show a KIND,
+# keeping CAP's token when it gave one.
+show_answer() {
+	held_back "$1"
+	case $STATUS in
+	200 | 201)
+		save_token "$(token_file "$2")"
+		show_body
+		exit 0
+		;;
+	202)
+		printf '%s\n' "$BODY"
+		approve_link
+		exit 0
+		;;
+	409)
+		# Nothing on the laptop can ask the user, or the server dropped off.
+		# An older Nearhost says it runs as nearhost up.
+		msg=$(text_field error "$BODY")
+		case $BODY in
+		*"has no page or window to ask you in"* | *"nearhost up"*) die 3 "${msg:-Nearhost on the laptop has no page or window to ask you in; open nearhost there, then ask again.}" ;;
+		*"isn't connected"*) die 2 "$msg" ;;
+		esac
+		;;
+	esac
+	printf '%s\n' "$BODY"
+	refused
+}
+
+# show_wait ID KIND CAP WHAT waits for the user's answer to the request ID to
+# show a KIND, and exits for it. WHAT is what it shows, for a failure.
+show_wait() {
+	FOLLOW=1
+	find_for "$3"
+	follow_id 60 "http://nearhost/v1/$3/$1?wait=50" || die 2 "Nearhost stopped answering: it may have quit."
+	[ "$STATUS" = 200 ] || {
+		printf '%s\n' "$BODY"
+		exit 1
+	}
+	state=$(field state "$BODY")
+	[ "$state" = open ] && save_token "$(token_file "$3")"
+	show_body
+	case $state in
+	declined)
+		held "$2"
+		# The user's No has no reason. A reason means the user said yes and
+		# showing it failed.
+		reason=$(text_field reason "$BODY")
+		[ -n "$reason" ] && die 1 "Nearhost could not show $4: $reason"
+		exit 6
+		;;
+	expired) exit 7 ;;
+	esac
+	exit 0
 }
 
 # --remote REQUESTER SESSION comes first when run_on runs the script on
@@ -1765,6 +1892,7 @@ open)
 	done
 	[ -n "$file" ] || die 1 "open needs the document's path, such as: open docs/plan.md"
 	[ -f "$file" ] || die 1 "$file is not a file here."
+	[ "$(file_kind "${file##*/}")" != media ] || die 1 "$file is not a document. Use show for images, video and audio."
 	# The folder is resolved, as git reports the root that way.
 	fdir=$(cd "$(dirname "$file")" && pwd -P) || die 1 "$file is not a file here."
 	DOC="$(native "$fdir")/$(basename "$file")"
@@ -1772,62 +1900,74 @@ open)
 	ROOT=$(git -C "$fdir" rev-parse --show-toplevel 2>/dev/null) || ROOT=""
 	[ -n "$ROOT" ] || ROOT=$fdir
 	ROOT=$(native "$ROOT")
-	doc_find
-	doc_post
-	held_back document
-	case $STATUS in
-	200 | 201)
-		save_token "$(doc_token_file)"
-		show_body
-		exit 0
-		;;
-	202)
-		printf '%s\n' "$BODY"
-		approve_link
-		exit 0
-		;;
-	409)
-		# Nothing on the laptop can ask the user, or the server dropped off.
-		# An older Nearhost says it runs as nearhost up.
-		msg=$(text_field error "$BODY")
-		case $BODY in
-		*"has no page or window to ask you in"* | *"nearhost up"*) die 3 "${msg:-Nearhost on the laptop has no page or window to ask you in; open nearhost there, then ask again.}" ;;
-		*"isn't connected"*) die 2 "$msg" ;;
-		esac
-		printf '%s\n' "$BODY"
-		refused
-		;;
-	*)
-		printf '%s\n' "$BODY"
-		refused
-		;;
-	esac
+	find_for documents
+	body="{\"path\":$(quote "$DOC"),\"root\":$(quote "$ROOT"),\"requester\":$(quote "$REQUESTER"),\"session\":$(quote "$SESSION")"
+	[ -n "$LABEL" ] && body="$body,\"label\":$(quote "$LABEL")"
+	send_with_token http://nearhost/v1/documents "$(token_file documents)" "$body"
+	show_answer document documents
 	;;
 open-wait)
 	id=${1:-}
 	case $id in
 	'' | *[!0-9a-f]*) die 1 "open-wait needs the id open printed" ;;
 	esac
-	FOLLOW=1
-	doc_find
-	follow_id 60 "http://nearhost/v1/documents/$id?wait=50" || die 2 "Nearhost stopped answering: it may have quit."
-	[ "$STATUS" = 200 ] || {
-		printf '%s\n' "$BODY"
-		exit 1
-	}
-	[ "$(field state "$BODY")" = open ] && save_token "$(doc_token_file)"
-	show_body
-	case $(field state "$BODY") in
-	declined)
-		held document
-		# The user's No has no reason. A reason means the user said yes and
-		# showing the document failed.
-		reason=$(text_field reason "$BODY")
-		[ -n "$reason" ] && die 1 "Nearhost could not show the document: $reason"
-		exit 6
-		;;
-	expired) exit 7 ;;
+	show_wait "$id" document documents "the document"
+	;;
+show)
+	SHOW_FILES=""
+	title=""
+	captioned=""
+	last=""
+	ended=""
+	while [ $# -gt 0 ]; do
+		case $ended$1 in
+		--title)
+			[ $# -ge 2 ] || die 1 "--title needs the text"
+			title=$2
+			shift 2
+			;;
+		--caption)
+			[ $# -ge 2 ] || die 1 "--caption needs the text"
+			[ -n "$SHOW_FILES" ] || die 1 "--caption goes after the file it describes"
+			[ -z "$captioned" ] || die 1 "$last already has a caption"
+			captioned=1
+			if [ -n "$2" ]; then
+				quoted "The caption of $last" "$2"
+				SHOW_FILES="$SHOW_FILES,\"caption\":$QUOTED"
+			fi
+			shift 2
+			;;
+		--)
+			# The / is for the case above, where no option starts with one.
+			ended=/
+			shift
+			;;
+		-*) die 1 "show has no option $1. If it is a file, put ./ before its name." ;;
+		*)
+			add_file "$1"
+			last=$1
+			captioned=""
+			shift
+			;;
+		esac
+	done
+	[ -n "$SHOW_FILES" ] || die 1 "show needs one or more files, such as: show art/hero.png"
+	if [ -n "$title" ]; then
+		quoted "The title" "$title"
+		title=$QUOTED
+	fi
+	find_for media
+	body="{\"files\":[$SHOW_FILES}],\"requester\":$(quote "$REQUESTER"),\"session\":$(quote "$SESSION")"
+	[ -n "$title" ] && body="$body,\"title\":$title"
+	send_with_token http://nearhost/v1/media "$(token_file media)" "$body"
+	show_answer "document or media" media
+	;;
+show-wait)
+	id=${1:-}
+	case $id in
+	'' | *[!0-9a-f]*) die 1 "show-wait needs the id show printed" ;;
 	esac
+	show_wait "$id" "request to show media" media "the files"
 	;;
 notify)
 	title=""
@@ -1890,6 +2030,6 @@ EOF
 	answer
 	;;
 *)
-	die 1 "usage: nearhost.sh socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id> | notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]"
+	die 1 "usage: nearhost.sh socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id> | show <file>... [--title X] [--caption X]... | show-wait <id> | notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]"
 	;;
 esac

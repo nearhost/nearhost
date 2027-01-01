@@ -30,6 +30,7 @@ import (
 
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/doctor"
+	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 	"github.com/nearhost/nearhost/internal/testutil"
@@ -5200,5 +5201,586 @@ func TestScriptNotifyIsInTheSkill(t *testing.T) {
 		if !strings.Contains(text, "`notify`") && !strings.Contains(bullet, "notify") || text == "" {
 			t.Errorf("%s does not cover notify", bullet)
 		}
+	}
+}
+
+// mediaPage is the address of Nearhost's page in mediaScript.
+const mediaPage = "https://nearhost.localhost:6327"
+
+// mediaScriptEnv is a Nearhost for the script that shows media and documents.
+type mediaScriptEnv struct {
+	s  *Server
+	c  *clock
+	ms *fakeMediaShower
+	mg *fakeGrants
+	rv *fakeReviewer
+}
+
+// untouched reports whether nothing has been asked of Nearhost.
+func (e *mediaScriptEnv) untouched() bool {
+	e.ms.mu.Lock()
+	defer e.ms.mu.Unlock()
+	return len(e.ms.resolves) == 0 && len(e.rv.mediaPrompts()) == 0 && len(e.rv.docPrompts()) == 0
+}
+
+func mediaScript(t *testing.T, home, origin string, review bool) *mediaScriptEnv {
+	t.Helper()
+	e := &mediaScriptEnv{ms: newFakeMediaShower(&clock{now: time.Now()}), mg: &fakeGrants{tokens: map[[2]string]string{}}, rv: &fakeReviewer{}}
+	e.s, e.c = scriptServerWith(t, home, "k3f9q2", origin, review, Options{ID: "lid", Source: fakeSource{origin: mini},
+		Shower: &fakeShower{served: map[[2]string]string{}}, DocGrants: newFakeDocGrants(),
+		Media: e.ms, MediaGrants: e.mg, PageURL: func() string { return mediaPage }})
+	if review {
+		e.s.SetReviewer(e.rv)
+	}
+	return e
+}
+
+// ask runs show on file and returns the id of the request that waits.
+func (e *mediaScriptEnv) ask(t *testing.T, shell scriptShell, home, file string) string {
+	t.Helper()
+	r := shell.run(t, home, claudeEnv, "show", file)
+	m := proposalID.FindStringSubmatch(r.stdout)
+	if r.code != 0 || m == nil {
+		t.Fatalf("show %s: %+v", file, r)
+	}
+	return m[1]
+}
+
+// answer answers the media request id.
+func (e *mediaScriptEnv) answer(t *testing.T, id string, a Answer) {
+	t.Helper()
+	if _, err := e.s.AnswerMedia(context.Background(), id, a); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mediaToken is where the skill keeps requester's media token for "lid".
+func mediaToken(home, requester string) string { return tokenPath(home, requester) + ".media" }
+
+// nothingShown is how the script's stderr ends when it showed none of paths.
+func nothingShown(paths ...string) string {
+	return "Nothing was shown. Tell the user the files are at:\n" + strings.Join(paths, "\n") + "\n"
+}
+
+func TestScriptShowSendsTheFilesInOrder(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		dir := realDir(t, home)
+		a, b := docFile(t, dir, "art/a.png"), docFile(t, dir, "b.mp4")
+		r := shell.run(t, home, claudeEnv, "show", "art/a.png", "--caption", "Linen", "b.mp4", "--title", "Hero options")
+		id := proposalID.FindStringSubmatch(r.stdout)
+		if r.code != 0 || id == nil || r.stderr != "Answer in Nearhost on dev@k3f9q2, or open "+mediaPage+"/approve/"+id[1]+"\n" {
+			t.Fatalf("%+v", r)
+		}
+		got := e.rv.mediaPrompts()
+		if len(got) != 1 || got[0].Title != "Hero options" || got[0].Requester != "claude-code" || got[0].Session != "s1" || len(got[0].Files) != 2 ||
+			got[0].Files[0].Path != a || got[0].Files[0].Caption != "Linen" || got[0].Files[1].Path != b || got[0].Files[1].Caption != "" {
+			t.Fatalf("prompts %+v", got)
+		}
+		// The same files again, once shown, need no answer.
+		e.answer(t, id[1], AnswerYes)
+		r = shell.run(t, home, claudeEnv, "show", b, a)
+		if r.code != 0 || r.stderr != "" || !strings.Contains(r.stdout, `"state":"open"`) || !strings.Contains(r.stdout, `"opened":true`) || !strings.Contains(r.stdout, `"url":"https://localhost:6327/d/`) {
+			t.Fatalf("again: %+v", r)
+		}
+	})
+}
+
+// A file's name, and the text with it, may hold anything but a line break,
+// and arrives byte for byte: the shell runs and expands none of it.
+func TestScriptShowSendsHostileNames(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		dir := realDir(t, home)
+		names := []string{"my shot.png", "$HOME.png", "`id`.png", "$(touch pwned).png", "'; touch pwned;'.png", "%PATH%&^.png", " lead.png", "[1].png", "a,}b.png", "@b.png", "\u00e9\u2028\U0001F600.png",
+			"- $d'\u00e9/in a folder.png", "-x.png", "--title", "--"}
+		if runtime.GOOS == "windows" {
+			names[1] = "it's $HOME.png"
+		} else {
+			names = append(names, `it's "é".png`, `C:\new\table.png`, "*.png", "tab\there\x01\x1b.png", `end\`)
+		}
+		// Those with no extension lead to a file that has one.
+		var args []string
+		var want []string
+		for _, n := range names {
+			p := docFile(t, dir, n)
+			want = append(want, p)
+			if !strings.HasSuffix(n, ".png") {
+				e.ms.links[p] = p + ".png"
+				want[len(want)-1] += ".png"
+			}
+			args = append(args, n)
+		}
+		const caption = `He said "no" to C:\new \u0041 $(touch pwned) ,} é`
+		locales := []string{"C.UTF-8"}
+		if !shell.powerShell() {
+			locales = append(locales, "C")
+		}
+		for i, locale := range locales {
+			dashed := docFile(t, dir, "-first.png")
+			all := append([]string{"show", "--title", caption, "./-first.png", "--caption", caption, "--"}, args...)
+			r := shell.run(t, home, []string{"LC_ALL=" + locale}, all...)
+			if r.code != 0 {
+				t.Fatalf("%+v", r)
+			}
+			prompts := e.rv.mediaPrompts()
+			if len(prompts) != i+1 {
+				t.Fatalf("%d prompts", len(prompts))
+			}
+			got := prompts[i]
+			if got.Title != caption || len(got.Files) != len(want)+1 || got.Files[0].Path != dashed || got.Files[0].Caption != caption {
+				t.Fatalf("got %+v", got)
+			}
+			for j, w := range want {
+				if got.Files[j+1].Path != w || got.Files[j+1].Caption != "" {
+					t.Errorf("got %+v, want %q", got.Files[j+1], w)
+				}
+			}
+			// The reply repeats the title, which the script prints as it came.
+			e.answer(t, got.ID, AnswerYes)
+			if r := shell.run(t, home, nil, "show-wait", got.ID); r.code != 0 || !strings.Contains(r.stdout, `$(touch pwned) ,} é"`) {
+				t.Errorf("show-wait: %+v", r)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(home, "pwned")); err == nil {
+			t.Error("the shell ran a command from a name")
+		}
+	})
+}
+
+// A relative folder is the one here, wherever CDPATH looks for it.
+func TestScriptShowIgnoresCDPATH(t *testing.T) {
+	home := shortDir(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("nearhost.sh serves Linux, macOS and servers, not Windows")
+	}
+	e := mediaScript(t, home, "mini", true)
+	dir := realDir(t, home)
+	docFile(t, dir, "other/art/a.png")
+	want := docFile(t, dir, "art/a.png")
+	r := shScript.run(t, home, []string{"CDPATH=" + filepath.Join(dir, "other")}, "show", "art/a.png")
+	if got := e.rv.mediaPrompts(); r.code != 0 || len(got) != 1 || got[0].Files[0].Path != want {
+		t.Fatalf("%+v, prompts %+v", r, got)
+	}
+}
+
+// What the script can tell is wrong it says before it asks Nearhost.
+func TestScriptShowUsage(t *testing.T) {
+	type usage struct {
+		args []string
+		want string
+	}
+	cases := []usage{
+		{[]string{"show"}, "show needs one or more files, such as: show art/hero.png"},
+		{[]string{"show", "--title", "x"}, "show needs one or more files, such as: show art/hero.png"},
+		{[]string{"show", "--caption", "Linen", "a.png"}, "--caption goes after the file it describes"},
+		{[]string{"show", "a.png", "--caption", "Linen", "--caption", "Oak"}, "a.png already has a caption"},
+		{[]string{"show", "a.png", "--caption", "", "--caption", "Oak"}, "a.png already has a caption"},
+		{[]string{"show", "a.png", "--caption"}, "--caption needs the text"},
+		{[]string{"show", "a.png", "--title"}, "--title needs the text"},
+		{[]string{"show", "a.png", "--label", "x"}, "show has no option --label. If it is a file, put ./ before its name."},
+		{[]string{"show", "a.png", "shots"}, "shots is not a file here."},
+		{[]string{"show", "a.png", "none/*.png"}, "none/*.png is not a file here."},
+		{[]string{"show", ""}, " is not a file here."},
+		{[]string{"show", "a.png", "plan.md"}, "plan.md is a document. Use open for it, and show for images, video and audio."},
+		{[]string{"show-wait"}, "show-wait needs the id show printed"},
+		{[]string{"show-wait", "../x"}, "show-wait needs the id show printed"},
+	}
+	files := []string{"a.png", "plan.md", "shots/b.png"}
+	for _, ext := range []string{"markdown", "html", "HTM"} {
+		files = append(files, "p."+ext)
+		cases = append(cases, usage{[]string{"show", "p." + ext}, "p." + ext + " is a document. Use open for it, and show for images, video and audio."})
+	}
+	for _, ext := range mediaExtensions() {
+		name := "shot." + ext
+		if ext == "png" {
+			name = "shot.PNG"
+		}
+		files = append(files, name)
+		cases = append(cases, usage{[]string{"open", name}, name + " is not a document. Use show for images, video and audio."})
+	}
+	if len(cases) < 30 {
+		t.Fatalf("only %d cases: no media extensions?", len(cases))
+	}
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		for _, f := range files {
+			docFile(t, home, f)
+		}
+		var calls [][]string
+		for _, c := range cases {
+			calls = append(calls, c.args)
+		}
+		var results []scriptResult
+		if shell.powerShell() {
+			results = runCalls(t, shell, home, calls)
+		} else {
+			for _, args := range calls {
+				results = append(results, shell.run(t, home, nil, args...))
+			}
+		}
+		for i, c := range cases {
+			if r := results[i]; r.code != 1 || r.stdout != "" || r.stderr != c.want+"\n" {
+				t.Errorf("%q: %+v", c.args, r)
+			}
+		}
+		if !e.untouched() {
+			t.Error("Nearhost was asked")
+		}
+	})
+}
+
+// mediaExtensions are the extensions of up to four letters and digits, which
+// every one is, that Nearhost shows as media.
+func mediaExtensions() []string {
+	const chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+	var out []string
+	var try func(ext string)
+	try = func(ext string) {
+		if _, ok := documents.MediaKindOf("x." + ext); ok {
+			out = append(out, ext)
+		}
+		if len(ext) < 4 {
+			for _, c := range chars {
+				try(ext + string(c))
+			}
+		}
+	}
+	try("")
+	return out
+}
+
+// Windows allows no line break in a name. Elsewhere a path with one is
+// refused, as the script lists paths one a line, and it can be in the name,
+// in a folder's, or end one, where $() drops it. Nor can sh send a name that
+// is not UTF-8 in JSON.
+func TestScriptShowRefusesALineBreakInAPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows allows none in a name")
+	}
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		dir := realDir(t, home)
+		docFile(t, dir, "a.png")
+		const why = " has a line break in its path, shown here as ?, so nothing was sent. Rename it, then show it again.\n"
+		for name, want := range map[string]string{"b\nc.png": "b?c.png", "b\rc.png": "b?c.png", "d\n/e.png": "d?/e.png", "f.png\n": "f.png?"} {
+			docFile(t, dir, name)
+			if r := shell.run(t, home, nil, "show", "a.png", name); r.code != 1 || r.stdout != "" || r.stderr != want+why {
+				t.Errorf("%q: %+v", name, r)
+			}
+		}
+		// A link hides the line break of the folder it leads to.
+		if err := os.Symlink(filepath.Join(dir, "d\n"), filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if r := shell.run(t, home, nil, "show", "link/e.png"); r.code != 1 || !strings.HasSuffix(r.stderr, why) || strings.Count(r.stderr, "\n") != 1 {
+			t.Errorf("through a link: %+v", r)
+		}
+		if !shell.powerShell() {
+			// Not every file system takes such a name; the caption is always sent.
+			if r := shell.run(t, home, nil, "show", "a.png", "--caption", "\xff"); r.code != 1 || r.stderr != "The caption of a.png is not valid UTF-8, so it was not sent.\n" {
+				t.Errorf("a caption that is not UTF-8: %+v", r)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "\xff.png"), nil, 0o600); err == nil {
+				if r := shell.run(t, home, nil, "show", "\xff.png"); r.code != 1 || !strings.HasSuffix(r.stderr, ".png is not valid UTF-8, so it was not sent.\n") {
+					t.Errorf("a name that is not UTF-8: %+v", r)
+				}
+			}
+		}
+		if !e.untouched() {
+			t.Error("Nearhost was asked")
+		}
+	})
+}
+
+func TestScriptShowWaitKeepsTheMediaToken(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		storeToken(t, home, "claude-code", "pass-tok")
+		if err := os.WriteFile(docToken(home, "claude-code"), []byte("doc-tok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		docFile(t, home, "a.png")
+		docFile(t, home, "b.png")
+		id := e.ask(t, shell, home, "a.png")
+		e.answer(t, id, AnswerAlways)
+		r := shell.run(t, home, claudeEnv, "show-wait", id)
+		if r.code != 0 || r.stderr != "" || !strings.Contains(r.stdout, `"state":"open"`) || strings.Contains(r.stdout, "tok") {
+			t.Fatalf("show-wait: %+v", r)
+		}
+		for file, want := range map[string]string{mediaToken(home, "claude-code"): "tok-1", docToken(home, "claude-code"): "doc-tok", tokenPath(home, "claude-code"): "pass-tok"} {
+			if got, err := os.ReadFile(file); err != nil || strings.TrimSpace(string(got)) != want {
+				t.Errorf("%s holds %q (%v), want %q", filepath.Base(file), got, err, want)
+			}
+		}
+		testutil.WantPerm(t, mediaToken(home, "claude-code"), 0o600)
+		r = shell.run(t, home, claudeEnv, "show", "b.png")
+		if r.code != 0 || !strings.Contains(r.stdout, `"state":"open"`) || strings.Contains(r.stdout, "tok") || len(e.rv.mediaPrompts()) != 1 {
+			t.Fatalf("show with the token: %+v", r)
+		}
+
+		// A revoked token is dropped, and the request asked once more.
+		if err := os.WriteFile(mediaToken(home, "claude-code"), []byte("revoked\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		docFile(t, home, "c.png")
+		posts, front := countPosts(t, home, "/v1/media")
+		r = shell.run(t, home, append([]string{"NEARHOST_SOCKET=" + front}, claudeEnv...), "show", "c.png")
+		if r.code != 0 || proposalID.FindStringSubmatch(r.stdout) == nil || strings.Contains(r.stdout, `"state"`) || posts() != 2 {
+			t.Fatalf("with a revoked token, in %d requests: %+v", posts(), r)
+		}
+		if _, err := os.Stat(mediaToken(home, "claude-code")); !os.IsNotExist(err) {
+			t.Errorf("the revoked token stayed: %v", err)
+		}
+		if _, err := os.Stat(docToken(home, "claude-code")); err != nil {
+			t.Errorf("the documents token went: %v", err)
+		}
+	})
+}
+
+// A tool the script can't name has no token: it keeps none and sends none.
+func TestScriptShowAgentKeepsNoToken(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		storeToken(t, home, "agent", "pass-tok")
+		if err := os.WriteFile(mediaToken(home, "agent"), []byte("revoked\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		docFile(t, home, "a.png")
+		r := shell.run(t, home, nil, "show", "a.png")
+		got := e.rv.mediaPrompts()
+		if r.code != 0 || len(got) != 1 || got[0].Requester != "agent" || got[0].Session != "" {
+			t.Fatalf("%+v, prompts %+v", r, got)
+		}
+		if tok, _ := os.ReadFile(mediaToken(home, "agent")); string(tok) != "revoked\n" {
+			t.Errorf("the token file changed: %q", tok)
+		}
+	})
+}
+
+func TestScriptShowWaitEndings(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		docFile(t, home, "a.png")
+		wait := func(id string) scriptResult {
+			t.Helper()
+			return shell.run(t, home, claudeEnv, "show-wait", id)
+		}
+		id := e.ask(t, shell, home, "a.png")
+		e.ms.mu.Lock()
+		e.ms.showErr = errors.New("the disk is gone")
+		e.ms.mu.Unlock()
+		if _, err := e.s.AnswerMedia(context.Background(), id, AnswerYes); err == nil {
+			t.Fatal("it was shown")
+		}
+		if r := wait(id); r.code != 1 || r.stderr != "Nearhost could not show the files: the disk is gone\n" || !strings.Contains(r.stdout, `"state":"declined"`) {
+			t.Errorf("failed: %+v", r)
+		}
+		id = e.ask(t, shell, home, "a.png")
+		e.c.add(11 * time.Minute)
+		if r := wait(id); r.code != 7 || !strings.Contains(r.stdout, `"state":"expired"`) {
+			t.Errorf("expired: %+v", r)
+		}
+		id = e.ask(t, shell, home, "a.png")
+		e.answer(t, id, AnswerNo)
+		if r := wait(id); r.code != 6 || r.stderr != "" || !strings.Contains(r.stdout, `"state":"declined"`) {
+			t.Errorf("declined: %+v", r)
+		}
+		if r := wait("abc123"); r.code != 1 || !strings.Contains(r.stdout, "no such media request") {
+			t.Errorf("unknown: %+v", r)
+		}
+	})
+}
+
+// A No to a document holds back media too, and the other way round. The
+// script says which the user said No to when Nearhost says so, and names
+// both when it doesn't.
+func TestScriptShowAndOpenAreHeldTogether(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		dir := realDir(t, home)
+		png, md := docFile(t, dir, "a.png"), docFile(t, dir, "notes/p.md")
+		const later = " Do not ask again on your own; if the user asks you to, ask again in 30 seconds or later."
+		askDoc := func() string {
+			t.Helper()
+			r := shell.run(t, home, claudeEnv, "open", md)
+			m := proposalID.FindStringSubmatch(r.stdout)
+			if m == nil {
+				t.Fatalf("open: %+v", r)
+			}
+			return m[1]
+		}
+		doc, media := askDoc(), e.ask(t, shell, home, png)
+		if err := e.s.AnswerDocument(context.Background(), doc, AnswerNo); err != nil {
+			t.Fatal(err)
+		}
+		if r := shell.run(t, home, claudeEnv, "show-wait", media); r.code != 6 || r.stderr != "The user said No to another document from this machine in Nearhost, so this one was not asked."+later+"\n" {
+			t.Errorf("media held by a document: %+v", r)
+		}
+		posts, front := countPosts(t, home, "/v1/media")
+		r := shell.run(t, home, append([]string{"NEARHOST_SOCKET=" + front}, claudeEnv...), "show", png)
+		if want := "The user said No to a document or media from this machine in Nearhost." + later + "\n" + nothingShown(png); r.code != 6 || r.stderr != want || !strings.Contains(r.stdout, "refused; ask again in 30 s") || posts() != 1 {
+			t.Errorf("show during the hold, in %d requests: %+v", posts(), r)
+		}
+		r = shell.run(t, home, claudeEnv, "open", md)
+		if want := "The user said No to a document or media from this machine in Nearhost, so nothing was opened." + later + " Tell the user the document is at " + md + ".\n"; r.code != 6 || r.stderr != want {
+			t.Errorf("open during the hold: %+v", r)
+		}
+
+		e.c.add(time.Minute)
+		doc, media = askDoc(), e.ask(t, shell, home, png)
+		e.answer(t, media, AnswerNo)
+		if r := shell.run(t, home, claudeEnv, "open-wait", doc); r.code != 6 || r.stderr != "The user said No to another request to show media from this machine in Nearhost, so this one was not asked."+later+"\n" {
+			t.Errorf("a document held by media: %+v", r)
+		}
+	})
+}
+
+// Whatever keeps the files from being shown, the script says what Nearhost
+// said and leaves the agent with every path.
+func TestScriptShowRefusedGivesThePaths(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		dir := realDir(t, home)
+		a, b := docFile(t, dir, "a.png"), docFile(t, dir, "my notes.txt")
+		refused := func(name string, code int, out, line string, paths []string, args ...string) {
+			t.Helper()
+			r := shell.run(t, home, claudeEnv, append([]string{"show"}, args...)...)
+			if line != "" {
+				line += "\n"
+			}
+			if r.code != code || !strings.Contains(r.stdout, out) || r.stderr != line+nothingShown(paths...) {
+				t.Errorf("%s: %+v", name, r)
+			}
+		}
+		refused("not media", 1, "isn't an image, video or audio file Nearhost shows", "", []string{a, b}, "a.png", "my notes.txt")
+		refused("a long title", 1, "title must be at most 80 printable characters", "", []string{a}, "a.png", "--title", strings.Repeat("x", 81))
+		e.ms.missing[a] = true
+		refused("gone since", 1, `"agent.media-not-there"`, "", []string{a}, "a.png")
+		e.ms.missing = map[string]bool{}
+		var many, paths []string
+		for i := range 101 {
+			many = append(many, fmt.Sprintf("m%d.png", i))
+			paths = append(paths, docFile(t, dir, many[i]))
+		}
+		refused("51 files", 1, "at most 50 files, not 51", "", paths[:51], many[:51]...)
+		refused("101 paths", 1, "at most 50 files, not 101", "", paths, many...)
+		e.ms.resolveErr = errors.New("sftp: the connection dropped")
+		refused("unread", 1, "the connection dropped", "", []string{a}, "a.png")
+		e.ms.resolveErr = ErrNotConnected
+		r := shell.run(t, home, claudeEnv, "show", "a.png")
+		if r.code != 2 || !strings.HasPrefix(r.stderr, "Nearhost isn't connected to ") || !strings.HasSuffix(r.stderr, "\n"+nothingShown(a)) || r.stdout != "" {
+			t.Errorf("not connected: %+v", r)
+		}
+		if got := e.rv.mediaPrompts(); len(got) != 0 {
+			t.Errorf("the user was asked: %+v", got)
+		}
+	})
+}
+
+// A request over what Nearhost reads still gets its answer.
+func TestScriptShowRequestOverTheLimit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows path is too short to get there")
+	}
+	home := shortDir(t)
+	e := mediaScript(t, home, "mini", true)
+	deep := strings.Repeat(strings.Repeat("d", 200)+"/", 4)
+	args := []string{"show"}
+	for i := range 90 {
+		rel := fmt.Sprintf("%s%d.png", deep, i)
+		docFile(t, home, rel)
+		args = append(args, rel)
+	}
+	r := shScript.run(t, home, nil, args...)
+	if r.code != 1 || !strings.Contains(r.stdout, "the request is over 64 KiB") || !strings.Contains(r.stderr, "Nothing was shown.") || !e.untouched() {
+		t.Fatalf("%d %.300q %.300q", r.code, r.stdout, r.stderr)
+	}
+}
+
+func TestScriptShowWhenItCannotAsk(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		a, b := docFile(t, realDir(t, home), "a.png"), docFile(t, realDir(t, home), "b $x.mp3")
+		r := shell.run(t, home, nil, "show", "a.png", "b $x.mp3")
+		if r.code != 2 || r.stdout != "" || !strings.HasSuffix(r.stderr, "\n"+nothingShown(a, b)) || strings.Contains(r.stderr, "document is at") {
+			t.Errorf("no Nearhost: %+v", r)
+		}
+		mediaScript(t, home, shell.origin(), false)
+		r = shell.run(t, home, nil, "show", "a.png", "b $x.mp3")
+		if want := "Nearhost on dev@k3f9q2 has no page or window to ask you in; open nearhost there, then ask again.\n" + nothingShown(a, b); r.code != 3 || r.stderr != want {
+			t.Errorf("no page: %+v", r)
+		}
+
+		home = shortDir(t)
+		a = docFile(t, realDir(t, home), "a.png")
+		docScript(t, home, shell.origin(), true)
+		r = shell.run(t, home, nil, "show", "a.png")
+		if want := "Nearhost on dev@k3f9q2 doesn't support media yet: update Nearhost there.\n" + nothingShown(a); r.code != 5 || r.stdout != "" || r.stderr != want {
+			t.Errorf("an older Nearhost: %+v", r)
+		}
+	})
+}
+
+func TestScriptShowWithoutCurlGivesThePaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("curl.exe is part of Windows")
+	}
+	home, bin := shortDir(t), shortDir(t)
+	a := docFile(t, realDir(t, home), "a.png")
+	for _, name := range []string{"awk", "od", "tr", "uname", "sed"} {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(p, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := scriptShell{"sh", []string{sh}, script}.run(t, home, []string{"PATH=" + bin}, "show", "a.png")
+	if r.code != 2 || !strings.HasPrefix(r.stderr, "curl is needed") || !strings.HasSuffix(r.stderr, "\n"+nothingShown(a)) {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// The skill says when to show files, and never to write a page for them.
+func TestScriptShowIsInTheSkill(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(script), "..", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := strings.ReplaceAll(string(data), "\r\n", "\n")
+	head, _, _ := strings.Cut(skill, "\n---\n")
+	for _, want := range []string{"images, video or audio", "| show <file>... |"} {
+		if !strings.Contains(head, want) {
+			t.Errorf("the front matter lacks %q", want)
+		}
+	}
+	_, section, ok := strings.Cut(skill, "\n## show\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	if !ok {
+		t.Fatal("SKILL.md has no show section")
+	}
+	for _, want := range []string{"<script> show <file>... ", "--caption", "--title", "<script> show-wait <id>", "Never write an HTML page", "`opened` is `false`", "MP4 (H.264)", "`.media`",
+		"Exit status 1", "exit status 2 and 5", "exit status 3", "Exit status 6", "Exit status 7"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the section lacks %q", want)
+		}
+	}
+	if !strings.Contains(skill, "showing a document or media") || !strings.Contains(skill, "`open`, `show` or `notify`") {
+		t.Error("the introduction lacks show")
 	}
 }

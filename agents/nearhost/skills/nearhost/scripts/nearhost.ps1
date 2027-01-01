@@ -19,6 +19,10 @@
 #                                                        close a session's passthroughs, or one
 #   nearhost.ps1 open <path> [--label X]                 open a document in the user's browser
 #   nearhost.ps1 open-wait <id>                          wait up to 50s for the answer
+#   nearhost.ps1 show <file>... [--title X] [--caption X]...
+#                                                        show images, video and audio; each
+#                                                        caption goes after its file
+#   nearhost.ps1 show-wait <id>                          wait up to 50s for the answer
 #   nearhost.ps1 notify <title> [--body X] [--link URL]  send the user a notification
 #       [--priority low|normal|high] [--key K]
 #
@@ -72,6 +76,8 @@ try {
 $OutputEncoding = $Utf8
 
 $script:Document = ''
+# ShowPaths is set by show: the absolute paths of its files.
+$script:ShowPaths = @()
 $script:Soft = $false
 $script:Sock = ''
 $script:Hello = ''
@@ -120,6 +126,13 @@ function Complete-Script([int]$Code) {
 	exit $Code
 }
 
+# Write-NothingShown ends what the script says with the paths of the files
+# show was given, for the agent to give the user.
+function Write-NothingShown {
+	Write-Err 'Nothing was shown. Tell the user the files are at:'
+	Write-Err ($script:ShowPaths -join "`n")
+}
+
 # Exit-Script prints Message and exits with Code: die in nearhost.sh.
 function Exit-Script([int]$Code, [string]$Message) {
 	Write-Err $Message
@@ -131,6 +144,9 @@ function Exit-Script([int]$Code, [string]$Message) {
 		} elseif ($Code -eq 3 -or $Code -eq 5) {
 			Write-Err "Nothing was opened. Tell the user the document is at $($script:Document)."
 		}
+	}
+	if ($script:ShowPaths.Count -gt 0 -and (2, 3, 5) -contains $Code) {
+		Write-NothingShown
 	}
 	# Soft is set by passthrough-close, which always exits 0.
 	if ($script:Soft) {
@@ -598,7 +614,7 @@ function ConvertTo-Query([string]$Value) {
 
 # ConvertTo-Body prints Fields as one line of JSON.
 function ConvertTo-Body($Fields) {
-	return ConvertTo-Json -InputObject $Fields -Compress
+	return ConvertTo-Json -InputObject $Fields -Compress -Depth 4
 }
 
 # Write-ApproveLink prints on stderr where the user can answer the request in
@@ -657,6 +673,11 @@ function Exit-HeldBack([string]$Kind) {
 	}
 	$n = $m.Groups[1].Value
 	Write-Out $script:Body
+	# A No to a document holds back media too, and the other way round.
+	# Nearhost doesn't say here which of them it was.
+	if ($Kind -ne 'passthrough' -and (Test-Capability media)) {
+		$Kind = 'document or media'
+	}
 	if ($script:Document) {
 		Exit-SaidNo "The user said No to a $Kind from this machine in Nearhost, so nothing was opened." $n " Tell the user the document is at $($script:Document)."
 	}
@@ -666,9 +687,17 @@ function Exit-HeldBack([string]$Kind) {
 # Exit-Held exits 6 for a request in Body that Nearhost ended without asking,
 # as the user said No to another of its Kind from this machine, saying when
 # the agent may ask again: held in nearhost.sh. It returns for any other.
+# Nearhost's reason says what the No was to, as one to a document ends
+# requests for media too, and the other way round.
 function Exit-Held([string]$Kind) {
 	if ((Get-Field held $script:Body) -ne 'True') {
 		return
+	}
+	$reason = Get-Text reason $script:Body
+	if ($reason.Contains('another document request')) {
+		$Kind = 'document'
+	} elseif ($reason.Contains('another media request')) {
+		$Kind = 'request to show media'
 	}
 	Exit-SaidNo "The user said No to another $Kind from this machine in Nearhost, so this one was not asked." (Get-Field retry_after $script:Body)
 }
@@ -681,6 +710,9 @@ function Exit-SaidNo([string]$What, [string]$N, [string]$After = '') {
 		Write-Err "$What Do not ask again on your own; if the user asks you to, ask again in $N seconds or later.$After"
 	} else {
 		Write-Err "$What Do not ask again on your own; if the user asks you to, you may ask again now.$After"
+	}
+	if ($script:ShowPaths.Count -gt 0) {
+		Write-NothingShown
 	}
 	Complete-Script 6
 }
@@ -760,23 +792,19 @@ function Write-PrivateFile([string]$Path, [string]$Text) {
 	}
 }
 
-# Get-TokenFile prints the path of this requester's token for this laptop.
-function Get-TokenFile {
+# Get-TokenFile prints the path of this requester's token for this laptop:
+# the passthrough token, or Kind's, documents or media, next to it and apart
+# from it.
+function Get-TokenFile([string]$Kind = '') {
 	$lid = Get-Field id $script:Hello
 	if (-not (Test-PlainWord $lid)) {
 		return ''
 	}
-	return Join-Path (Join-Path (Join-Path (Get-StateDirectory) 'tokens') $lid) $script:Requester
-}
-
-# Get-DocTokenFile prints the path of this requester's documents token for
-# this laptop, next to the passthrough token and apart from it.
-function Get-DocTokenFile {
-	$tf = Get-TokenFile
-	if (-not $tf) {
-		return ''
+	$name = $script:Requester
+	if ($Kind) {
+		$name = "$name.$Kind"
 	}
-	return "$tf.documents"
+	return Join-Path (Join-Path (Join-Path (Get-StateDirectory) 'tokens') $lid) $name
 }
 
 # Save-Token stores the token in Body, if it has one, in Path or by default
@@ -807,7 +835,7 @@ function Save-Token([string]$Path = '') {
 # token file and never in what an agent reads.
 function Write-Body {
 	$s = ([regex]'"token":"[^"]*",?').Replace($script:Body, '', 1)
-	Write-Out (([regex]',}').Replace($s, '}', 1))
+	Write-Out (([regex]',}\z').Replace($s, '}', 1))
 }
 
 # Get-SessionMarker prints the path of session Id's marker.
@@ -1593,11 +1621,12 @@ function Find-Passthrough([string]$Port) {
 	$script:Session = Get-SessionId
 }
 
-# Find-NearhostForDocument finds Nearhost and checks that it shows documents.
-function Find-NearhostForDocument {
+# Find-NearhostFor finds Nearhost and checks that it shows Capability,
+# documents or media.
+function Find-NearhostFor([string]$Capability) {
 	Find-Socket
 	if (-not (Test-Several)) {
-		Assert-Capability documents
+		Assert-Capability $Capability
 	}
 	$script:Requester = Get-Requester
 	$script:Session = Get-SessionId
@@ -1637,11 +1666,116 @@ function Send-WithToken([string]$Url, $Fields, [string]$TokenFile) {
 	}
 }
 
-# Exit-Refused exits 1 for a document Nearhost refused to show, leaving the
-# agent with its path to give the user.
+# Exit-Refused exits 1 for a document or files Nearhost refused to show,
+# leaving the agent with the paths to give the user.
 function Exit-Refused {
-	Write-Err "Nothing was opened. Tell the user the document is at $($script:Document)."
+	if ($script:ShowPaths.Count -gt 0) {
+		Write-NothingShown
+	} else {
+		Write-Err "Nothing was opened. Tell the user the document is at $($script:Document)."
+	}
 	Complete-Script 1
+}
+
+# Get-FileKind gives what the file called Name is by its extension, in any
+# case: document for open, media for show, or '' for neither. As in Nearhost,
+# an extension alone, such as .png, names no kind.
+function Get-FileKind([string]$Name) {
+	if ($Name -match '[^\\/]\.(md|markdown|html|htm)\z') {
+		return 'document'
+	}
+	if ($Name -match '[^\\/]\.(png|jpg|jpeg|gif|webp|avif|svg|ico|bmp|mp4|m4v|mov|webm|ogv|mp3|wav|ogg|oga|opus|m4a|aac|flac|weba)\z') {
+		return 'media'
+	}
+	return ''
+}
+
+# Get-ShowPath gives the absolute path of the file Name for show, its folder
+# resolved as open does, or exits 1 for one that show can't take.
+function Get-ShowPath([string]$Name) {
+	$path = $Name
+	if ($Name -notmatch "[`r`n]") {
+		if (-not $Name -or -not (Test-Path -LiteralPath $Name -PathType Leaf)) {
+			Exit-Script 1 "$Name is not a file here."
+		}
+		if ((Get-FileKind $Name) -eq 'document') {
+			Exit-Script 1 "$Name is a document. Use open for it, and show for images, video and audio."
+		}
+		$item = Get-Item -LiteralPath $Name -Force
+		$path = Join-Path (Get-ResolvedDirectory $item.DirectoryName) $item.Name
+	}
+	# It could not be told from two paths where the script lists them.
+	if ($path -match "[`r`n]") {
+		Exit-Script 1 "$($path -replace "[`r`n]", '?') has a line break in its path, shown here as ?, so nothing was sent. Rename it, then show it again."
+	}
+	return $path
+}
+
+# Exit-Show exits for the answer to a request to show a Kind, keeping
+# Capability's token when it gave one.
+function Exit-Show([string]$Kind, [string]$Capability) {
+	Exit-HeldBack $Kind
+	switch ($script:Status) {
+		{ $_ -eq '200' -or $_ -eq '201' } {
+			Save-Token (Get-TokenFile $Capability)
+			Write-Body
+			Complete-Script 0
+		}
+		'202' {
+			Write-Out $script:Body
+			Write-ApproveLink
+			Complete-Script 0
+		}
+		'409' {
+			# Nothing on the laptop can ask the user, or the server dropped
+			# off. An older Nearhost says it runs as nearhost up.
+			$msg = Get-Text error $script:Body
+			if ($script:Body.Contains('has no page or window to ask you in') -or $script:Body.Contains('nearhost up')) {
+				if (-not $msg) {
+					$msg = 'Nearhost on the laptop has no page or window to ask you in; open nearhost there, then ask again.'
+				}
+				Exit-Script 3 $msg
+			}
+			if ($script:Body.Contains("isn't connected")) {
+				Exit-Script 2 $msg
+			}
+		}
+	}
+	Write-Out $script:Body
+	Exit-Refused
+}
+
+# Wait-Show waits for the user's answer to the request Id to show a Kind, and
+# exits for it. What is what it shows, for a failure.
+function Wait-Show([string]$Id, [string]$Kind, [string]$Capability, [string]$What) {
+	$script:Follow = $true
+	Find-NearhostFor $Capability
+	if (-not (Invoke-Follow -Limit 60 -Arguments @("http://nearhost/v1/$Capability/${Id}?wait=50"))) {
+		Exit-Script 2 'Nearhost stopped answering: it may have quit.'
+	}
+	if ($script:Status -ne '200') {
+		Write-Out $script:Body
+		Complete-Script 1
+	}
+	$state = Get-Field state $script:Body
+	if ($state -eq 'open') {
+		Save-Token (Get-TokenFile $Capability)
+	}
+	Write-Body
+	if ($state -eq 'declined') {
+		Exit-Held $Kind
+		# The user's No has no reason. A reason means the user said yes and
+		# showing it failed.
+		$reason = Get-Text reason $script:Body
+		if ($reason) {
+			Exit-Script 1 "Nearhost could not show ${What}: $reason"
+		}
+		Complete-Script 6
+	}
+	if ($state -eq 'expired') {
+		Complete-Script 7
+	}
+	Complete-Script 0
 }
 
 # Test-Id says whether Id looks like an id the API gave.
@@ -2102,6 +2236,9 @@ switch -CaseSensitive ($cmd) {
 		if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
 			Exit-Script 1 "$file is not a file here."
 		}
+		if ((Get-FileKind $file) -eq 'media') {
+			Exit-Script 1 "$file is not a document. Use show for images, video and audio."
+		}
 		# The folder is resolved, as git reports the root that way.
 		$item = Get-Item -LiteralPath $file -Force
 		$fdir = Get-ResolvedDirectory $item.DirectoryName
@@ -2123,74 +2260,85 @@ switch -CaseSensitive ($cmd) {
 		if (-not $root) {
 			$root = $fdir
 		}
-		Find-NearhostForDocument
+		Find-NearhostFor documents
 		$fields = [ordered]@{ path = $doc; root = $root; requester = $script:Requester; session = $script:Session }
 		if ($label) {
 			$fields['label'] = $label
 		}
-		Send-WithToken -Url 'http://nearhost/v1/documents' -Fields $fields -TokenFile (Get-DocTokenFile)
-		Exit-HeldBack document
-		switch ($script:Status) {
-			{ $_ -eq '200' -or $_ -eq '201' } {
-				Save-Token (Get-DocTokenFile)
-				Write-Body
-				Complete-Script 0
-			}
-			'202' {
-				Write-Out $script:Body
-				Write-ApproveLink
-				Complete-Script 0
-			}
-			'409' {
-				# Nothing on the laptop can ask the user, or the server dropped
-				# off. An older Nearhost says it runs as nearhost up.
-				$msg = Get-Text error $script:Body
-				if ($script:Body.Contains('has no page or window to ask you in') -or $script:Body.Contains('nearhost up')) {
-					if (-not $msg) {
-						$msg = 'Nearhost on the laptop has no page or window to ask you in; open nearhost there, then ask again.'
-					}
-					Exit-Script 3 $msg
-				}
-				if ($script:Body.Contains("isn't connected")) {
-					Exit-Script 2 $msg
-				}
-			}
-		}
-		Write-Out $script:Body
-		Exit-Refused
+		Send-WithToken -Url 'http://nearhost/v1/documents' -Fields $fields -TokenFile (Get-TokenFile documents)
+		Exit-Show document documents
 	}
 	'open-wait' {
 		if (-not (Test-Id $first)) {
 			Exit-Script 1 'open-wait needs the id open printed'
 		}
-		$script:Follow = $true
-		Find-NearhostForDocument
-		if (-not (Invoke-Follow -Limit 60 -Arguments @("http://nearhost/v1/documents/${first}?wait=50"))) {
-			Exit-Script 2 'Nearhost stopped answering: it may have quit.'
+		Wait-Show $first document documents 'the document'
+	}
+	'show' {
+		$words = @(Get-FileArgument)
+		if ($words.Count -gt 0 -and [string]$words[0] -ceq 'show') {
+			$argv = @($words | Select-Object -Skip 1)
 		}
-		if ($script:Status -ne '200') {
-			Write-Out $script:Body
-			Complete-Script 1
-		}
-		$state = Get-Field state $script:Body
-		if ($state -eq 'open') {
-			Save-Token (Get-DocTokenFile)
-		}
-		Write-Body
-		if ($state -eq 'declined') {
-			Exit-Held document
-			# The user's No has no reason. A reason means the user said yes and
-			# showing the document failed.
-			$reason = Get-Text reason $script:Body
-			if ($reason) {
-				Exit-Script 1 "Nearhost could not show the document: $reason"
+		$files = @()
+		$paths = @()
+		$title = ''
+		$last = ''
+		$captioned = $false
+		$ended = $false
+		$i = 0
+		while ($i -lt $argv.Count) {
+			$a = [string]$argv[$i]
+			$i++
+			if ($ended -or -not $a.StartsWith('-', [StringComparison]::Ordinal)) {
+				$path = Get-ShowPath $a
+				$files += [ordered]@{ path = $path }
+				$paths += $path
+				$last = $a
+				$captioned = $false
+			} elseif ($a -ceq '--') {
+				$ended = $true
+			} elseif ($a -ceq '--title') {
+				if ($i -ge $argv.Count) {
+					Exit-Script 1 '--title needs the text'
+				}
+				$title = [string]$argv[$i]
+				$i++
+			} elseif ($a -ceq '--caption') {
+				if ($i -ge $argv.Count) {
+					Exit-Script 1 '--caption needs the text'
+				}
+				if ($files.Count -eq 0) {
+					Exit-Script 1 '--caption goes after the file it describes'
+				}
+				if ($captioned) {
+					Exit-Script 1 "$last already has a caption"
+				}
+				$captioned = $true
+				if ([string]$argv[$i]) {
+					$files[-1]['caption'] = [string]$argv[$i]
+				}
+				$i++
+			} else {
+				Exit-Script 1 "show has no option $a. If it is a file, put ./ before its name."
 			}
-			Complete-Script 6
 		}
-		if ($state -eq 'expired') {
-			Complete-Script 7
+		if ($files.Count -eq 0) {
+			Exit-Script 1 'show needs one or more files, such as: show art/hero.png'
 		}
-		Complete-Script 0
+		$script:ShowPaths = $paths
+		Find-NearhostFor media
+		$fields = [ordered]@{ files = $files; requester = $script:Requester; session = $script:Session }
+		if ($title) {
+			$fields['title'] = $title
+		}
+		Send-WithToken -Url 'http://nearhost/v1/media' -Fields $fields -TokenFile (Get-TokenFile media)
+		Exit-Show 'document or media' media
+	}
+	'show-wait' {
+		if (-not (Test-Id $first)) {
+			Exit-Script 1 'show-wait needs the id show printed'
+		}
+		Wait-Show $first 'request to show media' media 'the files'
 	}
 	'notify' {
 		$words = @(Get-FileArgument)
@@ -2243,4 +2391,4 @@ switch -CaseSensitive ($cmd) {
 		Exit-Answer
 	}
 }
-Exit-Script 1 'usage: nearhost.ps1 socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id> | notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]'
+Exit-Script 1 'usage: nearhost.ps1 socket | use <socket> | status [--all] [path] | propose [--web N] [--name X] [path] | wait <id> | doctor [path] | reload [path] | passthrough <port> [--label X] [--on host] | passthrough-wait <id> [--on host] | passthrough-close --session <id> | <id> [--on host] | open <path> [--label X] | open-wait <id> | show <file>... [--title X] [--caption X]... | show-wait <id> | notify <title> [--body <text>] [--link <url>] [--priority low|normal|high] [--key <key>]'
