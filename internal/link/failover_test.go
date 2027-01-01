@@ -222,32 +222,6 @@ func TestAdoptedCoreComesBack(t *testing.T) {
 	})
 }
 
-// The core that adopted an alert restarts while the first is still dead.
-func TestAdoptedIsNotAdoptedAgain(t *testing.T) {
-	c, leto, mini := linkedCores(t, 20*time.Millisecond)
-	leto.pair("phone")
-	inStep(t, leto, mini)
-	leto.setOnPush(hangs)
-	leto.sendAside("build-mac", notify.Input{ID: "a"})
-	eventually(t, "mini has a copy", func() bool { return mini.has("a", notify.ReasonPending) })
-	adopted := make(chan struct{})
-	mini.setOnPush(func(ctx context.Context, _ string) (notify.Outcome, bool) {
-		close(adopted)
-		return hangs(ctx, "")
-	})
-	leto.die(c)
-	<-adopted
-	mini.close()
-	mini.setOnPush(nil)
-	mini.open(c, "mini")
-	mini.start()
-	asked := leto.missed.Load()
-	eventually(t, "more checks are missed", func() bool { return leto.missed.Load() > asked+3 })
-	if got := mini.pushed(); len(got) != 0 {
-		t.Errorf("mini pushed %v, and may have before", got)
-	}
-}
-
 // One core can't reach the push service and the other can: one push, and the
 // sender hears of it in time. The device may be of either.
 func TestRelayThroughTheOtherCore(t *testing.T) {

@@ -28,11 +28,12 @@ const sendTimeout = 12 * time.Second
 // heard notes that the other core is there. The caller holds s.mu.
 func (s *Service) heard() { s.seen, s.lost, s.missed = s.o.Now(), false, 0 }
 
-// noteCall keeps whether p is there, by the outcome of a call to it. A
-// call that ctx ended says nothing.
+// noteCall keeps whether p is there, by the outcome of a call to it. A call that
+// its caller gave up says nothing, unlike one for which p took all the time that
+// ctx gave it.
 func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
 	there := isThere(err)
-	if !there && ctx.Err() != nil {
+	if !there && ctx.Err() != nil && !errors.Is(context.Cause(ctx), notify.ErrNoAnswer) {
 		return
 	}
 	s.mu.Lock()
@@ -48,13 +49,14 @@ func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
 
 // isThere reports whether a call that gave err was answered by a core that
 // runs: it did what it was asked, or said why not in Nearhost's own words. What
-// stands before a dead one may answer too, but not with those.
+// stands before a dead one may answer too, but not with those. One that can't
+// read its link does nothing that is asked of it, so it is as good as none.
 func isThere(err error) bool {
 	if err == nil {
 		return true
 	}
 	m, ok := report.As(err)
-	return ok && m.Code != report.LinkUnreachable && m.Code != report.LinkCertificate && m.Code != report.LinkRefused
+	return ok && !slices.Contains([]report.Code{report.LinkUnreachable, report.LinkCertificate, report.LinkRefused, report.LinkFile}, m.Code)
 }
 
 // checked counts a check of the other core that has just been made, and returns
@@ -95,14 +97,18 @@ func (s *Service) Answers(ctx context.Context) bool {
 	return err == nil && s.ping(ctx, c, p)
 }
 
+// Linked reports whether there is another core to share with.
+func (s *Service) Linked() bool {
+	s.workMu.Lock()
+	defer s.workMu.Unlock()
+	return s.stopLoop != nil
+}
+
 // Relay returns what has the other core push a notification to a device, or nil
 // when there is no link, or that core didn't answer when it was last called.
 func (s *Service) Relay() func(context.Context, notify.Subscription, notify.Notification) (notify.Outcome, error) {
-	s.workMu.Lock()
-	linked := s.stopLoop != nil // or nothing need be read
-	s.workMu.Unlock()
-	if !linked {
-		return nil
+	if !s.Linked() {
+		return nil // and nothing need be read
 	}
 	s.mu.Lock()
 	lost := s.lost
@@ -154,6 +160,11 @@ type pushAnswer struct {
 
 var outcomes = map[notify.Outcome]string{notify.Took: "took", notify.Gone: "gone", notify.Retry: "retry", notify.Refused: "refused"}
 
+// pushAnswerWithin is how long /push waits for the push service. It is shorter
+// than what the other core gives this one to answer, so that a slow push service
+// isn't taken for a dead core. The push goes on, and the next call finds it.
+const pushAnswerWithin = 3 * time.Second
+
 // servePush pushes a notification for the other core p to one device, if this
 // core holds it, and never asks p in turn. The record may be this core's own,
 // when p had adopted it.
@@ -168,7 +179,9 @@ func (s *Service) servePush(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the record can't be used: %s", err))
 		return
 	}
-	outcome, err := s.o.Notes.PushFor(r.Context(), in.Endpoint, n)
+	ctx, cancel := context.WithTimeout(r.Context(), pushAnswerWithin)
+	defer cancel()
+	outcome, err := s.o.Notes.PushFor(ctx, in.Endpoint, n)
 	if m, ok := report.As(err); ok && (errors.Is(err, notify.ErrNotHeld) || m.Code == report.NotifyLimited || m.Code == report.CoreNotRunning) {
 		s.refuseSend(w, err)
 		return

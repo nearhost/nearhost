@@ -24,11 +24,20 @@ func theirs(id string, created time.Time) Notification {
 	return Notification{ID: id, Title: id, Priority: Normal, Source: leto, Core: other, Created: created}
 }
 
+// shared is records as an older core gives them, which says no more.
+func shared(records ...Notification) []Shared {
+	var out []Shared
+	for _, n := range records {
+		out = append(out, Shared{Notification: n})
+	}
+	return out
+}
+
 // apply gives s the other core's records, and returns the IDs of those that
 // changed.
 func apply(t *testing.T, s *Store, records ...Notification) []string {
 	t.Helper()
-	changed, err := s.ApplyPeer(other, records, "digest")
+	changed, err := s.ApplyPeer(other, shared(records...), "digest")
 	must(t, err)
 	return ids(changed)
 }
@@ -90,7 +99,7 @@ func TestOneIDOnBothCores(t *testing.T) {
 					mine, copied = copied, mine
 				}
 				must(t, s.Add(mine))
-				_, err := s.ApplyPeer(copied.Core, []Notification{copied}, "digest")
+				_, err := s.ApplyPeer(copied.Core, shared(copied), "digest")
 				must(t, err)
 				list := s.List()
 				n, _ := s.Get("a")
@@ -115,9 +124,9 @@ func TestSameMomentSameOrder(t *testing.T) {
 		must(t, one.Add(Notification{ID: fmt.Sprint("one", i), Core: "core-1", Created: c.t}))
 		must(t, two.Add(Notification{ID: fmt.Sprint("two", i), Core: other, Created: c.t}))
 	}
-	_, err := one.ApplyPeer(other, two.Owned(other), "digest")
+	_, err := one.ApplyPeer(other, two.Shared(other), "digest")
 	must(t, err)
-	_, err = two.ApplyPeer("core-1", one.Owned("core-1"), "digest")
+	_, err = two.ApplyPeer("core-1", one.Shared("core-1"), "digest")
 	must(t, err)
 	wantIDs(t, ids(two.List()), ids(one.List())...)
 }
@@ -433,7 +442,7 @@ func TestCleanCopy(t *testing.T) {
 // fromPeer has w take the other core's records, as a State brings them.
 func (w *world) fromPeer(records ...Notification) {
 	w.t.Helper()
-	must(w.t, w.ApplyPeer(other, records, "digest"))
+	must(w.t, w.ApplyPeer(other, shared(records...), "digest"))
 }
 
 func TestPushesGoToThePeersDevicesToo(t *testing.T) {
@@ -577,7 +586,7 @@ func TestPublishingWhatThePeerSays(t *testing.T) {
 		w.mu.Unlock()
 		a.Read, b.Delivered = true, 1
 		w.fromPeer(a, b)
-		must(t, w.ApplyOwn([]string{"own", "a", "unknown"}, map[string]int{"own2": 3, "own": 1}))
+		must(t, w.ApplyOwn([]string{"own", "a", "unknown"}, map[string]int{"own2": 3, "own": 1}, nil))
 		w.wantPublished("b 1 ", "own2 3 ")
 		w.mu.Lock()
 		read := slices.Clone(w.read)
@@ -585,7 +594,7 @@ func TestPublishingWhatThePeerSays(t *testing.T) {
 		wantIDs(t, read, "a", "own")
 		w.wantRecord("own2", 3, ReasonDelivered)
 		// It never goes down.
-		must(t, w.ApplyOwn(nil, map[string]int{"own2": 1}))
+		must(t, w.ApplyOwn(nil, map[string]int{"own2": 1}, nil))
 		w.wantRecord("own2", 3, ReasonDelivered)
 	})
 }
@@ -596,7 +605,7 @@ func TestDeliveredByThePeerMeanwhile(t *testing.T) {
 		w := newWorld(t, "phone")
 		w.pusher.answer = retrying(-1)
 		w.send(Input{ID: "a"})
-		must(t, w.ApplyOwn(nil, map[string]int{"a": 2}))
+		must(t, w.ApplyOwn(nil, map[string]int{"a": 2}, nil))
 		time.Sleep(retryFor + time.Minute)
 		synctest.Wait()
 		if w.underWay() != 0 {
@@ -614,18 +623,18 @@ func TestApplyPeerRecord(t *testing.T) {
 		w.fromPeer(a, b)
 		must(t, second(w.store.MarkRead([]string{"b"})))
 		b.Delivered = 2
-		must(t, w.ApplyPeerRecord(other, b))
-		must(t, w.ApplyPeerRecord(other, theirs("c", time.Now())))
+		must(t, w.ApplyPeerRecord(other, Shared{Notification: b}))
+		must(t, w.ApplyPeerRecord(other, Shared{Notification: theirs("c", time.Now())}))
 		wantIDs(t, ids(w.store.List()), "c", "a", "b")
 		if n, _ := w.store.Get("b"); !n.Read || n.Delivered != 2 {
 			t.Errorf("b = %+v, want it read and delivered", n)
 		}
 		// One sent before what this core has by now.
 		b.Delivered, b.Reason = 0, ReasonPending
-		must(t, w.ApplyPeerRecord(other, b))
+		must(t, w.ApplyPeerRecord(other, Shared{Notification: b}))
 		w.wantRecord("b", 2, ReasonDelivered)
 		own := Notification{ID: "forged", Title: "x", Core: "core-1", Created: time.Now()}
-		if err := w.ApplyPeerRecord(other, own); err != nil {
+		if err := w.ApplyPeerRecord(other, Shared{Notification: own}); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := w.store.Get("forged"); ok {
@@ -752,7 +761,7 @@ func TestOneIDOfTwoSenders(t *testing.T) {
 				}
 				s, _, _ := tempStore(t)
 				must(t, s.Add(own))
-				must(t, second(s.ApplyPeer(copied.Core, []Notification{copied}, "digest")))
+				must(t, second(s.ApplyPeer(copied.Core, shared(copied), "digest")))
 				byID := map[string]string{}
 				for _, n := range s.List() {
 					byID[n.ID] = n.Title
@@ -814,7 +823,7 @@ func TestPublishingOneIDOfTwoSenders(t *testing.T) {
 		}
 		earlier.Read = true
 		w.fromPeer(earlier)
-		must(t, w.ApplyOwn([]string{"cron"}, nil))
+		must(t, w.ApplyOwn([]string{"cron"}, nil, nil))
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if !slices.Equal(w.read, []string{"cron", list[0].ID}) {
@@ -889,7 +898,7 @@ func TestCopyAYearAhead(t *testing.T) {
 		w.fromPeer(down)
 		want := []string{"later", "up"}
 		wantIDs(t, ids(w.store.List()), want...)
-		must(t, w.ApplyPeerRecord(other, down))
+		must(t, w.ApplyPeerRecord(other, Shared{Notification: down}))
 		wantIDs(t, ids(w.store.List()), want...)
 		wantIDs(t, ids(OpenStore(w.store.path, time.Now).List()), want...)
 	})

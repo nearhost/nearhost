@@ -111,14 +111,15 @@ type ownStep struct {
 // n, and others use kept; the result and err are set before answered is closed.
 type delivery struct {
 	n        Notification
-	kept     Notification     // n as it was accepted or read; never changes
-	adopted  bool             // it is the other core's: see Adopt
-	devices  int              // how many it goes to, once that is known; under Service.mu
-	reached  bool             // the other core pushed it to as many; under Service.mu
-	group    group            // what a newer record must share to replace this one
-	over     chan struct{}    // closed, under Service.mu, once it is to be pushed no more
-	replaced bool             // a newer record has; under Service.accepting
-	timeout  <-chan time.Time // when to answer at the latest
+	kept     Notification             // n as it was accepted or read; never changes
+	adopted  bool                     // it is the other core's: see Adopt
+	resumed  bool                     // it goes on with what an earlier run began: see TakeUp
+	until    time.Time                // when its pushes end, if not retryFor after they began
+	stops    map[string]chan struct{} // for each device, once they are known: closed when the other core has reached it; under Service.mu
+	group    group                    // what a newer record must share to replace this one
+	over     chan struct{}            // closed, under Service.mu, once it is to be pushed no more
+	replaced bool                     // a newer record has; under Service.accepting
+	timeout  <-chan time.Time         // when to answer at the latest
 	answered chan struct{}
 	result   Result
 	err      error
@@ -127,11 +128,13 @@ type delivery struct {
 // target is a device a delivery goes to.
 type target struct {
 	device PushDevice
-	shown  chan bool // true once it showed the notification, false once hidden; nil for one that is not visible
+	stop   <-chan struct{} // closed once the other core has pushed to it
+	shown  chan bool       // true once it showed the notification, false once hidden; nil for one that is not visible
 }
 
-// New returns a service. The retries of a core that stopped don't go on: the
-// store settles what it left pending as it reads it.
+// New returns a service. The retries of a core that stopped don't go on before
+// TakeUp is called, and without a link they never do: the store settles what it
+// left pending as it reads it.
 func New(o Options) *Service {
 	ctx, stop := context.WithCancel(context.Background())
 	s := &Service{
@@ -189,7 +192,7 @@ func errStopping() error {
 // ctx ends Send returns, but the delivery goes on. An ID that src sent to the
 // other core is answered by what that one has said of it, or adopted when that
 // one left it pending and doesn't answer: that is no duplicate, as it is pushed
-// for this sender.
+// for this sender. If nobody pushes it any more, that is the result.
 func (s *Service) Send(ctx context.Context, src Source, in Input) (Result, error) {
 	if err := s.begin(); err != nil {
 		return Result{}, err
@@ -200,11 +203,16 @@ func (s *Service) Send(ctx context.Context, src Source, in Input) (Result, error
 		return Result{}, err
 	}
 	if known && s.unpushed(d) {
-		var adopted bool
-		if d, adopted, err = s.repeated(ctx, d); err != nil {
-			return Result{}, err
+		if d.kept.Delivered > 0 {
+			// The sender needs to know no more, but other devices may be left.
+			s.work.Go(func() { _, _, _ = s.repeated(s.ctx, d) })
+		} else {
+			var adopted bool
+			if d, adopted, err = s.repeated(ctx, d); err != nil {
+				return Result{}, err
+			}
+			known = !adopted
 		}
-		known = !adopted
 	}
 	select {
 	case <-d.answered:
@@ -350,7 +358,7 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 	d = newDelivery(n, answerWithin)
 	// An error means the record is kept for this run but was not saved: an
 	// alert outlives a disk fault.
-	_ = s.o.Store.Add(n)
+	_ = s.o.Store.add(n, n.Reason == ReasonPending && s.isLinked())
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The records n replaces are pushed no more, or "down" could arrive after
@@ -434,8 +442,7 @@ func (s *Service) known(id string, src Source) *delivery {
 		if d != nil && !isClosed(d.answered) && n.Source != src {
 			return d
 		}
-		d = &delivery{n: n, kept: n, group: group{n.Source, n.App, n.Key}, answered: make(chan struct{})}
-		d.answer(nil)
+		d = answeredWith(n)
 	}
 	// One that is being retried is known even if the history has dropped it.
 	return d
@@ -490,59 +497,53 @@ func (d *delivery) answer(err error) {
 	}
 }
 
-// record keeps how the delivery of d stands in its record. A record that has
-// gone from the history is left gone.
-func (s *Service) record(d *delivery, delivered int, reason Reason) {
-	if d.n.Delivered == delivered && d.n.Reason == reason {
-		return
-	}
-	d.n.Delivered, d.n.Reason = delivered, reason
-	if d.adopted {
-		// Why it isn't delivered is for its own core to say.
-		_ = s.o.Store.pushedCopy(d.n.ID, delivered)
-		return
-	}
-	// An error means it was not saved, as in accept. The other core may have
-	// said meanwhile that it went to more devices.
-	_ = s.o.Store.Update(d.n.ID, func(n *Notification) {
-		if n.Delivered <= delivered {
-			n.Delivered, n.Reason = delivered, reason
-		}
-	})
-}
-
 // took notes that one more device has d. The first to have it is news for the
-// clients too, which were told that it is pending.
-func (s *Service) took(d *delivery) {
-	if d.n.Delivered > 0 {
-		s.record(d, d.n.Delivered+1, ReasonDelivered)
+// clients too, which were told that it is pending, unless a newer record has
+// replaced d's. One with its key is either accepted by now, or is accepted after
+// this is published.
+func (s *Service) took(d *delivery, device string) {
+	first := d.n.Delivered == 0
+	if first {
+		s.accepting.Lock()
+		defer s.accepting.Unlock()
+	}
+	// As it is now: it may have been read meanwhile. One that has gone from
+	// the history is left gone. What could not be saved holds for this run.
+	n, ok := s.o.Store.took(d, device, d.n.Delivered)
+	if !ok {
+		d.n.Delivered, d.n.Reason = d.n.Delivered+1, ReasonDelivered
 		return
 	}
-	s.update(d, 1, ReasonDelivered)
-}
-
-// update records how the delivery of d stands and publishes it, unless a newer
-// record has replaced d's. One with its key is either accepted by now, or is
-// accepted after this update is published.
-func (s *Service) update(d *delivery, delivered int, reason Reason) {
-	s.accepting.Lock()
-	defer s.accepting.Unlock()
-	s.record(d, delivered, reason)
-	if d.replaced {
-		return
-	}
-	// As it is now: it may have been read meanwhile.
-	find := s.o.Store.own
-	if d.adopted {
-		find = s.o.Store.copyWith
-	}
-	n, ok := find(d.n.ID)
-	if ok && (delivered > 0 || !d.adopted) {
+	d.n.Delivered, d.n.Reason = n.Delivered, n.Reason
+	if first && !d.replaced {
 		s.publishListed(n)
 	}
-	if ok && delivered == 0 && n.Delivered > 0 {
-		// The other core has pushed it meanwhile, which the sender may yet hear.
+}
+
+// gaveUp notes that d goes to device no more, but to others yet. The other core
+// may be why, which the sender may yet hear.
+func (s *Service) gaveUp(d *delivery, device string) {
+	if n, ok := s.o.Store.gaveUp(d, device); ok && n.Delivered > d.n.Delivered {
 		d.n.Delivered, d.n.Reason = n.Delivered, n.Reason
+	}
+}
+
+// finish notes that d is pushed no more: for reason, if it has reached nobody.
+// Then that is published, as took publishes what it has.
+func (s *Service) finish(d *delivery, reason Reason) {
+	s.accepting.Lock()
+	defer s.accepting.Unlock()
+	pending := d.n.Reason == ReasonPending
+	n, ok := s.o.Store.end(d, reason)
+	switch {
+	case ok:
+		// The other core may have pushed it meanwhile.
+		d.n.Delivered, d.n.Reason = n.Delivered, n.Reason
+		if pending && !d.replaced {
+			s.publishListed(n)
+		}
+	case pending:
+		d.n.Reason = reason
 	}
 }
 
@@ -552,20 +553,75 @@ func (s *Service) update(d *delivery, delivered int, reason Reason) {
 func (s *Service) publish(d *delivery) []target {
 	var targets []target
 	if d.n.Reason != ReasonLow {
-		devices, reason := s.devicesFor(d.n)
-		for _, device := range devices {
-			t := target{device: device}
-			if !device.Peer { // whose app says to its own core that it is visible
-				t.shown = s.expectShown(device.DeviceID, d.n.ID)
+		devices, reason, _ := s.devicesFor(d.n)
+		targets = s.targets(d, devices)
+		for i, t := range targets {
+			if !t.device.Peer { // whose app says to its own core that it is visible
+				targets[i].shown = s.expectShown(t.device.DeviceID, d.n.ID)
 			}
-			targets = append(targets, t)
 		}
-		s.record(d, 0, reason)
+		if reason != ReasonPending {
+			d.n.Reason = reason
+			_, _ = s.o.Store.end(d, reason)
+		}
 	}
 	s.accepting.Lock()
 	defer s.accepting.Unlock()
 	s.publishListed(d.n)
 	return targets
+}
+
+// targets is those of devices that d goes to: all, or those that are left of
+// what an earlier run or the other core began.
+func (s *Service) targets(d *delivery, devices []PushDevice) []target {
+	ids := make([]string, len(devices))
+	for i, device := range devices {
+		ids[i] = device.DeviceID
+	}
+	s.accepting.Lock()
+	defer s.accepting.Unlock()
+	ids = s.o.Store.try(d, ids, s.isLinked())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d.stops = make(map[string]chan struct{}, len(ids))
+	var out []target
+	for _, device := range devices {
+		if slices.Contains(ids, device.DeviceID) {
+			if d.stops[device.DeviceID] == nil {
+				d.stops[device.DeviceID] = make(chan struct{})
+			}
+			out = append(out, target{device: device, stop: d.stops[device.DeviceID]})
+		}
+	}
+	return out
+}
+
+// goOn delivers d, which an earlier run or the other core began, to the devices
+// left. While those can't be read it stays as it is, for TakeUp to try again.
+func (s *Service) goOn(d *delivery) {
+	devices, reason, err := s.devicesFor(d.n)
+	if err != nil {
+		d.answer(nil)
+		s.ended(d)
+		return
+	}
+	// Open apps were told of it before, and show no banner for it, so none is
+	// given time to.
+	targets := s.targets(d, devices)
+	if len(targets) == 0 {
+		if reason == ReasonPending {
+			reason = ReasonPushFailed
+		}
+		s.finish(d, reason)
+	}
+	s.deliver(d, targets)
+}
+
+// ended has d under way no more.
+func (s *Service) ended(d *delivery) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.active, d.at())
 }
 
 // publishListed publishes n by the ID it has in the list. One that is left out
@@ -577,23 +633,24 @@ func (s *Service) publishListed(n Notification) {
 	}
 }
 
-// devicesFor is the devices to push n to, or the reason there are none.
-func (s *Service) devicesFor(n Notification) ([]PushDevice, Reason) {
+// devicesFor is the devices to push n to, or the reason there are none. An error
+// means that they can't be known now, for which the reason is ReasonPushFailed.
+func (s *Service) devicesFor(n Notification) ([]PushDevice, Reason, error) {
 	if !s.o.Networked() {
-		return nil, ReasonNotNetworked
+		return nil, ReasonNotNetworked, nil
 	}
 	devices, err := s.subscribed()
 	if err != nil || n.expiredAt(s.o.Now()) {
-		return nil, ReasonPushFailed
+		return nil, ReasonPushFailed, err
 	}
 	if len(devices) == 0 {
-		return nil, ReasonNoDevices
+		return nil, ReasonNoDevices, nil
 	}
 	devices = slices.DeleteFunc(devices, func(d PushDevice) bool { return !d.Settings.allow(n) })
 	if len(devices) == 0 {
-		return nil, ReasonMuted
+		return nil, ReasonMuted, nil
 	}
-	return devices, ReasonPending
+	return devices, ReasonPending, nil
 }
 
 // subscribed is the paired devices that take pushes, and the other core's.
@@ -618,6 +675,7 @@ func (v Settings) allow(n Notification) bool {
 
 // step is news of the push to one device.
 type step struct {
+	device    string
 	first     bool // the first from this device
 	done      bool // nothing more will come
 	delivered bool
@@ -628,9 +686,6 @@ type step struct {
 // deliver pushes d to targets, answers its senders and keeps the outcome. It
 // returns when no push is left to try.
 func (s *Service) deliver(d *delivery, targets []target) {
-	s.mu.Lock()
-	d.devices = len(targets)
-	s.mu.Unlock()
 	steps := make(chan step, 2*len(targets)) // each sends at most two
 	n := d.n                                 // d.n changes as the steps come in
 	for _, t := range targets {
@@ -646,8 +701,11 @@ func (s *Service) deliver(d *delivery, targets []target) {
 			if news.done {
 				open--
 			}
-			if news.delivered {
-				s.took(d)
+			switch {
+			case news.delivered:
+				s.took(d, news.device)
+			case news.done && !news.stopped && open > 0:
+				s.gaveUp(d, news.device) // for the last one, see below
 			}
 			if news.muted {
 				muted++
@@ -662,23 +720,21 @@ func (s *Service) deliver(d *delivery, targets []target) {
 	}
 
 	var err error
-	if d.n.Reason == ReasonPending {
+	switch {
+	case stopped:
+		// It is left as it is, for the next run to go on with or settle.
+		if d.n.Reason == ReasonPending {
+			err = errStopping()
+		}
+	case len(targets) > 0:
 		reason := ReasonPushFailed
 		if muted == len(targets) {
 			reason = ReasonMuted
 		}
-		switch {
-		case stopped:
-			err = errStopping() // left pending, for the next core to settle
-		default:
-			s.update(d, 0, reason)
-		}
+		s.finish(d, reason)
 	}
 	d.answer(err)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.active, d.at())
+	s.ended(d)
 }
 
 // pushTo gets n, the record of d as it was, to one device, by its app if that
@@ -686,7 +742,7 @@ func (s *Service) deliver(d *delivery, targets []target) {
 // is closed, but a push already under way then can't be called back: it may
 // arrive after a newer record's.
 func (s *Service) pushTo(n Notification, d *delivery, t target, steps chan<- step) {
-	end := step{first: true, done: true}
+	end := step{device: t.device.DeviceID, first: true, done: true}
 	defer func() { steps <- end }()
 
 	device := t.device
@@ -697,9 +753,11 @@ func (s *Service) pushTo(n Notification, d *delivery, t target, steps chan<- ste
 	}
 	began := s.o.Now()
 	dead, renewals := "", 0 // the last endpoint that is gone or refused n
-	over := func() bool { return isClosed(d.over) || n.expiredAt(s.o.Now()) }
-	// Its own core has tried an adopted one before.
-	tooLate := func(next time.Time) bool { return d.adopted && next.Sub(n.Created) > retryFor }
+	over := func() bool { return isClosed(d.over) || isClosed(t.stop) || n.expiredAt(s.o.Now()) }
+	until := began.Add(retryFor)
+	if !d.until.IsZero() && d.until.Before(until) {
+		until = d.until // it was tried before
+	}
 	for try := 0; ; {
 		if s.ctx.Err() != nil {
 			end.stopped = true
@@ -753,19 +811,20 @@ func (s *Service) pushTo(n Notification, d *delivery, t target, steps chan<- ste
 		if soonest := now.Add(retryGap); next.Before(soonest) {
 			next = soonest
 		}
-		if next.Sub(began) > retryFor || tooLate(next) || n.expiredAt(next) {
+		if next.After(until) || n.expiredAt(next) {
 			return
 		}
-		if s.reachedThere(d) {
+		if isClosed(t.stop) {
 			return // the sender hears that, and not that it is pending
 		}
 		if end.first {
 			end.first = false
-			steps <- step{first: true}
+			steps <- step{device: end.device, first: true}
 		}
 		select {
 		case <-time.After(next.Sub(now)):
 		case <-d.over:
+		case <-t.stop:
 		case <-s.ctx.Done():
 		}
 	}

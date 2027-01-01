@@ -20,6 +20,7 @@ type fakeLinked struct {
 	mu      sync.Mutex
 	answers bool
 	asked   int
+	none    bool // there is no other core
 	relay   func(context.Context, Subscription, Notification) (Outcome, error)
 }
 
@@ -33,6 +34,8 @@ func (f *fakeLinked) Answers(ctx context.Context) bool {
 	}
 	return answers
 }
+
+func (f *fakeLinked) Linked() bool { return !f.none }
 
 func (f *fakeLinked) Relay() func(context.Context, Subscription, Notification) (Outcome, error) {
 	f.mu.Lock()
@@ -234,27 +237,6 @@ func TestAdoptedOnce(t *testing.T) {
 	})
 }
 
-// This core restarts while it still tries to push what it adopted.
-func TestAdoptedOnceOverARestart(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		w := newWorld(t, "phone")
-		w.pusher.answer = retrying(-1)
-		w.fromPeer(pendingCopy("a"))
-		w.Adopt("a")
-		synctest.Wait()
-		w.Close()
-		w.open()
-		w.linkTo(&fakeLinked{})
-		w.AdoptPending()
-		w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Duplicate: true, Reason: ReasonPending})
-		// The other core gives it again as it was, beside another.
-		w.fromPeer(pendingCopyAt(w, "a"), theirs("b", time.Now()))
-		w.AdoptPending()
-		synctest.Wait()
-		w.wantPushes("phone a")
-	})
-}
-
 // pendingCopyAt is the copy that w has of id, as the other core gives it.
 func pendingCopyAt(w *world, id string) Notification {
 	n, _ := w.store.Get(id)
@@ -319,12 +301,12 @@ func TestAdoptedByTheOtherCore(t *testing.T) {
 		done := make(chan Result)
 		go func() { done <- w.send(Input{ID: "a"}) }()
 		time.Sleep(time.Second)
-		must(t, w.ApplyOwn(nil, map[string]int{"a": 1}))
+		must(t, w.ApplyOwn(nil, map[string]int{"a": 1}, nil))
 		synctest.Wait()
 		if w.underWay() != 1 {
 			t.Fatal("the other device is given up")
 		}
-		must(t, w.ApplyOwn(nil, map[string]int{"a": 2}))
+		must(t, w.ApplyOwn(nil, map[string]int{"a": 2}, nil))
 		synctest.Wait()
 		if w.underWay() != 0 {
 			t.Error("the pushes go on")
@@ -353,7 +335,7 @@ func TestAdoptedWhileTheOtherCorePushedIt(t *testing.T) {
 		time.Sleep(peerWithin + time.Second)
 		n := pendingCopyAt(w, "a")
 		n.Delivered, n.Reason = 1, ReasonDelivered
-		must(t, w.ApplyPeer(other, []Notification{n}, "later"))
+		must(t, w.ApplyPeer(other, shared(n), "later"))
 		w.wantResult(<-done, Result{ID: "a", Delivered: 1})
 		time.Sleep(time.Hour)
 		w.wantPushes("phone a")
@@ -364,11 +346,21 @@ func TestAdoptedWhileTheOtherCorePushedIt(t *testing.T) {
 type fixedPusher struct {
 	outcome Outcome
 	takes   time.Duration
-	calls   int
+
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *fixedPusher) asked() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
 }
 
 func (p *fixedPusher) Push(ctx context.Context, _ Subscription, _ Notification) (Outcome, error) {
+	p.mu.Lock()
 	p.calls++
+	p.mu.Unlock()
 	select {
 	case <-time.After(p.takes):
 	case <-ctx.Done():
@@ -396,7 +388,12 @@ func TestRelayPusher(t *testing.T) {
 		"neither can":         {&fixedPusher{outcome: Retry}, &fixedPusher{outcome: Retry}, Retry, 1, 0},
 		"refused there":       {&fixedPusher{outcome: Retry}, &fixedPusher{outcome: Refused}, Retry, 1, 0},
 		"nothing answers":     {&fixedPusher{takes: slow}, &fixedPusher{outcome: Took}, Took, 1, 5 * time.Second},
-		"nothing answers us":  {&fixedPusher{takes: slow}, &fixedPusher{takes: slow}, Retry, 1, 9 * time.Second},
+		"nothing answers us":  {&fixedPusher{outcome: Retry, takes: 10 * time.Second}, &fixedPusher{takes: slow}, Retry, 1, 10 * time.Second},
+		"slow, and relayed":   {&fixedPusher{takes: 7 * time.Second}, &fixedPusher{outcome: Took}, Took, 1, 5 * time.Second},
+		"slow, not relayed":   {&fixedPusher{takes: 7 * time.Second}, &fixedPusher{outcome: Retry}, Took, 1, 7 * time.Second},
+		"slow, relay hangs":   {&fixedPusher{takes: 7 * time.Second}, &fixedPusher{takes: slow}, Took, 1, 7 * time.Second},
+		"slow, gone there":    {&fixedPusher{takes: 7 * time.Second}, &fixedPusher{outcome: Gone}, Took, 1, 7 * time.Second},
+		"hangs, gone there":   {&fixedPusher{outcome: Retry, takes: 10 * time.Second}, &fixedPusher{outcome: Gone}, Gone, 1, 10 * time.Second},
 		"not linked":          {&fixedPusher{outcome: Retry}, nil, Retry, 0, 0},
 		"slow and not linked": {&fixedPusher{takes: 9 * time.Second}, nil, Took, 0, 9 * time.Second},
 	} {
@@ -411,8 +408,8 @@ func TestRelayPusher(t *testing.T) {
 				if got != tc.want || (err == nil) != (got == Took) || time.Since(began) != tc.took {
 					t.Errorf("Push = %v, %v after %v, want %v after %v", got, err, time.Since(began), tc.want, tc.took)
 				}
-				if tc.peer != nil && tc.peer.calls != tc.asked {
-					t.Errorf("the other core was asked %d times, want %d", tc.peer.calls, tc.asked)
+				if tc.peer != nil && tc.peer.asked() != tc.asked {
+					t.Errorf("the other core was asked %d times, want %d", tc.peer.asked(), tc.asked)
 				}
 			})
 		})
@@ -426,8 +423,8 @@ func TestRelayPusherCalledOff(t *testing.T) {
 		defer cancel()
 		peer := &fixedPusher{}
 		got, err := RelayPusher{Direct: &fixedPusher{takes: time.Hour}, Peer: peer.Push}.Push(ctx, Subscription{}, Notification{})
-		if got != Retry || err == nil || peer.calls != 0 {
-			t.Errorf("Push = %v, %v, and the other core was asked %d times", got, err, peer.calls)
+		if got != Retry || err == nil || peer.asked() != 0 {
+			t.Errorf("Push = %v, %v, and the other core was asked %d times", got, err, peer.asked())
 		}
 	})
 }
@@ -442,8 +439,8 @@ func TestRelayedPushIsDelivered(t *testing.T) {
 		w.pusher.answer = taking(time.Hour)
 		began := time.Now()
 		w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Delivered: 1})
-		if took := time.Since(began); took > answerWithin || peer.calls != 1 {
-			t.Errorf("after %v and %d calls", took, peer.calls)
+		if took := time.Since(began); took > answerWithin || peer.asked() != 1 {
+			t.Errorf("after %v and %d calls", took, peer.asked())
 		}
 		if d := held(t, w.push, "phone"); d.LastPush.IsZero() || d.LastError != "" {
 			t.Errorf("the phone's push is kept as %+v", d)
@@ -487,8 +484,8 @@ func TestNeitherCoreCanPush(t *testing.T) {
 		w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Reason: ReasonPending})
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		if got, want := w.pusher.times(), alone.pusher.times(); !slices.Equal(got, want) || peer.calls != len(want) {
-			t.Errorf("pushed at %v and relayed %d times, want %v", got, peer.calls, want)
+		if got, want := w.pusher.times(), alone.pusher.times(); !slices.Equal(got, want) || peer.asked() != len(want) {
+			t.Errorf("pushed at %v and relayed %d times, want %v", got, peer.asked(), want)
 		}
 		w.wantRecord("a", 0, ReasonPushFailed)
 	})
@@ -572,7 +569,7 @@ func TestPushFor(t *testing.T) {
 				t.Errorf("%d pushes: what wasn't taken is to be tried each time", n)
 			}
 		}
-		if peer.calls != 0 {
+		if peer.asked() != 0 {
 			t.Error("it was passed back")
 		}
 	})

@@ -265,3 +265,45 @@ func TestNotifyTheLinkFails(t *testing.T) {
 		})
 	}
 }
+
+// What a core connected over SSH listed for nobody is worth less than what the
+// linked one is still pushing.
+func TestNotifyTheLinkIsStillTrying(t *testing.T) {
+	for reason, by := range map[notify.Reason]string{notify.ReasonNoDevices: "leto", notify.ReasonPushFailed: "leto", notify.ReasonPending: "hera"} {
+		dir := notifyMachine(t)
+		linkWith(t, &linkedLeto{answer: answerResult(0, notify.ReasonPending)})
+		serveSender(t, dir, "a.sock", &sendingCore{machine: "hera", answer: answerResult(0, reason)})
+		_, errText, code := runNotify(t, nil, "notify", "Hi")
+		if code != 0 {
+			t.Errorf("%s: code %d", reason, code)
+		}
+		wantText(t, errText, "listed on "+by, "still trying")
+	}
+}
+
+// A core connected over SSH that has had too many says nothing of the linked
+// one.
+func TestNotifyTooManyOverSSHBeforeTheLink(t *testing.T) {
+	many := answerProblem(http.StatusTooManyRequests, `{"code":"notify.rate-limited","level":"error","title":"Too many notifications in 5 minutes; try again in 9 s."}`)
+	for _, down := range []bool{false, true} {
+		dir := notifyMachine(t)
+		leto := &linkedLeto{}
+		srv := linkWith(t, leto)
+		if down {
+			srv.Close()
+		}
+		serveSender(t, dir, "a.sock", &sendingCore{machine: "hera", push: true, answer: many})
+		out, errText, code := runNotify(t, nil, "notify", "Hi", "--verbose")
+		if down {
+			if code != 1 {
+				t.Errorf("with leto down: code %d", code)
+			}
+			wantText(t, errText, "try again in 9 s", "(notify.rate-limited)")
+			continue
+		}
+		if code != 0 || len(leto.got()) != 1 {
+			t.Errorf("code %d, stderr %q, leto got %d", code, errText, len(leto.got()))
+		}
+		wantText(t, out, "by Nearhost on leto")
+	}
+}

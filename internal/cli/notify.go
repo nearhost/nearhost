@@ -541,7 +541,10 @@ func sendNotification(ctx context.Context, cores []*notifyCore, none error, ownA
 		listed   notify.Result
 		failures []string
 		cause    error
+		limited  error // a core had too many, which the linked one may not have had
 	)
+	throughLink := func() bool { return !ownAnswers && os.Getenv("NEARHOST_SOCKET") == "" }
+cores:
 	for _, c := range cores {
 		status, header, body, err := c.call(ctx, notifySendLimit, http.MethodPost, "/v1/notifications", data)
 		var result notify.Result
@@ -562,10 +565,15 @@ func sendNotification(ctx context.Context, cores []*notifyCore, none error, ownA
 			problem := problemIn(body)
 			// Another would be given the same mistake, or the same flood.
 			if status == http.StatusBadRequest || status == http.StatusTooManyRequests {
+				refused := refusal(c, status, header, problem)
+				if status == http.StatusTooManyRequests && throughLink() {
+					limited = refused
+					break cores
+				}
 				if listedBy != nil {
 					return listedBy, listed, nil
 				}
-				return nil, notify.Result{}, refusal(c, status, header, problem)
+				return nil, notify.Result{}, refused
 			}
 			said := fmt.Sprintf("it answered %d.", status)
 			if problem != nil {
@@ -575,7 +583,7 @@ func sendNotification(ctx context.Context, cores []*notifyCore, none error, ownA
 		}
 	}
 	tried := len(cores) > 0
-	if !ownAnswers && os.Getenv("NEARHOST_SOCKET") == "" {
+	if throughLink() {
 		p, linked, err := linkedPeer()
 		switch {
 		case err != nil:
@@ -584,7 +592,7 @@ func sendNotification(ctx context.Context, cores []*notifyCore, none error, ownA
 			to := &notifyCore{hello: notifyHello{Machine: p.Machine}}
 			result, err := sendThroughLink(ctx, p, in)
 			switch m := report.From(err); {
-			case err == nil && (listedBy == nil || result.Delivered > 0):
+			case err == nil && (listedBy == nil || result.Delivered > 0 || result.Reason == notify.ReasonPending):
 				return to, result, nil
 			case err == nil, listedBy != nil:
 			case m.Code == report.NotifyInvalid, m.Code == report.NotifyLimited:
@@ -597,6 +605,9 @@ func sendNotification(ctx context.Context, cores []*notifyCore, none error, ownA
 	}
 	if listedBy != nil {
 		return listedBy, listed, nil
+	}
+	if limited != nil {
+		return nil, notify.Result{}, limited
 	}
 	m := coreNotRunning(cause)
 	if none != nil {

@@ -35,7 +35,16 @@ type copied struct {
 	Counts     time.Time `json:"counts,omitzero"`
 	ReadHere   bool      `json:"read_here,omitempty"`
 	PushedHere int       `json:"pushed_here,omitempty"`
-	Adopted    bool      `json:"adopted,omitempty"` // this core took over its pushes: see Service.Adopt
+	adoption
+}
+
+// Shared is a record as its core tells the other one of it. Left is the IDs of
+// the devices it is still being pushed to: those of either core that don't have
+// it yet. A pending record without any is one whose devices aren't known yet, or
+// is of an older core, which doesn't say. No client is told of Left.
+type Shared struct {
+	Notification
+	Left []string `json:"left,omitempty"`
 }
 
 // maxAhead is how far ahead of this core's clock a copy can count as made, when
@@ -52,22 +61,28 @@ func (c copied) seen() Notification {
 		n.Created = c.Counts
 	}
 	n.Read = n.Read || c.ReadHere
-	if c.PushedHere > n.Delivered {
-		n.Delivered, n.Reason = c.PushedHere, ReasonDelivered
+	// Those reached here that its own core still tries are more than it counts.
+	if delivered := max(c.PushedHere, n.Delivered+len(both(c.Reached, c.Left))); delivered > n.Delivered {
+		n.Delivered, n.Reason = delivered, ReasonDelivered
+	}
+	if n.Reason == ReasonPending && c.Ended != "" {
+		n.Reason = c.Ended
 	}
 	return n
 }
 
 // copyOf is n as the other core gives it at now, keeping what was known here of
 // the copy there was, if any.
-func copyOf(n Notification, held []copied, now time.Time) copied {
-	c := copied{Notification: n}
-	if latest := now.Round(0).Add(maxAhead); n.Created.After(latest) {
+func copyOf(n Shared, held []copied, now time.Time) copied {
+	now = now.Round(0)
+	c := copied{Notification: n.Notification, adoption: adoption{Left: n.Left, Came: now}}
+	if latest := now.Add(maxAhead); n.Created.After(latest) {
 		c.Counts = latest
 	}
 	if i := slices.IndexFunc(held, func(h copied) bool { return h.ID == n.ID }); i >= 0 {
 		if held[i].Created.Equal(n.Created) {
-			c.Counts, c.Adopted = held[i].Counts, held[i].Adopted
+			c.Counts, c.adoption = held[i].Counts, held[i].adoption
+			c.Left = n.Left
 		}
 		was := held[i].seen()
 		c.ReadHere = was.Read && !n.Read
@@ -233,6 +248,46 @@ func (s *Store) Owned(core string) []Notification {
 	return slices.DeleteFunc(slices.Clone(s.records), func(n Notification) bool { return n.Core != core })
 }
 
+// Shared is Owned as the other core is told of it.
+func (s *Store) Shared(core string) []Shared {
+	var out []Shared
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prune()
+	for _, n := range s.records {
+		if n.Core == core {
+			out = append(out, Shared{Notification: n, Left: slices.Clone(s.left[n.ID])})
+		}
+	}
+	return out
+}
+
+// Reached is what ReadAndPushed's counts are of: the devices that each of the
+// other core's records reached from here, while that core still tries them.
+func (s *Store) Reached() map[string][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prune()
+	return reached(s.copies)
+}
+
+func reached(copies []copied) map[string][]string {
+	var out map[string][]string
+	for _, c := range copies {
+		devices := both(c.Reached, c.Left)
+		if c.Left == nil && c.Notification.Reason == ReasonPending {
+			devices = c.Reached // it has yet to say which
+		}
+		if len(devices) > 0 {
+			if out == nil {
+				out = map[string][]string{}
+			}
+			out[c.ID] = slices.Sorted(slices.Values(devices))
+		}
+	}
+	return out
+}
+
 // ReadAndPushed is what the other core is told of its own records: the IDs of
 // those read here, and to how many devices those went that it takes to have
 // reached fewer. Each is told until that core's record says the same, or that
@@ -249,11 +304,11 @@ func readAndPushed(copies []copied) (read []string, pushed map[string]int) {
 		if c.ReadHere {
 			read = append(read, c.ID)
 		}
-		if c.PushedHere > 0 {
+		if n := c.seen().Delivered; n > c.Delivered {
 			if pushed == nil {
 				pushed = map[string]int{}
 			}
-			pushed[c.ID] = c.PushedHere
+			pushed[c.ID] = n
 		}
 	}
 	slices.Sort(read)
@@ -276,7 +331,7 @@ func (s *Store) PeerDigest() string {
 // copy that is missing from records goes.
 //
 // An error means that the copies hold for this run and were not saved.
-func (s *Store) ApplyPeer(core string, records []Notification, digest string) (changed []Notification, err error) {
+func (s *Store) ApplyPeer(core string, records []Shared, digest string) (changed []Notification, err error) {
 	return s.applyCopies(&digest, func(held []copied) []copied {
 		var copies []copied
 		had := map[string]bool{}
@@ -292,7 +347,7 @@ func (s *Store) ApplyPeer(core string, records []Notification, digest string) (c
 
 // applyRecord is ApplyPeer for one record, new or changed, beside the copies
 // there are.
-func (s *Store) applyRecord(core string, n Notification) (changed []Notification, err error) {
+func (s *Store) applyRecord(core string, n Shared) (changed []Notification, err error) {
 	return s.applyCopies(nil, func(held []copied) []copied {
 		if n.Core != core {
 			return held
@@ -329,7 +384,7 @@ func (s *Store) applyCopies(digest *string, next func(held []copied) []copied) (
 			changed = append(changed, c.seen())
 		}
 		differ = differ || !ok || !same(was.Notification, c.Notification) || !was.Counts.Equal(c.Counts) ||
-			was.ReadHere != c.ReadHere || was.PushedHere != c.PushedHere
+			was.ReadHere != c.ReadHere || was.PushedHere != c.PushedHere || !slices.Equal(was.Left, c.Left)
 	}
 	if !differ {
 		if s.blocked != nil {
@@ -338,9 +393,11 @@ func (s *Store) applyCopies(digest *string, next func(held []copied) []copied) (
 		return nil, s.flush()
 	}
 	wasRead, wasPushed := readAndPushed(s.copies)
+	wasReached := reached(s.copies)
 	s.applied = *digest
 	err = s.commitAll(s.records, copies)
-	if read, pushed := readAndPushed(s.copies); !slices.Equal(read, wasRead) || !maps.Equal(pushed, wasPushed) {
+	if read, pushed := readAndPushed(s.copies); !slices.Equal(read, wasRead) || !maps.Equal(pushed, wasPushed) ||
+		!maps.EqualFunc(reached(s.copies), wasReached, slices.Equal) {
 		s.tell()
 	}
 	return changed, err
@@ -348,9 +405,11 @@ func (s *Store) applyCopies(digest *string, next func(held []copied) []copied) (
 
 // applyOwn takes what the other core says of this one's own records: those in
 // read were read there, and those in pushed went from there to so many
-// devices. Neither goes down. It returns the records that changed. An error is
+// devices, some of them named in reached. Neither goes down, and a device that
+// was reached is no longer among those left. An older core names none: then as
+// many of them were as the count has gone up by. It returns the records that changed. An error is
 // as MarkRead's.
-func (s *Store) applyOwn(read []string, pushed map[string]int) (changed []Notification, err error) {
+func (s *Store) applyOwn(read []string, pushed map[string]int, reached map[string][]string) (changed []Notification, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.retry()
@@ -363,14 +422,11 @@ func (s *Store) applyOwn(read []string, pushed map[string]int) (changed []Notifi
 	var ids []string
 	for i := range records {
 		n := &records[i]
-		more := pushed[n.ID] > n.Delivered
+		more := s.reachedThere(n, pushed[n.ID], reached[n.ID])
 		if !more && (n.Read || !isRead[n.ID]) {
 			continue
 		}
 		n.Read = n.Read || isRead[n.ID]
-		if more {
-			n.Delivered, n.Reason = pushed[n.ID], ReasonDelivered
-		}
 		changed, ids = append(changed, *n), append(ids, n.ID)
 	}
 	if changed == nil {
@@ -420,16 +476,32 @@ func CleanCopy(n Notification) (Notification, error) {
 	return n, nil
 }
 
+// The most devices that are read of a record's Left, and the longest ID of one,
+// far beyond what any core has.
+const (
+	maxLeft     = 2000
+	maxDeviceID = 255 * 4
+)
+
+// CleanShared is CleanCopy, with the devices it is still being pushed to.
+func CleanShared(n Shared) (Shared, error) {
+	var err error
+	n.Notification, err = CleanCopy(n.Notification)
+	n.Left = slices.DeleteFunc(slices.Clone(n.Left), func(id string) bool { return id == "" || len(id) > maxDeviceID })
+	n.Left = n.Left[:min(len(n.Left), maxLeft)]
+	return n, err
+}
+
 // ApplyPeer is the store's, and lets the open apps and the pushes under way
 // know: a new record ends those of an older one with its key, as one of this
 // core's own does.
-func (s *Service) ApplyPeer(core string, records []Notification, digest string) error {
+func (s *Service) ApplyPeer(core string, records []Shared, digest string) error {
 	return s.applyPeer(func() ([]Notification, error) { return s.o.Store.ApplyPeer(core, records, digest) })
 }
 
 // ApplyPeerRecord is ApplyPeer for one record that is new or has changed,
 // which leaves the other copies.
-func (s *Service) ApplyPeerRecord(core string, n Notification) error {
+func (s *Service) ApplyPeerRecord(core string, n Shared) error {
 	return s.applyPeer(func() ([]Notification, error) { return s.o.Store.applyRecord(core, n) })
 }
 
@@ -459,14 +531,20 @@ func (s *Service) applyPeer(apply func() ([]Notification, error)) error {
 }
 
 // ApplyOwn takes what the other core says of this one's own records: the IDs
-// of those read there, and to how many devices those went that it pushed.
-func (s *Service) ApplyOwn(read []string, pushed map[string]int) error {
+// of those read there, and to how many devices those went that it pushed, with
+// those of them that were still tried here.
+func (s *Service) ApplyOwn(read []string, pushed map[string]int, reached map[string][]string) error {
 	s.accepting.Lock()
 	defer s.accepting.Unlock()
 	was := s.o.Store.asListed()
-	changed, err := s.o.Store.applyOwn(read, pushed)
+	changed, err := s.o.Store.applyOwn(read, pushed, reached)
 	s.mu.Lock()
 	s.endReached(changed)
+	for id, devices := range reached {
+		if d := s.active[keptAt{s.o.Core, id}]; d != nil {
+			d.stop(devices...)
+		}
+	}
 	s.mu.Unlock()
 	s.publishChanges(was, changed)
 	return err

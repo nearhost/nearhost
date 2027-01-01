@@ -36,6 +36,12 @@ type sharedFakes struct {
 	// onPush, when set, is given each push first. Unless it says that it has
 	// dealt with it, the push is made.
 	onPush func(ctx context.Context, id string) (outcome notify.Outcome, done bool)
+	// stuck are the devices whose pushes the push service never answers, and
+	// tried is each push begun, as "device id".
+	stuck map[string]bool
+	tried []string
+	// onList, when set, is waited for when the machines are listed.
+	onList func(context.Context)
 }
 
 const pushBase = "https://web.push.apple.com/"
@@ -75,9 +81,16 @@ func (k *testCore) pairedIDs() ([]string, error) {
 type fakePush struct{ k *testCore }
 
 func (p fakePush) Push(ctx context.Context, sub notify.Subscription, n notify.Notification) (notify.Outcome, error) {
+	device := strings.TrimPrefix(sub.Endpoint, pushBase)
 	p.k.mu.Lock()
 	onPush := p.k.shared.onPush
+	if p.k.shared.stuck[device] {
+		onPush = hangs
+	}
+	p.k.shared.tried = append(p.k.shared.tried, device+" "+n.ID)
 	p.k.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second) // as NewPushClient's
+	defer cancel()
 	if onPush != nil {
 		if outcome, done := onPush(ctx, n.ID); done && outcome != notify.Took {
 			return outcome, errors.New("not pushed")
@@ -88,11 +101,17 @@ func (p fakePush) Push(ctx context.Context, sub notify.Subscription, n notify.No
 	if p.k.shared.ended[sub.Endpoint] {
 		return notify.Gone, errors.New("gone")
 	}
-	p.k.shared.pushes = append(p.k.shared.pushes, strings.TrimPrefix(sub.Endpoint, pushBase)+" "+n.ID)
+	p.k.shared.pushes = append(p.k.shared.pushes, device+" "+n.ID)
 	return notify.Took, nil
 }
 
-func (k *testCore) listMachines(context.Context) ([]Machine, error) {
+func (k *testCore) listMachines(ctx context.Context) ([]Machine, error) {
+	k.mu.Lock()
+	onList := k.shared.onList
+	k.mu.Unlock()
+	if onList != nil {
+		onList(ctx)
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.shared.listed++
@@ -474,7 +493,7 @@ func TestSyncAFullHistory(t *testing.T) {
 func TestEncodeStateDropsTheOldest(t *testing.T) {
 	st := State{PushKey: "k"}
 	for i := range 50 {
-		st.Records = append(st.Records, notify.Notification{ID: fmt.Sprint("n", i), Body: strings.Repeat("x", 1000)})
+		st.Records = append(st.Records, notify.Shared{Notification: notify.Notification{ID: fmt.Sprint("n", i), Body: strings.Repeat("x", 1000)}})
 	}
 	whole, err := encodeState(st, 1<<20)
 	if err != nil {
@@ -843,7 +862,7 @@ func TestNoLinkNoLoop(t *testing.T) {
 	leto.s.ConfigChanged()
 	leto.send("leto", notify.Input{ID: "a"})
 	leto.s.workMu.Lock()
-	if leto.s.loopEnded != nil || leto.s.waiting.changed || len(leto.s.waiting.records) != 0 {
+	if leto.s.loopEnded != nil || leto.s.waiting.changed || len(leto.s.unsent) != 0 {
 		t.Error("a loop was started, or something waits for one")
 	}
 	leto.s.workMu.Unlock()
@@ -914,10 +933,10 @@ func TestSyncRefusedStatesMakeNoStorm(t *testing.T) {
 func TestRecordRoute(t *testing.T) {
 	_, leto, mini := linkedCores(t, time.Hour)
 	body := func(core string) string {
-		data, _ := json.Marshal(recordBody{Record: notify.Notification{
+		data, _ := json.Marshal(recordBody{Record: notify.Shared{Notification: notify.Notification{
 			ID: "r", Title: strings.Repeat("𝄞", 200), Body: strings.Repeat("\u2028", 4000), Link: "/" + strings.Repeat("é", 2047),
 			Priority: notify.Normal, Core: core, Created: time.Now(), Source: notify.Source{Kind: notify.FromMachine, Name: "mini"},
-		}})
+		}}})
 		return string(data[:len(data)-1]) + `, "later": 1}`
 	}
 	if status, got := leto.call(mini, http.MethodPost, "/record", body("core-leto")); status != http.StatusBadRequest {
@@ -1372,7 +1391,7 @@ func TestSyncLateRecord(t *testing.T) {
 	}
 	inStep(t, leto, mini)
 	want := []string{"a from leto read true delivered 1"}
-	late := leto.store.Owned("core-leto")[0]
+	late := leto.store.Shared("core-leto")[0]
 	late.Read, late.Delivered, late.Reason = false, 0, notify.ReasonPending
 	body, err := json.Marshal(recordBody{Record: late})
 	if err != nil {
@@ -1404,7 +1423,7 @@ func TestSyncAfterTheLinkEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := json.Marshal(recordBody{Record: leto.store.Owned("core-leto")[0]})
+	record, err := json.Marshal(recordBody{Record: leto.store.Shared("core-leto")[0]})
 	if err != nil {
 		t.Fatal(err)
 	}

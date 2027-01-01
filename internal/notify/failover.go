@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -26,6 +27,9 @@ const peerWithin = 2 * time.Second
 type Linked interface {
 	// Answers asks the other core whether it is there, until ctx ends.
 	Answers(ctx context.Context) bool
+	// Linked reports whether there is another core. It may be called with any
+	// lock held.
+	Linked() bool
 	// Relay returns what has the other core push, or nil when there is none or
 	// it is thought to be down. It gives Retry for all that isn't the push
 	// service's word.
@@ -33,11 +37,15 @@ type Linked interface {
 }
 
 // SetLinked sets what calls the other core. Set it before the service is
-// shared. Neither of its methods is called with a lock held.
+// shared. Of its methods only Linked is called with a lock held.
 func (s *Service) SetLinked(l Linked) { s.linked = l }
 
-// Adopt pushes the copy with id, which its own core left pending. It does
-// nothing for one that is not pending, is over 10 minutes old, or was adopted.
+// isLinked reports whether there is another core.
+func (s *Service) isLinked() bool { return s.linked != nil && s.linked.Linked() }
+
+// Adopt pushes the copy with id, which its own core left pending, to the devices
+// that core had left. It does nothing for one that has none left, that first came
+// over 10 minutes ago, or that was adopted, unless an earlier run was pushing it.
 // Nor does it for one that a newer record has replaced, or that is the same
 // alert as one of this core's own. It doesn't wait for the pushes.
 func (s *Service) Adopt(id string) {
@@ -53,9 +61,69 @@ func (s *Service) Adopt(id string) {
 // AdoptPending is Adopt for every copy there is, for when the other core has
 // died.
 func (s *Service) AdoptPending() {
-	for _, id := range s.o.Store.pendingCopies() {
+	for _, id := range s.o.Store.unpushed(false) {
 		s.Adopt(id)
 	}
+}
+
+// TakeUp goes on with what this core was pushing when it last stopped, its own
+// records and those it adopted, for the devices they had left. It is for a core
+// that is linked, once it has heard what the other one pushed meanwhile, or that
+// one didn't answer. What can't be pushed yet, as the devices can't be read, is
+// left for the next call.
+func (s *Service) TakeUp() {
+	if s.begin() != nil {
+		return
+	}
+	defer s.work.Done()
+	for _, id := range s.o.Store.lost() {
+		s.takeUp(id)
+	}
+	for _, id := range s.o.Store.unpushed(true) {
+		s.Adopt(id)
+	}
+}
+
+func (s *Service) takeUp(id string) {
+	s.accepting.Lock()
+	defer s.accepting.Unlock()
+	if s.isActive(keptAt{s.o.Core, id}) {
+		return
+	}
+	n, until, ok := s.o.Store.takeUp(id)
+	if !ok {
+		if n.ID != "" {
+			s.publishListed(n)
+		}
+		return
+	}
+	d := newDelivery(n, answerWithin)
+	d.resumed, d.until = true, until
+	s.start(d)
+}
+
+// Settle ends what TakeUp would go on with of this core's own, for one that is
+// linked with no other.
+func (s *Service) Settle() {
+	s.accepting.Lock()
+	defer s.accepting.Unlock()
+	for _, n := range s.o.Store.settle() {
+		s.publishListed(n)
+	}
+}
+
+// start has d go on. The caller holds s.accepting, and has called begin.
+func (s *Service) start(d *delivery) {
+	s.mu.Lock()
+	s.active[d.at()] = d
+	s.mu.Unlock()
+	s.work.Go(func() { s.goOn(d) })
+}
+
+func (s *Service) isActive(at keptAt) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active[at] != nil
 }
 
 // adopt starts the delivery of the copy with id, whose senders are answered
@@ -63,38 +131,34 @@ func (s *Service) AdoptPending() {
 // before any push, so that a restart can't make it two. The caller holds
 // s.accepting, and has called begin.
 func (s *Service) adopt(id string, within time.Duration) *delivery {
-	n, ok := s.o.Store.adopt(id)
+	held, ok := s.o.Store.copyWith(id)
+	if !ok || s.isActive(keptAt{held.Core, id}) {
+		return nil
+	}
+	n, until, gaveUp, ok := s.o.Store.adopt(id)
+	if gaveUp && held.seen().Reason == ReasonPending {
+		s.publishListed(n)
+	}
 	if !ok {
 		return nil
 	}
 	d := newDelivery(n, within)
-	d.adopted = true
-	s.mu.Lock()
-	s.active[d.at()] = d
-	s.mu.Unlock()
-	s.work.Go(func() {
-		// Open apps were told of it as a copy, and show no banner for one, so
-		// none is given time to.
-		var targets []target
-		devices, reason := s.devicesFor(d.n)
-		for _, device := range devices {
-			targets = append(targets, target{device: device})
-		}
-		s.record(d, 0, reason)
-		s.deliver(d, targets)
-	})
+	d.adopted, d.until = true, until
+	s.start(d)
 	return d
 }
 
 // repeated is what answers a sender that repeated d, a copy that its own core
 // had yet to push: that one's delivery if it answers, and otherwise this core's
-// own, with adopted true when it was started for this sender. An error means
-// that ctx has ended or the service was closed.
+// own, with adopted true when it was started for this sender. When that one
+// doesn't answer and nothing is under way here, nobody pushes it any more, and
+// the answer says so. An error means that ctx has ended or the service was
+// closed.
 func (s *Service) repeated(ctx context.Context, d *delivery) (now *delivery, adopted bool, err error) {
-	if s.linked == nil {
+	if !s.isLinked() {
 		return d, false, nil
 	}
-	asking, cancel := context.WithTimeout(ctx, peerWithin)
+	asking, cancel := context.WithTimeoutCause(ctx, peerWithin, ErrNoAnswer)
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
 	answers := s.linked.Answers(asking)
@@ -112,16 +176,46 @@ func (s *Service) repeated(ctx context.Context, d *delivery) (now *delivery, ado
 		}
 	}
 	// It may have been pushed meanwhile, or adopted for another sender.
-	if now := s.known(d.n.ID, d.group.source); now != nil {
+	now = cmp.Or(s.known(d.n.ID, d.group.source), d)
+	if !isClosed(now.answered) || now.n.Delivered > 0 {
 		return now, false, nil
 	}
-	return d, false, nil
+	n := now.n
+	c, _ := s.o.Store.copyWith(n.ID)
+	switch under := s.isActive(now.at()); {
+	case n.Core != s.o.Core && (under || answers && c.unfinished()):
+		n.Reason = ReasonPending
+	case n.Reason == ReasonPending && !under:
+		n.Reason = ReasonPushFailed
+	}
+	return answeredWith(n), false, nil
 }
 
-// unpushed reports whether d, which is known, is a copy that waits for its own
-// core to push it.
+// answeredWith is a delivery that has ended, with n as it then was.
+func answeredWith(n Notification) *delivery {
+	d := &delivery{n: n, kept: n, group: group{n.Source, n.App, n.Key}, answered: make(chan struct{})}
+	d.answer(nil)
+	return d
+}
+
+// unpushed reports whether d, which is known, is a copy that its own core has
+// yet to push to some device, and that wasn't pushed from here instead.
 func (s *Service) unpushed(d *delivery) bool {
-	return !d.adopted && d.kept.Core != s.o.Core && d.kept.Reason == ReasonPending
+	if d.adopted || d.kept.Core == s.o.Core {
+		return false
+	}
+	c, _ := s.o.Store.copyWith(d.kept.ID)
+	return c.unfinished() && (c.Ended == "" || c.seen().Delivered == 0)
+}
+
+// stop ends the pushes of d to devices, which the other core has reached. The
+// caller holds Service.mu.
+func (d *delivery) stop(devices ...string) {
+	for _, id := range devices {
+		if c := d.stops[id]; c != nil && !isClosed(c) {
+			close(c)
+		}
+	}
 }
 
 // endReached ends the pushes of those in changed that have reached as many
@@ -129,28 +223,21 @@ func (s *Service) unpushed(d *delivery) bool {
 // caller holds s.mu.
 func (s *Service) endReached(changed []Notification) {
 	for _, n := range changed {
-		if d := s.active[keptAt{n.Core, n.ID}]; d != nil && d.devices > 0 && n.Delivered >= d.devices {
-			d.reached = true
-			d.endPushes()
+		if d := s.active[keptAt{n.Core, n.ID}]; d != nil && len(d.stops) > 0 && n.Delivered >= d.kept.Delivered+len(d.stops) {
+			d.stop(slices.Collect(maps.Keys(d.stops))...)
 		}
 	}
-}
-
-// reachedThere reports whether the other core has pushed d to all its devices.
-func (s *Service) reachedThere(d *delivery) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return d.reached
 }
 
 // pusherFor is what makes the pushes of d, asking the other core when this one
 // can't, unless over says that d is pushed no more by then.
 func (s *Service) pusherFor(d *delivery, over func() bool) pusher {
 	p := RelayPusher{Direct: s.o.Pusher}
-	if d.adopted {
-		p.Direct = &s.once // the other core may have had some of them made here
+	linked := s.isLinked()
+	if d.adopted || linked {
+		p.Direct = &s.once // the other core may ask for it too, or have asked
 	}
-	if s.linked == nil {
+	if !linked {
 		return p
 	}
 	if relay := s.linked.Relay(); relay != nil {
@@ -204,10 +291,10 @@ func (s *Service) holding(endpoint string) (PushDevice, bool) {
 	return devices[i], true
 }
 
-// oncePusher makes the pushes that both cores may ask for: those of records the
-// other core made or asks this one to push. Each record goes to each address
-// once within retryFor, if it is taken. A push goes on when its caller's context
-// ends, since whether it was taken would otherwise never be known.
+// oncePusher makes the pushes that both cores may ask for, which while there are
+// two is all of them. Each record goes to each address once within retryFor, if
+// it is taken. A push goes on when its caller's context ends, since whether it
+// was taken would otherwise never be known.
 type oncePusher struct {
 	s *Service
 
@@ -276,74 +363,4 @@ func (o *oncePusher) Push(ctx context.Context, sub Subscription, n Notification)
 	case <-ctx.Done():
 		return Retry, errors.New("the push service didn't answer in time")
 	}
-}
-
-// pendingCopies is the IDs of the copies that wait for a push and were not
-// adopted, oldest first.
-func (s *Store) pendingCopies() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []string
-	for _, c := range slices.Backward(s.copies) {
-		if !c.Adopted && c.seen().Reason == ReasonPending {
-			out = append(out, c.ID)
-		}
-	}
-	return out
-}
-
-// adopt marks the copy with id as adopted and returns it as it is here, or false
-// when it isn't to be: see Service.Adopt. That it could not be saved is no
-// reason not to push it: an alert outlives a disk fault.
-func (s *Store) adopt(id string) (Notification, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.retry()
-	s.prune()
-	i := slices.IndexFunc(s.copies, func(c copied) bool { return c.ID == id })
-	if i < 0 {
-		return Notification{}, false
-	}
-	n := s.copies[i].seen()
-	if s.copies[i].Adopted || n.Reason != ReasonPending || s.now().Sub(n.Created) > retryFor {
-		return Notification{}, false
-	}
-	if own := s.index(id); own >= 0 && s.records[own].Source == n.Source {
-		return Notification{}, false
-	}
-	if n.Key != "" && slices.ContainsFunc(s.all(), func(newer Notification) bool { return before(n, newer) && ends(newer, n) }) {
-		return Notification{}, false
-	}
-	copies := slices.Clone(s.copies)
-	copies[i].Adopted = true
-	_ = s.commitAll(s.records, copies)
-	return n, true
-}
-
-// pushedCopy notes that the copy with id went from here to so many devices, for
-// the other core to hear. An error is as Update's.
-func (s *Store) pushedCopy(id string, devices int) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.retry()
-	s.prune()
-	i := slices.IndexFunc(s.copies, func(c copied) bool { return c.ID == id })
-	if i < 0 || s.copies[i].seen().Delivered >= devices {
-		return s.flush()
-	}
-	defer s.tell()
-	copies := slices.Clone(s.copies)
-	copies[i].PushedHere = devices
-	return s.commitAll(s.records, copies)
-}
-
-// copyWith is the copy with id, as it is here.
-func (s *Store) copyWith(id string) (Notification, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.copies, func(c copied) bool { return c.ID == id })
-	if i < 0 {
-		return Notification{}, false
-	}
-	return s.copies[i].seen(), true
 }

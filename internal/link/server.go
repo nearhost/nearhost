@@ -105,6 +105,8 @@ type Service struct {
 	workMu    sync.Mutex // may be taken with mu or a store's lock held, and takes none
 	waiting   work
 	woken     chan struct{}      // of one: there is something in waiting
+	unsent    []string           // this core's own records that are new or changed, by ID
+	toSend    chan struct{}      // of one: there is something in unsent
 	stopLoop  context.CancelFunc // nil while no loop runs
 	loopEnded chan struct{}      // closed once the last loop started has ended
 
@@ -134,7 +136,7 @@ type codeState struct {
 
 // New returns the service. Nothing is read until it is used.
 func New(o Options) *Service {
-	s := &Service{o: o, tries: devices.NewTries(o.Now), codes: map[string]*codeState{}, woken: make(chan struct{}, 1)}
+	s := &Service{o: o, tries: devices.NewTries(o.Now), codes: map[string]*codeState{}, woken: make(chan struct{}, 1), toSend: make(chan struct{}, 1)}
 	s.running, s.stop = context.WithCancel(context.Background())
 	o.Store.OnChange(s.recordsChanged)
 	o.Push.OnChange(s.changed)
@@ -272,8 +274,10 @@ func (s *Service) tell(p Peer) bool {
 }
 
 // dropShared drops what the files hold of another core, and writes none that
-// holds nothing of one. The caller holds s.mu.
+// holds nothing of one. What an earlier run had left to push ends, as only a
+// core that is linked goes on with that. The caller holds s.mu.
 func (s *Service) dropShared() error {
+	s.o.Notes.Settle()
 	return errors.Join(s.o.Notes.ApplyPeer("", nil, ""), s.o.Push.SetPeer(nil, ""), s.o.Tokens.SetPeer(nil, ""))
 }
 
@@ -364,9 +368,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// What a machine sends says nothing of its core, which may be dead.
-	p, ok := s.called(r, route != "POST /send")
-	if !ok {
-		s.refuse(w, notLinked())
+	p, err := s.called(r, route != "POST /send")
+	if err != nil {
+		s.refuse(w, err)
 		return
 	}
 	switch route {
@@ -395,19 +399,24 @@ func notLinked() error {
 }
 
 // called returns the other core if r has the token it calls with, and notes
-// that it called if it was the core itself.
-func (s *Service) called(r *http.Request, itself bool) (Peer, bool) {
+// that it called if it was the core itself. While the link can't be read, that is
+// the error for any token, as the other core may have the right one: it is not to
+// take this one for unlinked, nor for one that it can rely on.
+func (s *Service) called(r *http.Request, itself bool) (Peer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok, _ := s.accepts(r)
-	if !ok {
-		return Peer{}, false
+	p, ok, err := s.accepts(r)
+	switch {
+	case err != nil:
+		return Peer{}, err
+	case !ok:
+		return Peer{}, notLinked()
 	}
 	if itself {
 		s.heard()
 	}
 	s.run(0) // in case the link file couldn't be read when this core started
-	return p, true
+	return p, nil
 }
 
 // accepts returns the other core, and whether r has the token it calls with. A

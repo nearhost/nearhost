@@ -84,14 +84,19 @@ type pusher interface {
 
 const (
 	// directWithin is how long the push service has to answer this core before
-	// the other one is asked, and relayWithin how long that one then has. Both
-	// fit into the time in which a sender hears.
+	// the other one is asked too, and relayWithin how long that one then has.
+	// Both fit into the time in which a sender hears.
 	directWithin = 5 * time.Second
 	relayWithin  = 4 * time.Second
 )
 
-// RelayPusher pushes directly, and asks the other core when that gives Retry.
-// Without one it is Direct alone, with the time that has.
+// ErrNoAnswer is the cause of the end of a context that gave the other core so
+// long to answer. A caller that gave up has another.
+var ErrNoAnswer = errors.New("the other core didn't answer in time")
+
+// RelayPusher pushes directly, and asks the other core when that gives Retry,
+// or hasn't ended within directWithin: then the two go on beside each other.
+// Without one it is Direct alone.
 type RelayPusher struct {
 	Direct interface {
 		Push(context.Context, Subscription, Notification) (Outcome, error)
@@ -99,28 +104,63 @@ type RelayPusher struct {
 	Peer func(ctx context.Context, sub Subscription, n Notification) (Outcome, error) // nil when not linked
 }
 
-// Push sends n to sub once from each core at most. What the other core says
-// counts only if the push service took the push or ended the subscription: this
-// one can still try again after all else.
+// Push sends n to sub once from each core at most, and returns as soon as the
+// push service has taken one. What the other core says counts only for that, or
+// if the subscription has ended: this one can still try again after all else.
+// The direct push is never given up for the other, as the push service may have
+// taken it by then.
 func (p RelayPusher) Push(ctx context.Context, sub Subscription, n Notification) (Outcome, error) {
 	if p.Peer == nil {
 		return p.Direct.Push(ctx, sub, n)
 	}
-	direct, cancel := context.WithTimeout(ctx, directWithin)
-	outcome, err := p.Direct.Push(direct, sub, n)
-	cancel()
-	if outcome != Retry || ctx.Err() != nil {
-		return outcome, err
+	type result struct {
+		outcome Outcome
+		err     error
 	}
-	relay, cancel := context.WithTimeout(ctx, relayWithin)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	switch there, thereErr := p.Peer(relay, sub, n); there {
-	case Took:
-		return Took, nil
-	case Gone:
-		return Gone, thereErr
+	direct, relayed := make(chan result, 1), make(chan result, 1)
+	go func() {
+		outcome, err := p.Direct.Push(ctx, sub, n)
+		direct <- result{outcome, err}
+	}()
+	asked := false
+	ask := func() {
+		if asked {
+			return
+		}
+		asked = true
+		go func() {
+			ctx, cancel := context.WithTimeoutCause(ctx, relayWithin, ErrNoAnswer)
+			defer cancel()
+			outcome, err := p.Peer(ctx, sub, n)
+			relayed <- result{outcome, err}
+		}()
 	}
-	return outcome, err
+	slow := time.NewTimer(directWithin)
+	defer slow.Stop()
+	var here, there *result // once each has ended
+	for here == nil || there == nil {
+		select {
+		case r := <-direct:
+			if r.outcome != Retry || ctx.Err() != nil {
+				return r.outcome, r.err
+			}
+			here = &r
+			ask()
+		case r := <-relayed:
+			if r.outcome == Took {
+				return Took, nil
+			}
+			there = &r
+		case <-slow.C:
+			ask()
+		}
+	}
+	if there.outcome == Gone {
+		return Gone, there.err
+	}
+	return here.outcome, here.err
 }
 
 // NewPushClient returns the client pushes are sent with. It follows no
