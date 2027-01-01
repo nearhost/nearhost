@@ -71,8 +71,8 @@ type State struct {
 	Tokens   []notify.TokenHash           `json:"tokens,omitempty"`  // its own only
 	Read     []string                     `json:"read,omitempty"`    // the receiver's records that are read here
 	Pushed   map[string]int               `json:"pushed,omitempty"`  // the receiver's records pushed here, and to how many devices
-	// Reached is the devices that the receiver's records in Pushed went to, of
-	// those that the receiver still tries.
+	// Reached is the devices that are known here to have each of the receiver's
+	// records, but for those that the receiver names itself.
 	Reached map[string][]string `json:"reached,omitempty"`
 	Gone    []notify.GoneSub    `json:"gone,omitempty"` // the receiver's subscriptions that ended here
 }

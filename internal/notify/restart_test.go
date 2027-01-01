@@ -229,7 +229,7 @@ func TestRetryWhileItIsTriedHere(t *testing.T) {
 // Its own core reached one device and died before the others had it.
 func TestAdoptForTheDevicesLeft(t *testing.T) {
 	half := func() Shared {
-		n := Shared{Notification: theirs("a", time.Now()), Left: []string{"tablet", "unknown"}}
+		n := Shared{Notification: theirs("a", time.Now()), Left: []string{"tablet", "unknown"}, Reached: []string{"phone"}}
 		n.Delivered = 1
 		return n
 	}
@@ -247,7 +247,7 @@ func TestAdoptForTheDevicesLeft(t *testing.T) {
 			w.wantReached(map[string][]string{"a": {"tablet"}})
 			// Its core is back and has taken that in.
 			n := half()
-			n.Delivered, n.Left = 2, nil
+			n.Delivered, n.Left, n.Reached = 2, []string{}, []string{"phone", "tablet"}
 			must(t, w.ApplyPeerRecord(other, n))
 			w.wantTold(nil)
 			w.wantReached(nil)
@@ -273,7 +273,7 @@ func TestAdoptForTheDevicesLeft(t *testing.T) {
 			w := newWorld(t, "phone", "tablet")
 			w.linkTo(&fakeLinked{})
 			n := half()
-			n.Left = nil
+			n.Left = []string{}
 			must(t, w.ApplyPeerRecord(other, n))
 			w.AdoptPending()
 			w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Duplicate: true, Delivered: 1})
@@ -322,7 +322,7 @@ func TestLeftIsNotKeptWithoutALink(t *testing.T) {
 		synctest.Wait()
 		data, err := os.ReadFile(w.storePath)
 		must(t, err)
-		if strings.Contains(string(data), "tablet") || strings.Contains(string(data), `"left"`) {
+		if strings.Contains(string(data), "tablet") || strings.Contains(string(data), `"pushes"`) {
 			t.Errorf("the file is %s", data)
 		}
 	})
@@ -331,8 +331,8 @@ func TestLeftIsNotKeptWithoutALink(t *testing.T) {
 // This core restarts while it pushes an alert of its own, which one of two
 // devices has.
 func TestOwnGoesOnAfterARestart(t *testing.T) {
-	twin := func(delivered int) Shared {
-		n := Shared{Notification: theirs("a", time.Now())}
+	twin := func(delivered int, reached ...string) Shared {
+		n := Shared{Notification: theirs("a", time.Now()), Left: []string{}, Reached: reached}
 		n.Delivered, n.Source = delivered, leto
 		return n
 	}
@@ -346,8 +346,10 @@ func TestOwnGoesOnAfterARestart(t *testing.T) {
 		"the other core reached it": {func(w *world) {
 			must(w.t, w.ApplyOwn(nil, map[string]int{"a": 2}, map[string][]string{"a": {"tablet"}}))
 		}, all[:2], 2},
-		"the other core says how many": {func(w *world) { must(w.t, w.ApplyOwn(nil, map[string]int{"a": 2}, nil)) }, all[:2], 2},
-		"the other core made it too":   {func(w *world) { must(w.t, w.ApplyPeerRecord(other, twin(2))) }, all[:2], 1},
+		"the other core says how many": {func(w *world) { must(w.t, w.ApplyOwn(nil, map[string]int{"a": 2}, nil)) }, all, 2},
+		"the other core made it too":   {func(w *world) { must(w.t, w.ApplyPeerRecord(other, twin(2))) }, all[:2], 2},
+		"and says to which":            {func(w *world) { must(w.t, w.ApplyPeerRecord(other, twin(1, "tablet"))) }, all[:2], 2},
+		"and not to the one left":      {func(w *world) { must(w.t, w.ApplyPeerRecord(other, twin(1, "phone"))) }, all, 2},
 		"its twin reached nobody":      {func(w *world) { must(w.t, w.ApplyPeerRecord(other, twin(0))) }, all, 2},
 		"a newer one replaces it":      {func(w *world) { w.send(Input{ID: "b", Key: "disk"}) }, []string{"phone a", "phone b", "tablet a", "tablet b"}, 1},
 		"ten minutes have passed":      {func(w *world) { time.Sleep(10 * time.Minute) }, all[:2], 1},
@@ -434,6 +436,7 @@ func TestOwnPendingAfterARestart(t *testing.T) {
 			w.wantRecord("a", 0, ReasonPending)
 			w.setPaired(nil, "phone")
 			w.TakeUp()
+			time.Sleep(lookUpEvery)
 			synctest.Wait()
 			w.wantRecord("a", 1, ReasonDelivered)
 		})

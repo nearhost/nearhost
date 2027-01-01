@@ -266,9 +266,12 @@ func TestAdoptedIsTriedForTenMinutesInAll(t *testing.T) {
 func TestAdoptedEnds(t *testing.T) {
 	up := func() Notification { n := pendingCopy("up"); n.Key = "disk"; return n }
 	for name, end := range map[string]func(w *world, a Notification){
-		"replaced here":             func(w *world, _ Notification) { w.pusher.answer = nil; w.send(Input{ID: "up", Key: "disk"}) },
-		"replaced there":            func(w *world, a Notification) { w.fromPeer(up(), a) },
-		"delivered by its own core": func(w *world, a Notification) { a.Delivered, a.Reason = 1, ReasonDelivered; w.fromPeer(a) },
+		"replaced here":  func(w *world, _ Notification) { w.pusher.answer = nil; w.send(Input{ID: "up", Key: "disk"}) },
+		"replaced there": func(w *world, a Notification) { w.fromPeer(up(), a) },
+		"delivered by its own core": func(w *world, a Notification) {
+			a.Delivered, a.Reason = 1, ReasonDelivered
+			must(w.t, w.ApplyPeer(other, []Shared{{Notification: a, Left: []string{}, Reached: []string{"phone"}}}, "later"))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -301,18 +304,19 @@ func TestAdoptedByTheOtherCore(t *testing.T) {
 		done := make(chan Result)
 		go func() { done <- w.send(Input{ID: "a"}) }()
 		time.Sleep(time.Second)
-		must(t, w.ApplyOwn(nil, map[string]int{"a": 1}, nil))
+		must(t, w.ApplyOwn(nil, map[string]int{"a": 1}, map[string][]string{"a": {"phone"}}))
+		must(t, w.ApplyOwn(nil, map[string]int{"a": 5}, nil)) // an older core names none
 		synctest.Wait()
 		if w.underWay() != 1 {
 			t.Fatal("the other device is given up")
 		}
-		must(t, w.ApplyOwn(nil, map[string]int{"a": 2}, nil))
+		must(t, w.ApplyOwn(nil, map[string]int{"a": 2}, map[string][]string{"a": {"phone", "tablet"}}))
 		synctest.Wait()
 		if w.underWay() != 0 {
 			t.Error("the pushes go on")
 		}
 		<-done
-		w.wantRecord("a", 2, ReasonDelivered)
+		w.wantRecord("a", 5, ReasonDelivered)
 		if n := len(w.pusher.sent()); n != 2 {
 			t.Errorf("%d pushes, want one try for each device", n)
 		}
@@ -335,7 +339,7 @@ func TestAdoptedWhileTheOtherCorePushedIt(t *testing.T) {
 		time.Sleep(peerWithin + time.Second)
 		n := pendingCopyAt(w, "a")
 		n.Delivered, n.Reason = 1, ReasonDelivered
-		must(t, w.ApplyPeer(other, shared(n), "later"))
+		must(t, w.ApplyPeer(other, []Shared{{Notification: n, Left: []string{}, Reached: []string{"phone"}}}, "later"))
 		w.wantResult(<-done, Result{ID: "a", Delivered: 1})
 		time.Sleep(time.Hour)
 		w.wantPushes("phone a")

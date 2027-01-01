@@ -358,7 +358,7 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 	d = newDelivery(n, answerWithin)
 	// An error means the record is kept for this run but was not saved: an
 	// alert outlives a disk fault.
-	_ = s.o.Store.add(n, n.Reason == ReasonPending && s.isLinked())
+	_ = s.o.Store.add(n, n.Reason == ReasonPending)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The records n replaces are pushed no more, or "down" could arrive after
@@ -451,14 +451,15 @@ func (s *Service) known(id string, src Source) *delivery {
 // recovers reports whether n, a low notification, is to be pushed: whether any
 // with its key was pushed since the last low one. The user must hear of the
 // recovery too, but once, and not of each routine "OK" after it. A record still
-// pending counts, at worst for one push too many; so does a low one, as n ends
+// pending counts, at worst for one push too many, and so does one that was being
+// pushed when its core stopped. A low one that is either counts too, as n ends
 // its pushes. A low one that was to be pushed and reached nobody is passed over,
 // as the user has yet to hear of that recovery. Only the history is looked at:
 // what it has dropped, or what had another key, doesn't count.
 func (s *Service) recovers(n Notification) bool {
 	for _, earlier := range s.o.Store.sharing(group{n.Source, n.App, n.Key}) {
 		switch {
-		case earlier.Reason == ReasonPending:
+		case earlier.Reason == ReasonPending, earlier.Delivered == 0 && s.o.Store.unsure(earlier):
 			return true
 		case earlier.Priority != Low:
 			if earlier.Delivered > 0 {
@@ -509,7 +510,7 @@ func (s *Service) took(d *delivery, device string) {
 	}
 	// As it is now: it may have been read meanwhile. One that has gone from
 	// the history is left gone. What could not be saved holds for this run.
-	n, ok := s.o.Store.took(d, device, d.n.Delivered)
+	n, ok := s.o.Store.took(d, device)
 	if !ok {
 		d.n.Delivered, d.n.Reason = d.n.Delivered+1, ReasonDelivered
 		return
@@ -560,9 +561,14 @@ func (s *Service) publish(d *delivery) []target {
 				targets[i].shown = s.expectShown(t.device.DeviceID, d.n.ID)
 			}
 		}
+		if reason == ReasonPending && len(targets) == 0 {
+			reason = ReasonPushFailed // if the other core hasn't reached them all by now
+		}
 		if reason != ReasonPending {
 			d.n.Reason = reason
-			_, _ = s.o.Store.end(d, reason)
+			if n, ok := s.o.Store.end(d, reason); ok {
+				d.n.Delivered, d.n.Reason = n.Delivered, n.Reason
+			}
 		}
 	}
 	s.accepting.Lock()
@@ -576,34 +582,44 @@ func (s *Service) publish(d *delivery) []target {
 func (s *Service) targets(d *delivery, devices []PushDevice) []target {
 	ids := make([]string, len(devices))
 	for i, device := range devices {
-		ids[i] = device.DeviceID
+		ids[i] = device.name
 	}
 	s.accepting.Lock()
 	defer s.accepting.Unlock()
-	ids = s.o.Store.try(d, ids, s.isLinked())
+	ids = s.o.Store.try(d, ids)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d.stops = make(map[string]chan struct{}, len(ids))
 	var out []target
 	for _, device := range devices {
-		if slices.Contains(ids, device.DeviceID) {
-			if d.stops[device.DeviceID] == nil {
-				d.stops[device.DeviceID] = make(chan struct{})
+		if slices.Contains(ids, device.name) {
+			if d.stops[device.name] == nil {
+				d.stops[device.name] = make(chan struct{})
 			}
-			out = append(out, target{device: device, stop: d.stops[device.DeviceID]})
+			out = append(out, target{device: device, stop: d.stops[device.name]})
 		}
 	}
 	return out
 }
 
+// lookUpEvery is how often goOn tries to read the devices.
+const lookUpEvery = 15 * time.Second
+
 // goOn delivers d, which an earlier run or the other core began, to the devices
-// left. While those can't be read it stays as it is, for TakeUp to try again.
+// left. While those can't be read it tries again, for as long as it may push.
 func (s *Service) goOn(d *delivery) {
 	devices, reason, err := s.devicesFor(d.n)
-	if err != nil {
+	for ; err != nil && s.o.Now().Add(lookUpEvery).Before(d.until); devices, reason, err = s.devicesFor(d.n) {
 		d.answer(nil)
-		s.ended(d)
-		return
+		select {
+		case <-time.After(lookUpEvery):
+			continue
+		case <-d.over:
+		case <-s.ctx.Done():
+			s.ended(d) // it is left as it is, for the next run
+			return
+		}
+		break
 	}
 	// Open apps were told of it before, and show no banner for it, so none is
 	// given time to.
@@ -653,13 +669,26 @@ func (s *Service) devicesFor(n Notification) ([]PushDevice, Reason, error) {
 	return devices, ReasonPending, nil
 }
 
-// subscribed is the paired devices that take pushes, and the other core's.
+// subscribed is the paired devices that take pushes, and the other core's. The
+// cores name each by its ID. A device of each may have one ID, as when a core's
+// files were copied: those two are named by where they take pushes too.
 func (s *Service) subscribed() ([]PushDevice, error) {
 	paired, err := s.o.Paired()
 	if err != nil {
 		return nil, err
 	}
-	return s.o.Push.Subscribed(paired)
+	devices, err := s.o.Push.Subscribed(paired)
+	times := map[string]int{}
+	for _, d := range devices {
+		times[d.DeviceID]++
+	}
+	for i, d := range devices {
+		if devices[i].name = d.DeviceID; times[d.DeviceID] > 1 {
+			sum := sha256.Sum256([]byte(d.Sub.Endpoint))
+			devices[i].name += " " + hex.EncodeToString(sum[:8])
+		}
+	}
+	return devices, err
 }
 
 // expiredAt reports whether n must no longer be pushed at time at.
@@ -742,7 +771,7 @@ func (s *Service) deliver(d *delivery, targets []target) {
 // is closed, but a push already under way then can't be called back: it may
 // arrive after a newer record's.
 func (s *Service) pushTo(n Notification, d *delivery, t target, steps chan<- step) {
-	end := step{device: t.device.DeviceID, first: true, done: true}
+	end := step{device: t.device.name, first: true, done: true}
 	defer func() { steps <- end }()
 
 	device := t.device

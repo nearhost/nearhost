@@ -65,7 +65,8 @@ type Settings struct {
 
 // PushDevice is what is held for one paired device.
 type PushDevice struct {
-	DeviceID  string        `json:"-"`             // devices.Device.ID
+	DeviceID  string        `json:"-"` // devices.Device.ID
+	name      string        // what both cores call it: see Service.subscribed
 	Sub       *Subscription `json:"sub,omitempty"` // nil when it takes no pushes
 	Key       string        `json:"key,omitempty"` // the public key Sub was made for
 	Settings  Settings      `json:"settings"`

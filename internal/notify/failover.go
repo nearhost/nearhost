@@ -38,7 +38,10 @@ type Linked interface {
 
 // SetLinked sets what calls the other core. Set it before the service is
 // shared. Of its methods only Linked is called with a lock held.
-func (s *Service) SetLinked(l Linked) { s.linked = l }
+func (s *Service) SetLinked(l Linked) {
+	s.linked = l
+	s.o.Store.linked = l.Linked
+}
 
 // isLinked reports whether there is another core.
 func (s *Service) isLinked() bool { return s.linked != nil && s.linked.Linked() }
@@ -69,8 +72,7 @@ func (s *Service) AdoptPending() {
 // TakeUp goes on with what this core was pushing when it last stopped, its own
 // records and those it adopted, for the devices they had left. It is for a core
 // that is linked, once it has heard what the other one pushed meanwhile, or that
-// one didn't answer. What can't be pushed yet, as the devices can't be read, is
-// left for the next call.
+// one didn't answer.
 func (s *Service) TakeUp() {
 	if s.begin() != nil {
 		return
@@ -218,17 +220,6 @@ func (d *delivery) stop(devices ...string) {
 	}
 }
 
-// endReached ends the pushes of those in changed that have reached as many
-// devices as they go to here: the other core has pushed them meanwhile. The
-// caller holds s.mu.
-func (s *Service) endReached(changed []Notification) {
-	for _, n := range changed {
-		if d := s.active[keptAt{n.Core, n.ID}]; d != nil && len(d.stops) > 0 && n.Delivered >= d.kept.Delivered+len(d.stops) {
-			d.stop(slices.Collect(maps.Keys(d.stops))...)
-		}
-	}
-}
-
 // pusherFor is what makes the pushes of d, asking the other core when this one
 // can't, unless over says that d is pushed no more by then.
 func (s *Service) pusherFor(d *delivery, over func() bool) pusher {
@@ -256,7 +247,7 @@ var ErrNotHeld = report.Errorf(report.LinkNoDevice, "No device here takes pushes
 
 // PushFor pushes n to the device that takes pushes at endpoint, one of this
 // core's or of the other's, for that other core, which can't. It never asks that
-// one in turn. What was taken within the last 10 minutes isn't pushed again. An
+// one in turn. What is known to have reached the device isn't pushed again. An
 // address that no such device has is ErrNotHeld, whatever the reason, and is not
 // called. Otherwise the outcome and error are the pusher's, or Retry with an
 // error when ctx ends first: the push then goes on, for the next try to find.
@@ -275,7 +266,41 @@ func (s *Service) PushFor(ctx context.Context, endpoint string, n Notification) 
 	if err := s.once.allow(n); err != nil {
 		return Retry, err
 	}
-	return s.pushOnce(ctx, &s.once, device, n)
+	if s.o.Store.hasReached(n, device.name) {
+		return Took, nil
+	}
+	// Whoever asked may not hear of it, as it stops or the push takes too long.
+	return s.pushOnce(ctx, notingPusher{&s.once, func() { s.reachedFor(n, device.name) }}, device, n)
+}
+
+// reachedFor notes that device has n, which was pushed for the other core.
+func (s *Service) reachedFor(n Notification, device string) {
+	if n.Core == s.o.Core {
+		_ = s.ApplyOwn(nil, nil, map[string][]string{n.ID: {device}})
+		return
+	}
+	s.accepting.Lock()
+	defer s.accepting.Unlock()
+	now, first := s.o.Store.reachedCopy(n, device)
+	s.mu.Lock()
+	if d := s.active[keptAt{n.Core, n.ID}]; d != nil {
+		d.stop(device)
+	}
+	s.mu.Unlock()
+	if first {
+		s.publishListed(now)
+	}
+}
+
+// notingPusher is oncePusher for a push whose outcome is to be kept even when
+// nobody waits for it any more.
+type notingPusher struct {
+	*oncePusher
+	took func()
+}
+
+func (p notingPusher) Push(ctx context.Context, sub Subscription, n Notification) (Outcome, error) {
+	return p.push(ctx, sub, n, p.took)
 }
 
 // holding is the device that takes pushes at endpoint, if one does now.
@@ -340,6 +365,12 @@ func (o *oncePusher) allow(n Notification) error {
 }
 
 func (o *oncePusher) Push(ctx context.Context, sub Subscription, n Notification) (Outcome, error) {
+	return o.push(ctx, sub, n, func() {}) // the delivery keeps it
+}
+
+// push is Push, which calls took, if it starts the push and that is taken,
+// before anyone hears of it.
+func (o *oncePusher) push(ctx context.Context, sub Subscription, n Notification, took func()) (Outcome, error) {
 	to := pushedTo{keptAt{n.Core, n.ID}, sub.Endpoint}
 	now := o.s.o.Now()
 	o.mu.Lock()
@@ -354,6 +385,9 @@ func (o *oncePusher) Push(ctx context.Context, sub Subscription, n Notification)
 			defer close(p.done)
 			p.outcome, p.err = o.s.o.Pusher.Push(o.s.ctx, sub, n)
 			p.ended = o.s.o.Now()
+			if p.outcome == Took {
+				took()
+			}
 		})
 	}
 	o.mu.Unlock()

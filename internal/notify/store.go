@@ -27,12 +27,13 @@ type fileData struct {
 	// Copies are the records of the core this one is linked with. They are
 	// apart, so that an earlier release leaves them out.
 	Copies []copied `json:"copies,omitempty"`
-	// Left is the devices that this core's own records are still being pushed
-	// to, by the ID of each record: null while they aren't known yet. Only a
-	// core that is linked keeps them, for itself and the other one to go by when
-	// this one stops.
-	Left map[string][]string `json:"left,omitempty"`
-	// Applied is the digest of the other core's State that they are from.
+	// Pushes is how the pushes of this core's own records stand, by the ID of
+	// each record. Only a core that is linked keeps them, for itself and the
+	// other one to go by when this one stops.
+	Pushes map[string]pushes `json:"pushes,omitempty"`
+	// Early is what was pushed for the other core before its record came.
+	Early []early `json:"early,omitempty"`
+	// Applied is the digest of the other core's State that the copies are from.
 	Applied string `json:"applied,omitempty"`
 }
 
@@ -44,10 +45,12 @@ type Store struct {
 	now  func() time.Time
 
 	mu      sync.Mutex
-	records []Notification      // this core's own, newest first
-	copies  []copied            // the other core's, newest first; see ApplyPeer
-	left    map[string][]string // as in the file
-	// stranded are those in left that an earlier run was pushing, until
+	records []Notification    // this core's own, newest first
+	copies  []copied          // the other core's, newest first; see ApplyPeer
+	pushes  map[string]pushes // as in the file, and those under way without a link
+	early   []early           // as in the file
+	linked  func() bool       // see isLinked; nil without a link
+	// stranded are those in pushes that an earlier run was pushing, until
 	// Service.TakeUp or Settle has dealt with them.
 	stranded map[string]bool
 	settled  bool   // nothing takes them up: see settle
@@ -83,9 +86,10 @@ func OpenStore(path string, now func() time.Time) *Store {
 // last tried, and sets blocked while the file holds something that writing
 // would lose. The file's own records are from a core that has stopped, as this
 // one writes only what it has read, so a delivery pending there has ended: one
-// that reached no device failed. But one in left may be taken up yet, if it is
-// no older than retryFor, and stays as it is for that. The copies are as the other core said, which
-// may still be running. The caller holds s.mu, or has the only reference to s.
+// that reached no device failed. But one in pushes may be taken up yet, if it is
+// no older than retryFor, and stays as it is for that. The copies are as the
+// other core said, which may still be running. The caller holds s.mu, or has the
+// only reference to s.
 func (s *Store) load() {
 	s.blocked = nil
 	data, err := os.ReadFile(s.path)
@@ -110,15 +114,21 @@ func (s *Store) load() {
 		if slices.ContainsFunc(s.records, func(held Notification) bool { return held.ID == n.ID }) {
 			continue
 		}
-		if left, ok := d.Left[n.ID]; ok && !s.settled && s.now().Sub(n.Created) < retryFor {
-			if s.left == nil {
-				s.left = map[string][]string{}
-			}
+		p, ok := d.Pushes[n.ID]
+		under := ok && (p.Left == nil || len(p.Left) > 0)
+		p.kept, p.Unsure = true, p.Unsure || under && n.Delivered == 0
+		if under && !s.settled && s.now().Sub(n.Created) < retryFor {
 			if s.stranded == nil {
 				s.stranded = map[string]bool{}
 			}
-			s.left[n.ID], s.stranded[n.ID] = left, true
-		} else if n.Reason == ReasonPending {
+			s.stranded[n.ID] = true
+		} else {
+			p.Left, under = []string{}, false
+		}
+		if ok {
+			s.putPushes(n.ID, p)
+		}
+		if n.Reason == ReasonPending && !under {
 			n.Reason = ReasonPushFailed
 			if n.Delivered > 0 {
 				n.Reason = ReasonDelivered
@@ -138,6 +148,7 @@ func (s *Store) load() {
 			s.copies = append(s.copies, c)
 		}
 	}
+	s.early = append(s.early, d.Early...)
 	sortNewestFirst(s.records)
 	sortCopies(s.copies)
 	s.count()
@@ -239,12 +250,12 @@ func (s *Store) commitAll(records []Notification, copies []copied) error {
 	sortCopies(copies)
 	s.records, s.copies = s.kept(records), s.keptCopies(copies)
 	s.count()
-	s.trimLeft()
+	pushing := s.keptPushes()
 	s.unsaved = true
 	if s.blocked != nil {
 		return s.blocked
 	}
-	data, err := json.Marshal(fileData{Notifications: s.records, Copies: s.copies, Left: s.left, Applied: s.applied})
+	data, err := json.Marshal(fileData{Notifications: s.records, Copies: s.copies, Pushes: pushing, Early: s.early, Applied: s.applied})
 	if err != nil {
 		return err
 	}
@@ -273,15 +284,15 @@ func (s *Store) flush() error {
 func (s *Store) Add(n Notification) error { return s.add(n, false) }
 
 // add is Add. pushing says that n is about to be pushed and that it is to be
-// known where it is left: see left.go.
+// known where: see left.go.
 func (s *Store) add(n Notification, pushing bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.retry()
-	delete(s.left, n.ID)
+	delete(s.pushes, n.ID)
 	delete(s.stranded, n.ID)
 	if pushing {
-		s.setLeft(n.ID, nil)
+		s.putPushes(n.ID, pushes{})
 	}
 	defer s.tell(n.ID)
 	others := slices.DeleteFunc(slices.Clone(s.records), func(held Notification) bool { return held.ID == n.ID })
