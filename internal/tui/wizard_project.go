@@ -14,6 +14,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/nearhostrc"
 	"github.com/nearhost/nearhost/internal/remotepath"
+	"github.com/nearhost/nearhost/internal/safetext"
 	"github.com/nearhost/nearhost/internal/setup"
 )
 
@@ -897,6 +898,10 @@ func (f *projectForm) shownPath(p string) string {
 	return remotepath.Display(p)
 }
 
+// drawnPath is the project's folder, safe to draw, with nothing in it hidden:
+// an agent may have named it.
+func (f *projectForm) drawnPath() string { return safetext.Visible(f.shownPath(f.resolved)) }
+
 // winPath reports whether the path typed takes Windows separators: one of a
 // Windows laptop's own files, or a drive path on a Windows server, which
 // may be typed with backslashes (C:\Users\x) as well as slashes.
@@ -1148,7 +1153,7 @@ func (f *projectForm) complete(msg completedMsg) tea.Cmd {
 // discovery.
 func (f *projectForm) resolve() tea.Cmd {
 	f.seq = nextSeq()
-	f.busy, f.err, f.listNote = "Checking "+clean(f.path.value)+"…", "", ""
+	f.busy, f.err, f.listNote = "Checking "+safetext.Visible(f.path.value)+"…", "", ""
 	seq, files, p, b := f.seq, f.files, strings.TrimSpace(f.path.value), f.b
 	if f.winLocal() && isTildePath(p) {
 		p = tildePath(p)
@@ -1166,7 +1171,7 @@ func (f *projectForm) discover() tea.Cmd {
 	if f.srv.Name == config.LocalServer {
 		where = "on this machine"
 	}
-	f.busy, f.err = "Reading "+clean(f.shownPath(f.resolved))+" "+where+"…", ""
+	f.busy, f.err = "Reading "+f.drawnPath()+" "+where+"…", ""
 	seq, files, p := f.seq, f.files, f.resolved
 	return f.w.do(func(ctx context.Context) tea.Msg {
 		d, err := files.Discover(ctx, p)
@@ -1454,7 +1459,7 @@ func (f *projectForm) lines(width int) []string {
 	case projectStepPath:
 		if f.edit != nil {
 			lines = append(lines, field("server", clean(f.srv.Name), width)...)
-			lines = append(lines, field("path", clean(f.shownPath(f.resolved)), width)...)
+			lines = append(lines, field("path", f.drawnPath(), width)...)
 			break
 		}
 		focused := f.busy == "" && f.files != nil
@@ -1534,7 +1539,7 @@ func (f *projectForm) lines(width int) []string {
 			server = clean(f.srv.Name) + styleDim.Render(" (ssh "+clean(f.srv.SSHHost)+")")
 		}
 		lines = append(lines, field("server", server, width)...)
-		lines = append(lines, field("path", clean(f.shownPath(f.resolved)), width)...)
+		lines = append(lines, field("path", f.drawnPath(), width)...)
 		lines = append(lines, field("name", clean(f.name.value), width)...)
 		lines = append(lines, field("alias", styleBeacon.Render("https://"+clean(f.alias.value)), width)...)
 		for i, r := range f.project().Routes { // as they are saved
@@ -1580,7 +1585,7 @@ func (f *projectForm) summary(width int) []string {
 		server = clean(f.srv.Name)
 	}
 	lines := field("server", server, width)
-	lines = append(lines, field("path", clean(f.shownPath(f.resolved)), width)...)
+	lines = append(lines, field("path", f.drawnPath(), width)...)
 	if f.step > projectStepPresets && len(f.enabled) > 0 {
 		lines = append(lines, field("presets", clean(strings.Join(f.enabled, ", ")), width)...)
 	}

@@ -58,6 +58,58 @@ func TestAProposalOpensTheAddFormFilledIn(t *testing.T) {
 	_ = pf
 }
 
+// The user approves the folder by its path, so a character in it that isn't
+// drawn is a code wherever it is named: in the log, as the form checks and
+// reads it, and above each step. The folder opened and saved is the one the
+// agent named.
+func TestAProposalShowsHiddenCharactersOfItsPath(t *testing.T) {
+	const dir, shown = "/work/bl\u200bo\u3164g", "/work/bl<U+200B>o<U+3164>g"
+	m, f, files := projectFormModel(t)
+	files.dirs[dir], files.drafts[dir] = true, files.drafts["/home/dev/code/blog"]
+	p := Proposal{ID: "p1", Origin: "mini", Path: dir, Name: "journal", Web: 5173}
+
+	pf, _ := newProposalForm(f, sampleConfig(), sampleConfig().Servers[0], p, newWorker())
+	pf.files = files
+	pf.resolve()
+	if want := "Checking " + shown + "…"; pf.busy != want {
+		t.Errorf("busy with %q, want %q", pf.busy, want)
+	}
+	pf.resolved = dir
+	pf.discover()
+	if want := "Reading " + shown + " on "; !strings.HasPrefix(pf.busy, want) {
+		t.Errorf("busy with %q, want %q", pf.busy, want)
+	}
+	if pf.path.value != dir {
+		t.Errorf("the field holds %q", pf.path.value)
+	}
+
+	propose(m, p)
+	wantScreen(t, m, "Add project · routes", "path      "+shown)
+	press(m, "enter")
+	settle(m, press(m, "enter"))
+	wantScreen(t, m, "path      "+shown, "https://journal.test")
+	settle(m, press(m, "enter"))
+	if len(f.forms.saved) != 1 || f.forms.saved[0].Path != dir {
+		t.Fatalf("saved %+v", f.forms.saved)
+	}
+
+	p.ID = "p2"
+	propose(m, p)
+	settle(m, press(m, "esc"))
+	for m.form != nil {
+		settle(m, press(m, "esc"))
+	}
+	log := logText(m, homeKey)
+	for _, want := range []string{"wants to add " + shown + ".", "Declined the proposal to add " + shown + " on mini."} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log lacks %q:\n%s", want, log)
+		}
+	}
+	if got := (asked{prop: &p}).what(); got != "The proposal to add "+shown+" on mini" {
+		t.Errorf("the request is called %q", got)
+	}
+}
+
 func TestAWebPortDiscoveryDidNotFindIsLeftToTheUser(t *testing.T) {
 	m, _, _ := projectFormModel(t)
 	propose(m, Proposal{ID: "p1", Origin: "mini", Path: "/home/dev/code/blog", Web: 9999})

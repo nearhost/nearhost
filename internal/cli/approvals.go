@@ -237,7 +237,7 @@ func (q *approvals) close() {
 
 // approvalSummary says what a request asks, in a sentence without its full
 // stop: "Claude Code on mini asks to open port 5173". What the agent sent
-// is made safe to print, with nothing hidden in the name of what it shows.
+// is made safe to print, with nothing hidden in what it shows or adds.
 func approvalSummary(a control.Approval) string {
 	switch {
 	case a.Pass != nil:
@@ -247,7 +247,7 @@ func approvalSummary(a control.Approval) string {
 	case a.Media != nil:
 		return fmt.Sprintf("%s %s asks to show %s", tui.RequesterName(a.Media.Requester), onOrigin(a.Media.Origin), mediaSummary(a.Media))
 	case a.Proposal != nil:
-		return fmt.Sprintf("A coding agent %s proposes adding %s", onOrigin(a.Proposal.Origin), printable(config.Project{Server: a.Proposal.Origin, Path: a.Proposal.Path}.ShownPath()))
+		return fmt.Sprintf("A coding agent %s proposes adding %s", onOrigin(a.Proposal.Origin), safetext.Visible(config.Project{Server: a.Proposal.Origin, Path: a.Proposal.Path}.ShownPath()))
 	}
 	// The queue only holds the four kinds; an approval of none asks nothing.
 	return "A coding agent asks for something"
