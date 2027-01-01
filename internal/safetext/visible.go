@@ -86,7 +86,9 @@ func (t text) visible(i int) bool {
 }
 
 // blank are the characters that count as letters, marks or symbols, and draw
-// as blank or not at all.
+// as blank or not at all. The app and the Herdr panel have the same list. The
+// marks that join letters, such as U+2D7F and U+17D2, aren't in it: a font
+// has a sign to draw for each where the letters don't join.
 var blank = &unicode.RangeTable{
 	R16: []unicode.Range16{
 		{Lo: 0x034f, Hi: 0x034f, Stride: 1}, // combining grapheme joiner
@@ -99,7 +101,12 @@ var blank = &unicode.RangeTable{
 		{Lo: 0xfe00, Hi: 0xfe0f, Stride: 1}, // variation selectors
 		{Lo: 0xffa0, Hi: 0xffa0, Stride: 1},
 	},
-	R32: []unicode.Range32{{Lo: 0xe0100, Hi: 0xe01ef, Stride: 1}}, // more variation selectors
+	R32: []unicode.Range32{
+		{Lo: 0x13440, Hi: 0x13442, Stride: 1}, // mirror sign and blanks of the hieroglyphs
+		{Lo: 0x16fe4, Hi: 0x16fe4, Stride: 1}, // Khitan small script filler
+		{Lo: 0x1d159, Hi: 0x1d159, Stride: 1}, // musical null notehead
+		{Lo: 0xe0100, Hi: 0xe01ef, Stride: 1}, // more variation selectors
+	},
 }
 
 // shows reports whether r draws as something, or is a space, whatever is

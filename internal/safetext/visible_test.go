@@ -39,6 +39,12 @@ func TestVisible(t *testing.T) {
 		{"a grapheme joiner and Hangul fillers", "a\u034fb\u115fc\u1160", "a<U+034F>b<U+115F>c<U+1160>"},
 		{"Khmer vowels and blank Braille", "a\u17b4b\u17b5c\u2800", "a<U+17B4>b<U+17B5>c<U+2800>"},
 		{"more Hangul fillers", "a\u3164b\uffa0.png", "a<U+3164>b<U+FFA0>.png"},
+		{"blank hieroglyphs", "a\U00013441b\U00013442.png", "a<U+13441>b<U+13442>.png"},
+		{"a mirrored hieroglyph", "\U00013000\U00013440", "\U00013000<U+13440>"},
+		{"the Khitan filler and the null notehead", "a\U00016fe4b\U0001d159.png", "a<U+16FE4>b<U+1D159>.png"},
+		// Shown by a mark of their own where the letters around them don't join.
+		{"joiners that are marks", "ⵜ\u2d7fⵜ 𑁤\U0001107f𑁕 ក\u17d2ក", "ⵜ\u2d7fⵜ 𑁤\U0001107f𑁕 ក\u17d2ក"},
+		{"a lost hieroglyph", "\U00013443", "\U00013443"},
 		{"Mongolian selectors", "a\u180bb\u180cc\u180dd\u180f", "a<U+180B>b<U+180C>c<U+180D>d<U+180F>"},
 		{"selectors", "a\ufe00b\ufe0fc\U000e0100d\U000e01ef", "a<U+FE00>b<U+FE0F>c<U+E0100>d<U+E01EF>"},
 
@@ -208,7 +214,7 @@ func TestDropFormat(t *testing.T) {
 }
 
 func TestBlank(t *testing.T) {
-	for _, s := range []string{"", "  ", "\u00a0\u3000", "\u3164", "\u2800 \uffa0", "\u200b\u200d\ufe0f\n", tags("gbeng")} {
+	for _, s := range []string{"", "  ", "\u00a0\u3000", "\u3164", "\u2800 \uffa0", "\U00013441\U00016fe4\U0001d159", "\u200b\u200d\ufe0f\n", tags("gbeng")} {
 		if !Blank(s) {
 			t.Errorf("%q is blank", s)
 		}
