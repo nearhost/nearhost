@@ -415,7 +415,7 @@ func publicKey(t *testing.T) ssh.PublicKey {
 func prints(keys ...ssh.PublicKey) []string {
 	var out []string
 	for _, k := range keys {
-		out = append(out, ssh.FingerprintSHA256(k))
+		out = append(out, k.Type()+" "+ssh.FingerprintSHA256(k))
 	}
 	return out
 }
@@ -432,22 +432,27 @@ func knownKeys(t *testing.T, cfg SSHHostConfig) []string {
 func TestKnownKeys(t *testing.T) {
 	first, second, other := publicKey(t), publicKey(t), publicKey(t)
 	line := func(host string, k ssh.PublicKey) string { return knownhosts.Line([]string{host}, k) + "\n" }
+	const web = "hostkeyalias web-1.example.dev\n"
 	for name, c := range map[string]struct {
 		extra, known, more string
 		port               int
 		want               []string
 	}{
-		"nothing":     {port: 22},
-		"another":     {port: 22, known: line("elsewhere.example.dev", other)},
-		"plain":       {port: 22, known: line("127.0.0.1", first) + line("elsewhere.example.dev", other), want: prints(first)},
-		"hashed":      {port: 22, known: line(knownhosts.HashHostname("127.0.0.1"), first), want: prints(first)},
-		"port":        {port: 2222, known: line("[127.0.0.1]:2222", first) + line("127.0.0.1", other), want: prints(first)},
-		"alias":       {port: 2222, extra: "hostkeyalias boxkey\n", known: line("boxkey", first) + line("[127.0.0.1]:2222", other), want: prints(first)},
-		"proxy jump":  {port: 22, extra: "proxyjump bastion\n", known: line("127.0.0.1", first), want: prints(first)},
-		"two files":   {port: 22, known: line("127.0.0.1", first), more: line("127.0.0.1", second) + line("127.0.0.1", first), want: prints(first, second)},
-		"revoked":     {port: 22, known: line("127.0.0.1", first) + line("127.0.0.1", second), more: "@revoked " + line("*", first), want: prints(second)},
-		"authority":   {port: 22, known: "@cert-authority " + line("127.0.0.1", other) + line("127.0.0.1", first), want: prints(first)},
-		"only marked": {port: 22, known: "@cert-authority " + line("127.0.0.1", other) + "@revoked " + line("127.0.0.1", first)},
+		"nothing":            {port: 22},
+		"another":            {port: 22, known: line("elsewhere.example.dev", other)},
+		"plain":              {port: 22, known: line("127.0.0.1", first) + line("elsewhere.example.dev", other), want: prints(first)},
+		"hashed":             {port: 22, known: line(knownhosts.HashHostname("127.0.0.1"), first), want: prints(first)},
+		"port":               {port: 2222, known: line("[127.0.0.1]:2222", first) + line("127.0.0.1", other), want: prints(first)},
+		"alias":              {port: 2222, extra: "hostkeyalias boxkey\n", known: line("boxkey", first) + line("[127.0.0.1]:2222", other), want: prints(first)},
+		"proxy jump":         {port: 22, extra: "proxyjump bastion\n", known: line("127.0.0.1", first), want: prints(first)},
+		"two files":          {port: 22, known: line("127.0.0.1", first), more: line("127.0.0.1", second) + line("127.0.0.1", first), want: prints(first, second)},
+		"revoked":            {port: 22, known: line("127.0.0.1", first) + line("127.0.0.1", second), more: "@revoked " + line("*", first), want: prints(second)},
+		"authority":          {port: 22, known: "@cert-authority " + line("127.0.0.1", other) + line("127.0.0.1", first), want: prints(first)},
+		"only marked":        {port: 22, known: "@cert-authority " + line("127.0.0.1", other) + "@revoked " + line("127.0.0.1", first)},
+		"wildcards only":     {port: 22, extra: web, known: line("*.example.dev", first), more: line("web-?.example.dev", second) + line("other.example.dev,*.example.dev", other)},
+		"wildcard and exact": {port: 22, extra: web, known: line("*.example.dev", first) + line("web-1.example.dev", second), want: prints(second)},
+		"name and wildcard":  {port: 22, extra: web, known: "web-1.example.dev,*.example.dev " + string(ssh.MarshalAuthorizedKey(first)), want: prints(first)},
+		"port and wildcard":  {port: 2222, known: line("[127.0.0.*]:2222", first) + line("[127.0.0.1]:2222", second), want: prints(second)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := hostCfg(t, c.port, c.extra)
@@ -471,7 +476,12 @@ func TestKnownKeysOpensNoConnection(t *testing.T) {
 	}
 	defer ln.Close()
 	cfg := hostCfg(t, ln.Addr().(*net.TCPAddr).Port, "")
-	knownKeys(t, cfg)
+	// With no entry for the host, little of the way would be taken.
+	key := publicKey(t)
+	writeKnownHosts(t, cfg.UserKnownHostsFiles[0], []byte(knownhosts.Line([]string{cfg.KnownHostsEntry()}, key)+"\n"))
+	if got, want := knownKeys(t, cfg), prints(key); !slices.Equal(got, want) {
+		t.Errorf("KnownKeys = %q, want %q", got, want)
+	}
 	if err := ln.(*net.TCPListener).SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}

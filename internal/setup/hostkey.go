@@ -292,16 +292,24 @@ func heldKeys(cfg SSHHostConfig) ([]knownhosts.KnownKey, error) {
 	return want, err
 }
 
-// KnownKeys are the SHA256 fingerprints of the keys known_hosts holds for the
-// host, each once. It connects to nothing, so it works for a host behind a
-// jump host too. A revoked key, and the key of a certificate authority, are
-// not the host's.
+// keyID is a host key as KnownKeys and OwnHostKeys give it: its type, then
+// its SHA256 fingerprint.
+func keyID(key ssh.PublicKey) string {
+	return key.Type() + " " + ssh.FingerprintSHA256(key)
+}
+
+// KnownKeys are the keys known_hosts holds as the host's own, each once, as
+// its type and SHA256 fingerprint: "ssh-ed25519 SHA256:…". It connects to
+// nothing, so it works for a host behind a jump host too. Not the host's own
+// are a revoked key, the key of a certificate authority, and a key whose line
+// names the host only by a pattern, which other hosts share.
 func KnownKeys(cfg SSHHostConfig) ([]string, error) {
 	held, err := heldKeys(cfg)
 	if err != nil {
 		return nil, err
 	}
-	// knownhosts gives neither mark with a key, so the files are read again.
+	// knownhosts gives neither a key's mark nor the names on its line, so the
+	// files are read again.
 	files := map[string][]string{}
 	revoked := map[string]bool{}
 	for _, f := range append(slices.Clone(cfg.UserKnownHostsFiles), cfg.GlobalKnownHostsFiles...) {
@@ -315,21 +323,45 @@ func KnownKeys(cfg SSHHostConfig) ([]string, error) {
 		files[f] = strings.Split(string(b), "\n")
 		for _, line := range files[f] {
 			if marker, _, key, _, _, err := ssh.ParseKnownHosts([]byte(line)); err == nil && marker == "revoked" {
-				revoked[ssh.FingerprintSHA256(key)] = true
+				revoked[keyID(key)] = true
 			}
 		}
 	}
 	var out []string
 	for _, k := range held {
-		fp := ssh.FingerprintSHA256(k.Key)
+		id := keyID(k.Key)
 		// A file rewritten since lookup may no longer have the line.
 		lines := files[k.Filename]
-		authority := k.Line <= len(lines) && strings.HasPrefix(strings.TrimSpace(lines[k.Line-1]), "@cert-authority")
-		if !authority && !revoked[fp] && !slices.Contains(out, fp) {
-			out = append(out, fp)
+		if k.Line <= len(lines) && cfg.namedBy(lines[k.Line-1]) && !revoked[id] && !slices.Contains(out, id) {
+			out = append(out, id)
 		}
 	}
 	return out, nil
+}
+
+// namedBy is whether a known_hosts line with no mark names the host itself:
+// hashed, or written out, and not only matched by a pattern with * or ?.
+func (c SSHHostConfig) namedBy(line string) bool {
+	marker, names, _, _, _, err := ssh.ParseKnownHosts([]byte(line))
+	if err != nil || marker != "" {
+		return false
+	}
+	host, port, err := net.SplitHostPort(c.lookupAddress())
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(names, func(name string) bool {
+		// A hashed name is of one host, and lookup has matched it.
+		if strings.HasPrefix(name, "|") {
+			return true
+		}
+		// As knownhosts reads a name: with no port, it is for port 22.
+		h, p, err := net.SplitHostPort(name)
+		if err != nil {
+			h, p = name, "22"
+		}
+		return h == host && p == port && !strings.ContainsAny(name, "*?")
+	})
 }
 
 // HostKeyDir is where this machine's own host keys are; empty where that
@@ -346,8 +378,7 @@ func defaultHostKeyDir() string {
 	return ""
 }
 
-// OwnHostKeys are the SHA256 fingerprints of this machine's host keys, as
-// KnownKeys gives another's. A key that is missing or can't be read is left
+// OwnHostKeys are this machine's host keys, as KnownKeys gives another's. A key that is missing or can't be read is left
 // out.
 func OwnHostKeys() []string {
 	if HostKeyDir == "" {
@@ -372,7 +403,7 @@ func OwnHostKeys() []string {
 			continue
 		}
 		if key, _, _, _, err := ssh.ParseAuthorizedKey(b); err == nil {
-			out = append(out, ssh.FingerprintSHA256(key))
+			out = append(out, keyID(key))
 		}
 	}
 	return out

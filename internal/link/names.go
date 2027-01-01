@@ -7,8 +7,9 @@ import (
 	"github.com/nearhost/nearhost/internal/notify"
 )
 
-// Machine is a machine as one core knows it. Keys are the SHA256 fingerprints
-// of its SSH host keys; none when they aren't known.
+// Machine is a machine as one core knows it. Keys are those of its SSH host
+// keys that the core knows, which may not be all of them, each as its type and
+// SHA256 fingerprint: "ssh-ed25519 SHA256:…".
 type Machine struct {
 	Name string   `json:"name"`
 	Keys []string `json:"keys,omitempty"`
@@ -20,13 +21,16 @@ type Machine struct {
 //
 // Machines sharing any key are one, and have the other list's name for it:
 // the same name if that is one of the machine's, and otherwise the first
-// listed. So a name comes back as it left, except where a core has two names
-// for one machine: then it may come back as the other of them.
+// listed. So a name comes back as it left, except where two names of one list
+// are for machines that share a key with one of the other list's, even when
+// they share none with each other: it may then come back as the other of them.
 //
-// Machines of one name that share no key are two when both have keys, or when
-// the namesake shares a key with some other machine of the name's own list.
-// The name then gains the machine it came from, as in "mini (leto)", and loses
-// it on the way back. Otherwise a name stays as it is.
+// Machines of one name that share no key are two when both have a key of one
+// type, or when the namesake shares a key with some other machine of the
+// name's own list. Keys of different types say nothing: a server has several,
+// and each core may know another of them. The name of two such gains the
+// machine it came from, as in "mini (leto)", and loses it on the way back.
+// Otherwise a name stays as it is.
 //
 // A machine the user called "mini (leto)" is taken for itself, and a made-up
 // name spelled the same is read as it.
@@ -87,7 +91,7 @@ func across(name string, from, to []Machine, fromHost string) (string, bool) {
 		return to[i].Name, true
 	}
 	another := func(o Machine) bool { return shareKey(namesake, o) }
-	if taken && len(namesake.Keys) > 0 && (len(m.Keys) > 0 || slices.ContainsFunc(from, another)) {
+	if taken && (shareKeyType(m, namesake) || slices.ContainsFunc(from, another)) {
 		return name + " (" + fromHost + ")", true
 	}
 	return name, true
@@ -105,4 +109,12 @@ func named(list []Machine, name string) (Machine, bool) {
 // shareKey is whether a and b have a host key in common.
 func shareKey(a, b Machine) bool {
 	return slices.ContainsFunc(a.Keys, func(k string) bool { return slices.Contains(b.Keys, k) })
+}
+
+// shareKeyType is whether a and b each have a key of one type.
+func shareKeyType(a, b Machine) bool {
+	return slices.ContainsFunc(a.Keys, func(k string) bool {
+		kind, _, _ := strings.Cut(k, " ")
+		return slices.ContainsFunc(b.Keys, func(o string) bool { return strings.HasPrefix(o, kind+" ") })
+	})
 }

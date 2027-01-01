@@ -2,13 +2,22 @@ package link
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nearhost/nearhost/internal/notify"
 )
 
-// machine is a machine called name with the host keys given.
-func machine(name string, keys ...string) Machine { return Machine{Name: name, Keys: keys} }
+// machine is a machine called name with the host keys given. A key given
+// without a type is an ed25519 one.
+func machine(name string, keys ...string) Machine {
+	for i, k := range keys {
+		if !strings.Contains(k, " ") {
+			keys[i] = "ssh-ed25519 " + k
+		}
+	}
+	return Machine{Name: name, Keys: keys}
+}
 
 // pair is the Names of two cores, A on apollo and B on leto.
 func pair(a, b []Machine) (Names, Names) {
@@ -37,6 +46,20 @@ func TestNamesTranslate(t *testing.T) {
 			b:        []Machine{machine("mini", "K3")},
 			toOwn:    map[string]string{"mini": "mini (leto)", "mini (apollo)": "mini"},
 			toTheirs: map[string]string{"mini": "mini (apollo)", "mini (leto)": "mini"},
+		},
+		{
+			name:     "keys of different types only",
+			a:        []Machine{machine("mini", "ssh-rsa R1")},
+			b:        []Machine{machine("mini", "ssh-ed25519 E1")},
+			toOwn:    map[string]string{"mini": "mini", "mini (apollo)": "mini (apollo)"},
+			toTheirs: map[string]string{"mini": "mini", "mini (leto)": "mini (leto)"},
+		},
+		{
+			name:     "one type shared and another different",
+			a:        []Machine{machine("mini", "ssh-rsa R1", "ssh-ed25519 E1")},
+			b:        []Machine{machine("mini", "ssh-rsa R2", "ssh-ed25519 E1")},
+			toOwn:    map[string]string{"mini": "mini", "mini (apollo)": "mini (apollo)"},
+			toTheirs: map[string]string{"mini": "mini", "mini (leto)": "mini (leto)"},
 		},
 		{
 			name:     "no keys on their side",
@@ -156,6 +179,16 @@ func TestNamesOfTwoCoresAgree(t *testing.T) {
 			b:    []Machine{apollo, machine("mini", "K1")},
 		},
 		{
+			name: "one of theirs holds the keys of two of ours",
+			a:    []Machine{apollo, machine("a", "K1"), machine("b", "K2")},
+			b:    []Machine{leto, machine("c", "K1", "K2")},
+		},
+		{
+			name: "keys of different types only",
+			a:    []Machine{apollo, machine("mini", "ssh-rsa R1")},
+			b:    []Machine{leto, machine("mini", "ssh-ed25519 E1")},
+		},
+		{
 			name: "aliases with no name in common",
 			a:    []Machine{leto, machine("mini", "K1"), machine("mini-ts", "K1")},
 			b:    []Machine{apollo, machine("studio", "K1")},
@@ -163,7 +196,7 @@ func TestNamesOfTwoCoresAgree(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a, b := pair(c.a, c.b)
-			check := func(side string, here, there Names, list []Machine) {
+			check := func(side string, here, there Names, list, other []Machine) {
 				for _, m := range list {
 					s := from(m.Name)
 					out := here.ToTheirs(s)
@@ -171,20 +204,20 @@ func TestNamesOfTwoCoresAgree(t *testing.T) {
 						t.Errorf("%s: %q goes out as %q, but the other core makes %q of it", side, m.Name, out.Name, theirs.Name)
 					}
 					back := here.ToOwn(out).Name
-					if back != m.Name && !sameMachine(list, back, m) {
+					if back != m.Name && !sameMachine(list, other, back, m) {
 						t.Errorf("%s: %q goes out as %q and comes back as %q", side, m.Name, out.Name, back)
 					}
 				}
 			}
-			check("A", a, b, c.a)
-			check("B", b, a, c.b)
+			check("A", a, b, c.a, c.b)
+			check("B", b, a, c.b, c.a)
 		})
 	}
 }
 
-// sameMachine is whether list's machine called name shares a key with m.
-func sameMachine(list []Machine, name string, m Machine) bool {
-	return slices.ContainsFunc(list, func(o Machine) bool {
-		return o.Name == name && slices.ContainsFunc(o.Keys, func(k string) bool { return slices.Contains(m.Keys, k) })
-	})
+// sameMachine is whether list's machine called name is m: they share a key,
+// or one of the other list's machines shares a key with each.
+func sameMachine(list, other []Machine, name string, m Machine) bool {
+	n, ok := named(list, name)
+	return ok && (shareKey(n, m) || slices.ContainsFunc(other, func(o Machine) bool { return shareKey(o, n) && shareKey(o, m) }))
 }
