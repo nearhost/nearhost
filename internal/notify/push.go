@@ -76,6 +76,53 @@ type Pusher struct {
 	check func(endpoint string) error // nil is CheckEndpoint; tests replace it
 }
 
+// pusher makes one push. It gives an error with every outcome but Took, in words
+// fit to show and without the endpoint.
+type pusher interface {
+	Push(context.Context, Subscription, Notification) (Outcome, error)
+}
+
+const (
+	// directWithin is how long the push service has to answer this core before
+	// the other one is asked, and relayWithin how long that one then has. Both
+	// fit into the time in which a sender hears.
+	directWithin = 5 * time.Second
+	relayWithin  = 4 * time.Second
+)
+
+// RelayPusher pushes directly, and asks the other core when that gives Retry.
+// Without one it is Direct alone, with the time that has.
+type RelayPusher struct {
+	Direct interface {
+		Push(context.Context, Subscription, Notification) (Outcome, error)
+	}
+	Peer func(ctx context.Context, sub Subscription, n Notification) (Outcome, error) // nil when not linked
+}
+
+// Push sends n to sub once from each core at most. What the other core says
+// counts only if the push service took the push or ended the subscription: this
+// one can still try again after all else.
+func (p RelayPusher) Push(ctx context.Context, sub Subscription, n Notification) (Outcome, error) {
+	if p.Peer == nil {
+		return p.Direct.Push(ctx, sub, n)
+	}
+	direct, cancel := context.WithTimeout(ctx, directWithin)
+	outcome, err := p.Direct.Push(direct, sub, n)
+	cancel()
+	if outcome != Retry || ctx.Err() != nil {
+		return outcome, err
+	}
+	relay, cancel := context.WithTimeout(ctx, relayWithin)
+	defer cancel()
+	switch there, thereErr := p.Peer(relay, sub, n); there {
+	case Took:
+		return Took, nil
+	case Gone:
+		return Gone, thereErr
+	}
+	return outcome, err
+}
+
 // NewPushClient returns the client pushes are sent with. It follows no
 // redirect, which would send the push to an address nobody has checked.
 func NewPushClient() *http.Client {

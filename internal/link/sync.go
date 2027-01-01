@@ -292,6 +292,9 @@ func (s *Service) loop(ctx context.Context, delay time.Duration) {
 		if told, err = s.round(ctx, w, told); err != nil && ctx.Err() == nil {
 			s.failed(err)
 		}
+		if due && ctx.Err() == nil && s.checked() >= missedToAdopt {
+			s.o.Notes.AdoptPending()
+		}
 	}
 }
 
@@ -330,15 +333,15 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 			if !ok {
 				continue
 			}
-			if err := c.Call(ctx, http.MethodPost, Prefix+"/record", recordBody{Record: n}, nil); err != nil {
+			err := c.Call(ctx, http.MethodPost, Prefix+"/record", recordBody{Record: n}, nil)
+			s.noteCall(ctx, p, err)
+			if err != nil {
 				if ctx.Err() != nil || report.From(err).Code == report.LinkUnreachable {
 					return told, err
 				}
 				s.failed(err)
 				w.changed = true
-				continue
 			}
-			s.answered(p)
 		}
 	}
 	if !w.ask && !w.changed {
@@ -347,29 +350,24 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	s.refreshMachines(ctx)
 	_, digest, err := s.state(ctx)
 	if err != nil {
+		if w.ask {
+			s.ping(ctx, c, p) // whether the other core is there is to be known all the same
+		}
 		return told, err
 	}
 	if !w.ask && digest == told {
 		return told, nil
 	}
 	var out helloAnswer
-	if err := c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest}, &out); err != nil {
+	err = c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest}, &out)
+	if err == nil && out.Core != p.Core {
+		err = anotherCore(p)
+	}
+	s.noteCall(ctx, p, err)
+	if err != nil {
 		return "", err
 	}
-	if out.Core != p.Core {
-		return "", report.Errorf(report.LinkRefused, "What answers at the address of %s is another core.", p.Machine)
-	}
-	s.answered(p)
 	return digest, s.catchUp(ctx, c, p, out)
-}
-
-// answered notes that p has answered.
-func (s *Service) answered(p Peer) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.still(p) {
-		s.seen = s.o.Now()
-	}
 }
 
 // still reports whether p is the core this one is linked with yet, by the same
@@ -597,11 +595,11 @@ func (s *Service) KeysDiffer(p Peer) bool {
 }
 
 type helloBody struct {
-	Digest string `json:"digest"` // of the caller's State
+	Digest string `json:"digest"` // of the caller's State; "" only asks whether the core is there
 }
 
 type helloAnswer struct {
-	Digest  string `json:"digest"` // of the answering core's State
+	Digest  string `json:"digest"` // of the answering core's State; "" when it was given none
 	Core    string `json:"core"`
 	Machine string `json:"machine,omitempty"`
 }
@@ -614,25 +612,27 @@ type recordBody struct {
 // other one in turn when its digest is a new one. p is the other core.
 func (s *Service) serveHello(w http.ResponseWriter, r *http.Request, p Peer) {
 	var in helloBody
-	if json.NewDecoder(r.Body).Decode(&in) != nil || in.Digest == "" {
+	if json.NewDecoder(r.Body).Decode(&in) != nil {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
 		return
 	}
-	_, digest, err := s.state(s.running)
-	if err != nil {
-		s.refuse(w, err)
-		return
+	out := helloAnswer{Core: s.o.Core}
+	if in.Digest != "" {
+		var err error
+		if _, out.Digest, err = s.state(s.running); err != nil {
+			s.refuse(w, err)
+			return
+		}
+		named := s.namedBy(s.running, p)
+		s.mu.Lock()
+		// One that could not be applied is tried again every syncEvery, and not
+		// each time the other core says so: two that can't would never rest.
+		ask := in.Digest != s.failedOn && s.needs(p, named, in.Digest)
+		s.mu.Unlock()
+		if ask {
+			s.wake(func(w *work) { w.ask = true })
+		}
 	}
-	named := s.namedBy(s.running, p)
-	s.mu.Lock()
-	// One that could not be applied is tried again every syncEvery, and not
-	// each time the other core says so: two that can't would never rest.
-	ask := in.Digest != s.failedOn && s.needs(p, named, in.Digest)
-	s.mu.Unlock()
-	if ask {
-		s.wake(func(w *work) { w.ask = true })
-	}
-	out := helloAnswer{Digest: digest, Core: s.o.Core}
 	if self, err := s.o.Self(); err == nil {
 		out.Machine = self.Machine
 	}

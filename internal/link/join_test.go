@@ -55,6 +55,7 @@ type testCore struct {
 	// it has answered it.
 	before func(w http.ResponseWriter, r *http.Request) bool
 	shared sharedFakes
+	missed atomic.Int64 // the checks that a cut kept from it
 	skew   atomic.Int64 // of its clock against the others', in nanoseconds
 }
 
@@ -118,6 +119,9 @@ func (c *testCores) add(machine, certs string) *testCore {
 		before := k.before
 		k.mu.Unlock()
 		if c.cut.Load() {
+			if r.URL.Path == Prefix+"/hello" {
+				k.missed.Add(1)
+			}
 			panic(http.ErrAbortHandler)
 		}
 		if before != nil && before(w, r) {
@@ -882,7 +886,7 @@ func TestLinkTokenAlone(t *testing.T) {
 		"nothing": "", "a device's token": device, "a sender's token": sender,
 		"the other way's token": leto.peer().Token, "the token's hash": leto.peer().Accepts,
 	} {
-		for _, route := range []string{"POST /unlink", "POST /hello", "GET /state", "POST /record", "POST /root", "GET /join", "GET /"} {
+		for _, route := range []string{"POST /unlink", "POST /hello", "GET /state", "POST /record", "POST /push", "POST /send", "POST /root", "GET /join", "GET /"} {
 			method, path, _ := strings.Cut(route, " ")
 			if status, body := ask(method, Prefix+path, token, false); status != http.StatusUnauthorized {
 				t.Errorf("%s with %s = %d %s, want 401", route, what, status, body)
@@ -900,13 +904,13 @@ func TestLinkTokenAlone(t *testing.T) {
 			t.Errorf("%s with the link token = %d %s, want what no credential gets: %d %s", route, status, body, bareStatus, bare)
 		}
 	}
-	for _, route := range []string{"GET /other", "POST /state", "GET /hello", "GET /record", "GET /unlink"} {
+	for _, route := range []string{"GET /other", "POST /state", "GET /hello", "GET /record", "GET /push", "GET /send", "GET /unlink"} {
 		method, path, _ := strings.Cut(route, " ")
 		if status, body := ask(method, Prefix+path, good, false); status != http.StatusNotFound {
 			t.Errorf("%s with the link token = %d %s, want 404", route, status, body)
 		}
 	}
-	for route, want := range map[string]int{"GET /state": http.StatusOK, "POST /hello": http.StatusBadRequest, "POST /record": http.StatusBadRequest} {
+	for route, want := range map[string]int{"GET /state": http.StatusOK, "POST /hello": http.StatusOK, "POST /record": http.StatusBadRequest, "POST /push": http.StatusBadRequest, "POST /send": http.StatusBadRequest} {
 		method, path, _ := strings.Cut(route, " ")
 		if status, body := ask(method, Prefix+path, good, false); status != want {
 			t.Errorf("%s with the link token = %d %s, want %d", route, status, body, want)

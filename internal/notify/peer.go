@@ -35,6 +35,7 @@ type copied struct {
 	Counts     time.Time `json:"counts,omitzero"`
 	ReadHere   bool      `json:"read_here,omitempty"`
 	PushedHere int       `json:"pushed_here,omitempty"`
+	Adopted    bool      `json:"adopted,omitempty"` // this core took over its pushes: see Service.Adopt
 }
 
 // maxAhead is how far ahead of this core's clock a copy can count as made, when
@@ -66,7 +67,7 @@ func copyOf(n Notification, held []copied, now time.Time) copied {
 	}
 	if i := slices.IndexFunc(held, func(h copied) bool { return h.ID == n.ID }); i >= 0 {
 		if held[i].Created.Equal(n.Created) {
-			c.Counts = held[i].Counts
+			c.Counts, c.Adopted = held[i].Counts, held[i].Adopted
 		}
 		was := held[i].seen()
 		c.ReadHere = was.Read && !n.Read
@@ -451,6 +452,7 @@ func (s *Service) applyPeer(apply func() ([]Notification, error)) error {
 			}
 		}
 	}
+	s.endReached(changed)
 	s.mu.Unlock()
 	s.publishChanges(was, changed)
 	return err
@@ -463,6 +465,9 @@ func (s *Service) ApplyOwn(read []string, pushed map[string]int) error {
 	defer s.accepting.Unlock()
 	was := s.o.Store.asListed()
 	changed, err := s.o.Store.applyOwn(read, pushed)
+	s.mu.Lock()
+	s.endReached(changed)
+	s.mu.Unlock()
 	s.publishChanges(was, changed)
 	return err
 }

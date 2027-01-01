@@ -30,6 +30,8 @@ import (
 //	POST /hello   tells the other core's digest, and answers this one's
 //	GET  /state   this core's State, which the digest is of
 //	POST /record  one record of the other core, new or changed
+//	POST /push    pushes a notification that the other core can't push
+//	POST /send    sends one for a machine whose own core doesn't answer
 //
 // Every other one needs the link token. A field that a body has and this core
 // doesn't know is ignored, as the other core may be of another release.
@@ -84,6 +86,8 @@ type Service struct {
 	joining bool // one core is joining another: this one, or one this one gave a code
 	codes   map[string]*codeState
 	seen    time.Time  // when the other core last called or answered
+	lost    bool       // it didn't answer when it was last called, and hasn't been heard from since
+	missed  int        // how many checks in a row it has missed: see checked
 	usedFor *codeState // the code that the link was made with, if this core gave it
 
 	// What the loop goes by (see sync.go).
@@ -135,6 +139,7 @@ func New(o Options) *Service {
 	o.Store.OnChange(s.recordsChanged)
 	o.Push.OnChange(s.changed)
 	o.Tokens.OnChange(s.changed)
+	o.Notes.SetLinked(s)
 	return s
 }
 
@@ -287,6 +292,7 @@ func (s *Service) forget() error {
 	}
 	s.halt()
 	s.seen, s.usedFor = time.Time{}, nil
+	s.lost, s.missed = false, 0
 	s.failedOn, s.refused = "", ""
 	return nil
 }
@@ -357,7 +363,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveUnlink(w, r)
 		return
 	}
-	p, ok := s.called(r)
+	// What a machine sends says nothing of its core, which may be dead.
+	p, ok := s.called(r, route != "POST /send")
 	if !ok {
 		s.refuse(w, notLinked())
 		return
@@ -372,6 +379,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /record":
 		s.serveRecord(w, r, p)
 		return
+	case "POST /push":
+		s.servePush(w, r, p)
+		return
+	case "POST /send":
+		s.serveSend(w, r, p)
+		return
 	}
 	s.refuse(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path))
 }
@@ -382,15 +395,17 @@ func notLinked() error {
 }
 
 // called returns the other core if r has the token it calls with, and notes
-// that it called.
-func (s *Service) called(r *http.Request) (Peer, bool) {
+// that it called if it was the core itself.
+func (s *Service) called(r *http.Request, itself bool) (Peer, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok, _ := s.accepts(r)
 	if !ok {
 		return Peer{}, false
 	}
-	s.seen = s.o.Now()
+	if itself {
+		s.heard()
+	}
 	s.run(0) // in case the link file couldn't be read when this core started
 	return p, true
 }

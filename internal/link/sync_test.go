@@ -31,7 +31,11 @@ type sharedFakes struct {
 	read      []string
 	machines  []Machine
 	missing   error // what listing them gives besides
+	pairedErr error // what reading the paired devices gives
 	listed    int   // how many times machines was asked for
+	// onPush, when set, is given each push first. Unless it says that it has
+	// dealt with it, the push is made.
+	onPush func(ctx context.Context, id string) (outcome notify.Outcome, done bool)
 }
 
 const pushBase = "https://web.push.apple.com/"
@@ -64,13 +68,21 @@ func (k *testCore) tokensPath() string  { return filepath.Join(k.dir, "notify-to
 func (k *testCore) pairedIDs() ([]string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return slices.Clone(k.shared.paired), nil
+	return slices.Clone(k.shared.paired), k.shared.pairedErr
 }
 
 // fakePush takes the pushes of one core.
 type fakePush struct{ k *testCore }
 
-func (p fakePush) Push(_ context.Context, sub notify.Subscription, n notify.Notification) (notify.Outcome, error) {
+func (p fakePush) Push(ctx context.Context, sub notify.Subscription, n notify.Notification) (notify.Outcome, error) {
+	p.k.mu.Lock()
+	onPush := p.k.shared.onPush
+	p.k.mu.Unlock()
+	if onPush != nil {
+		if outcome, done := onPush(ctx, n.ID); done && outcome != notify.Took {
+			return outcome, errors.New("not pushed")
+		}
+	}
 	p.k.mu.Lock()
 	defer p.k.mu.Unlock()
 	if p.k.shared.ended[sub.Endpoint] {
