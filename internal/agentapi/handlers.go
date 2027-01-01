@@ -20,6 +20,7 @@ import (
 	"github.com/nearhost/nearhost/internal/doctor"
 	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 func (s *Server) routes() http.Handler {
@@ -539,6 +540,15 @@ func plainText(v string, limit int) bool {
 		}
 	}
 	return true
+}
+
+// unlessBlank is v, an agent's title, caption or label, or "" when it has
+// nothing in it to see, as one left out is.
+func unlessBlank(v string) string {
+	if safetext.Blank(v) {
+		return ""
+	}
+	return v
 }
 
 // waitQuery reads the wait parameter, a number of seconds capped at

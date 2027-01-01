@@ -912,6 +912,10 @@ func TestMediaTextIsTrimmed(t *testing.T) {
 	if r := ask("   ", "  "); r.Title != "" || r.Files[0].Caption != "" || r.name() != "a.png" {
 		t.Errorf("blank: %+v", r)
 	}
+	// So is text of letters and symbols that draw as blank.
+	if r := ask("\u3164 \u2800", "\uffa0"); r.Title != "" || r.Files[0].Caption != "" || r.name() != "a.png" {
+		t.Errorf("blank letters: %+v", r)
+	}
 	if st, _ := e.show(t, mediaBody("claude-code", `, "title": "Heroes\n"`, "/srv/a.png")); st != 400 {
 		t.Errorf("a line break at the end: %d", st)
 	}

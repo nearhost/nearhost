@@ -288,6 +288,17 @@ func TestDocumentLocalAllowed(t *testing.T) {
 	}
 }
 
+// A label with nothing in it to see is none.
+func TestDocumentBlankLabel(t *testing.T) {
+	e := newDocServer(t, true)
+	if st, out := e.ask(t, docBody("plan.md", "claude-code", `, "label": " \u3164"`)); st != 202 {
+		t.Fatalf("%d %v", st, out)
+	}
+	if got := e.r.docPrompts(); len(got) != 1 || got[0].Label != "" {
+		t.Fatalf("got %+v, want no label", got)
+	}
+}
+
 func TestDocumentValidation(t *testing.T) {
 	e := newDocServer(t, true)
 	for name, c := range map[string]struct{ body, field string }{

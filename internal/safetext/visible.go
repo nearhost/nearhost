@@ -34,6 +34,12 @@ func Visible(s string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
+// Blank reports whether s has nothing in it to see: only spaces, and characters
+// that Visible shows as codes on their own, such as U+3164.
+func Blank(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return shows(r) && !unicode.IsSpace(r) })
+}
+
 // DropFormat returns s without the format characters that Visible shows as
 // codes, such as a right-to-left override. The rest of s is as it was.
 func DropFormat(s string) string {

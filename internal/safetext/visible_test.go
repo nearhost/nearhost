@@ -206,3 +206,16 @@ func TestDropFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestBlank(t *testing.T) {
+	for _, s := range []string{"", "  ", "\u00a0\u3000", "\u3164", "\u2800 \uffa0", "\u200b\u200d\ufe0f\n", tags("gbeng")} {
+		if !Blank(s) {
+			t.Errorf("%q is blank", s)
+		}
+	}
+	for _, s := range []string{"a", " . ", "\u3164a", "❤\ufe0f", "\u0301", "가", "⠁", flagOf("gbeng")} {
+		if Blank(s) {
+			t.Errorf("%q is not blank", s)
+		}
+	}
+}

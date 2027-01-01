@@ -182,6 +182,10 @@ func (s *Server) mediaRequest(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, m)
 		return
 	}
+	req.Title = unlessBlank(req.Title)
+	for i := range req.Files {
+		req.Files[i].Caption = unlessBlank(req.Files[i].Caption)
+	}
 	files, ok := s.resolveMedia(w, r, o, req)
 	if !ok {
 		return

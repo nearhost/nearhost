@@ -143,6 +143,7 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, badLabel())
 		return
 	}
+	req.Label = unlessBlank(req.Label)
 	doc := path.Clean(req.Path)
 
 	ctx, cancel := detached(r.Context(), OpenTimeout)
