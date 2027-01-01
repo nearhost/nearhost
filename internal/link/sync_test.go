@@ -1528,6 +1528,31 @@ func TestSyncKeepsTheKeysOfOneThatFails(t *testing.T) {
 	wantKeys("with another config", []string{"ssh-ed25519 L"}, nil, nil)
 }
 
+// A server with this machine's name has no claim to this machine's keys, but
+// keeps its own.
+func TestSyncKeysOfAServerWithThisMachinesName(t *testing.T) {
+	c := newCores(t)
+	leto := c.add("leto", "ca")
+	list := func(machines ...Machine) []Machine {
+		leto.s.listing.Lock()
+		defer leto.s.listing.Unlock()
+		leto.mu.Lock()
+		leto.shared.machines = machines
+		leto.mu.Unlock()
+		return leto.s.listMachines(t.Context())
+	}
+	leto.start()
+	self, unknown := Machine{Name: "leto", Keys: []string{"ssh-ed25519 L"}}, Machine{Name: "leto", KeysUnknown: true}
+	list(self, unknown)
+	if got := list(self, unknown); len(got) != 2 || got[1].Keys != nil {
+		t.Errorf("leto lists %+v, want the server without keys", got)
+	}
+	list(self, Machine{Name: "leto", Keys: []string{"ssh-ed25519 S"}})
+	if got := list(self, unknown); len(got) != 2 || !slices.Equal(got[1].Keys, []string{"ssh-ed25519 S"}) {
+		t.Errorf("leto lists %+v, want the server with the keys it had", got)
+	}
+}
+
 // A record that was held up, and is older than the State that came since,
 // takes nothing back.
 func TestSyncLateRecord(t *testing.T) {

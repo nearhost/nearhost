@@ -749,7 +749,11 @@ func (s *Service) listMachines(ctx context.Context) []Machine {
 	s.listedAt = s.o.Now()
 	if old := s.own.Load(); old != nil && !changed {
 		for i := range list {
-			if had, ok := named(*old, list[i].Name); ok && list[i].KeysUnknown {
+			from := *old
+			if i > 0 && len(from) > 0 {
+				from = from[1:] // a server may have this machine's name, and not its keys
+			}
+			if had, ok := named(from, list[i].Name); ok && list[i].KeysUnknown {
 				list[i].Keys = had.Keys
 			}
 		}
