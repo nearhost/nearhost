@@ -919,15 +919,31 @@ func TestMediaTextIsTrimmed(t *testing.T) {
 	if r := ask("   ", "  "); r.Title != "" || r.Files[0].Caption != "" || r.name() != "a.png" {
 		t.Errorf("blank: %+v", r)
 	}
+	// So is text of letters and symbols that draw as blank.
+	if r := ask("\u3164 \u2800", "\uffa0"); r.Title != "" || r.Files[0].Caption != "" || r.name() != "a.png" {
+		t.Errorf("blank letters: %+v", r)
+	}
 	if st, _ := e.show(t, mediaBody("claude-code", `, "title": "Heroes\n"`, "/srv/a.png")); st != 400 {
 		t.Errorf("a line break at the end: %d", st)
+	}
+}
+
+// A title is taken with a selector or a blank letter among those to see, kept
+// as it came, and named with them shown.
+func TestMediaTitleShowsHiddenCharacters(t *testing.T) {
+	e := newMediaServer(t, true)
+	if st, out := e.show(t, mediaBody("claude-code", `, "title": "He\u3164ro\ufe00"`, "/srv/a.png")); st != 202 {
+		t.Fatalf("%d %v", st, out)
+	}
+	if r := e.r.mediaPrompts()[0]; r.Title != "He\u3164ro\ufe00" || r.name() != "He<U+3164>ro<U+FE00>" {
+		t.Errorf("title %q, called %q", r.Title, r.name())
 	}
 }
 
 // A file name can hold what a terminal acts on, and is named without it.
 func TestMediaNamesAreSafeInErrors(t *testing.T) {
 	const odd = "a\x1b[2J\nb"
-	if got := NotMedia("/srv/"+odd+".txt", odd+".txt").Why; !strings.HasPrefix(got, "a[2J b.txt isn't an image") {
+	if got := NotMedia("/srv/"+odd+".txt", odd+".txt").Why; !strings.HasPrefix(got, "a<U+001B>[2J<U+000A>b.txt isn't an image") {
 		t.Errorf("NotMedia: %q", got)
 	}
 	bad := &MediaProblems{Files: []MediaProblem{{Path: odd, Code: report.AgentMediaNotThere, Why: odd + " isn't there."}}}
@@ -1306,6 +1322,83 @@ func TestNotMediaNamesTheFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "notes.txt")
 	if got := NotMedia(p, "notes.txt"); got.Why != notMediaText || got.Path != p || got.Code != report.AgentNotMedia {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// A title, caption or label takes the format characters that make an emoji or
+// join letters, and reaches whoever is asked as it was sent. It takes no other.
+func TestAgentsWordsTakeWhatJoins(t *testing.T) {
+	const wales = "🏴\U000e0067\U000e0062\U000e0077\U000e006c\U000e0073\U000e007f"
+	// Each asks a new server with a field as the JSON text q, and returns the
+	// answer, and the field as the user was asked with it.
+	type ask func(t *testing.T, q string) (st int, out map[string]any, got []string)
+	askMedia := func(t *testing.T, body string, field func(MediaRequest) string) (int, map[string]any, []string) {
+		e := newMediaServer(t, true)
+		st, out := e.show(t, body)
+		var got []string
+		for _, r := range e.r.mediaPrompts() {
+			got = append(got, field(r))
+		}
+		return st, out, got
+	}
+	for field, tc := range map[string]struct {
+		ask ask
+		bad string
+	}{
+		"title": {func(t *testing.T, q string) (int, map[string]any, []string) {
+			return askMedia(t, mediaBody("claude-code", `, "title": `+q, "/srv/a.png"), func(r MediaRequest) string { return r.Title })
+		}, "title must be at most 80 printable characters on one line"},
+		"caption": {func(t *testing.T, q string) (int, map[string]any, []string) {
+			return askMedia(t, `{"files": [{"path": "/srv/a.png", "caption": `+q+`}], "requester": "claude-code"}`, func(r MediaRequest) string { return r.Files[0].Caption })
+		}, "files[0].caption must be at most 120 printable characters on one line"},
+		"document label": {func(t *testing.T, q string) (int, map[string]any, []string) {
+			e := newDocServer(t, true)
+			st, out := e.ask(t, docBody("plan.md", "claude-code", `, "label": `+q))
+			var got []string
+			for _, r := range e.r.docPrompts() {
+				got = append(got, r.Label)
+			}
+			return st, out, got
+		}, "label must be at most 64 printable characters on one line"},
+		"passthrough label": {func(t *testing.T, q string) (int, map[string]any, []string) {
+			e := newPassServer(t, true)
+			st, out := e.ask(t, `{"port": 3000, "requester": "claude-code", "label": `+q+"}")
+			var got []string
+			for _, r := range e.r.prompts() {
+				got = append(got, r.Label)
+			}
+			return st, out, got
+		}, "label must be at most 64 printable characters on one line"},
+	} {
+		t.Run(field, func(t *testing.T) {
+			for _, v := range []string{"می\u200cخواهم", "क्\u200dष", "👩🏽\u200d💻 team", "❤\ufe0f 1\ufe0f\u20e3", wales} {
+				q, _ := json.Marshal(v)
+				if st, out, got := tc.ask(t, string(q)); st != 202 || len(got) != 1 || got[0] != v {
+					t.Errorf("%+q: %d %v, asked with %+q", v, st, out, got)
+				}
+			}
+			for _, v := range []string{
+				"a\u200db", "می\u200c", "👩\u200d", "a\u200bb", "a\u202eb", "a\ufeffb", "a\u00adb", "a\u2028b", "a\u00a0b", "a\ue000b",
+				"🏴\U000e0067\U000e007f", wales + "\U000e0078", "two\nlines", "a\x1b[2J",
+			} {
+				q, _ := json.Marshal(v)
+				if st, out, got := tc.ask(t, string(q)); st != 400 || out["error"] != tc.bad || len(got) != 0 {
+					t.Errorf("%+q: %d %v, asked with %+q", v, st, out, got)
+				}
+			}
+		})
+	}
+}
+
+// A joiner counts towards a limit, as every character does. The name of a
+// project takes none.
+func TestPlainTextCountsJoiners(t *testing.T) {
+	const five = "م\u200cم\u200cم"
+	if !plainText(five, 5) || plainText(five, 4) {
+		t.Error("five characters are not counted as five")
+	}
+	if !plainName("shop") || plainName(five) {
+		t.Error("a project's name takes a joiner")
 	}
 }
 

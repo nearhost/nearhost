@@ -189,7 +189,7 @@ func (m *Model) rowText(r passRow) string {
 	}
 	p := r.pass
 	parts := []string{fmt.Sprintf("%d → localhost:%d", p.Remote, p.Local), RequesterName(p.Requester)}
-	if l := clean(p.Label); l != "" {
+	if l := agentWords(p.Label); l != "" {
 		parts = append(parts, l)
 	}
 	if s := clean(p.Session); s != "" {
@@ -424,7 +424,7 @@ func (m *Model) closeRow(server string, r passRow) tea.Cmd {
 		return nil
 	}
 	if c := r.media; c != nil {
-		m.form = &unserveForm{w: m.work, server: server, id: c.ID, what: clean(c.Name()), remove: m.b.RemoveMedia,
+		m.form = &unserveForm{w: m.work, server: server, id: c.ID, what: collectionName(*c), remove: m.b.RemoveMedia,
 			note: "Its page stops loading in the browser. The files stay where they are."}
 		return nil
 	}

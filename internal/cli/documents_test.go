@@ -91,6 +91,11 @@ func TestShowerResolvesLocal(t *testing.T) {
 	if _, err := s.Resolve(ctx, config.LocalServer, filepath.Join(repo, "notes.txt"), repo); !errors.Is(err, agentapi.ErrBadDocument) {
 		t.Fatalf("a .txt: %v", err)
 	}
+	// Its name is shown whole.
+	writeFile(t, filepath.Join(repo, "no\u200btes.txt"), "x")
+	if _, err := s.Resolve(ctx, config.LocalServer, filepath.Join(repo, "no\u200btes.txt"), repo); err == nil || !strings.Contains(err.Error(), "no<U+200B>tes.txt isn't markdown") {
+		t.Fatalf("a hidden character: %v", err)
+	}
 	if _, err := s.Resolve(ctx, config.LocalServer, filepath.Join(repo, "docs"), repo); !errors.Is(err, agentapi.ErrBadDocument) {
 		t.Fatalf("a folder: %v", err)
 	}
@@ -653,5 +658,14 @@ func TestOpenNewestOnACoreThatOpensNothing(t *testing.T) {
 	}
 	if len(*opened) != 0 {
 		t.Errorf("opened %v", *opened)
+	}
+}
+
+// What the agent is told of a document that can't be read hides nothing in its
+// name.
+func TestUnservableShowsHiddenCharacters(t *testing.T) {
+	err := unservable("/srv/pl\u200ban.md", &fs.PathError{Op: "open", Path: "/srv/pl\u200ban.md", Err: fs.ErrPermission})
+	if want := "Nearhost isn't allowed to read /srv/pl<U+200B>an.md"; err.Error() != want {
+		t.Errorf("got %q, want %q", err, want)
 	}
 }

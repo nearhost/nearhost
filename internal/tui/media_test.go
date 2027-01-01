@@ -15,6 +15,7 @@ import (
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // images are media files at paths, as the core gives them.
@@ -188,6 +189,26 @@ func TestMediaPromptIsCleaned(t *testing.T) {
 	}
 }
 
+// A collection with no title goes by its first file's name, with nothing in it
+// hidden, in the files panel, once it is opened and before it is removed.
+func TestUntitledCollectionShowsHiddenCharacters(t *testing.T) {
+	f := newFake(t, sampleConfig())
+	m := sized(f)
+	c := documents.Collection{ID: "c1", Server: "mini", Requester: "codex", Files: images("/srv/he\u200bro\u202e.png", "/srv/b.png"), Opened: m.now()}
+	f.media = []documents.Collection{c}
+	m.selectRow("files")
+	const want = "he<U+200B>ro<U+202E>.png and 1 more"
+	wantRow(t, m, want+" · 2 files · mini · Codex · <1m")
+	settle(m, m.openCollection(c))
+	if log := logText(m, m.sel); !strings.Contains(log, "Opened "+want+" from mini.") {
+		t.Errorf("log:\n%s", log)
+	}
+	m.closeRow("", passRow{media: &c})
+	if got := m.form.(*unserveForm).what; got != want {
+		t.Errorf("asked about removing %q, want %q", got, want)
+	}
+}
+
 // boxLines are the lines of the open box as drawn, without its edges and the
 // space inside them, so a line's own indent is what it starts with.
 func boxLines(t *testing.T, m *Model) []string {
@@ -271,6 +292,42 @@ func TestMediaPromptCannotBePosedIn(t *testing.T) {
 	}
 }
 
+// An emoji, a flag or a word that a character without a shape of its own makes
+// is drawn with it, in the box, the log and a toast, and moves no edge of the
+// box. The same character elsewhere is a code.
+func TestMediaPromptKeepsWhatJoins(t *testing.T) {
+	const wales = "🏴\U000e0067\U000e0062\U000e0077\U000e006c\U000e0073\U000e007f"
+	for _, name := range []string{"👩🏽\u200d💻.png", "❤\ufe0f.png", "1\ufe0f\u20e3.png", wales + ".png", "می\u200cخواهم.png", "क्\u200dष.png"} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _ := projectFormModel(t)
+			r := mediaReq(m)
+			r.Title, r.Files = "", images("/srv/"+name+"/"+name)
+			r.Files[0].Caption = "For " + name
+			askMedia(m, r)
+			wantText(t, m, "wants to show "+name+".", "In /srv/"+name+" "+name+" · For "+name)
+			w, _ := m.boxWidths(m.form)
+			x := (m.width - w) / 2
+			for _, l := range strings.Split(screen(m), "\n") {
+				if edge := strings.LastIndex(l, "│"); strings.Contains(l, name) && ansi.StringWidth(l[:edge]) != x+w-1 {
+					t.Errorf("the box's edge is in column %d, want %d: %q", ansi.StringWidth(l[:edge]), x+w-1, l)
+				}
+			}
+
+			m.form = nil
+			m.Update(mediaShownMsg{"apollo", "claude-code", safetext.Visible(name), 1, false})
+			if log := logText(m, homeKey); !strings.Contains(log, "opened "+name+".") {
+				t.Errorf("the log lacks %q:\n%s", name, log)
+			}
+			wantScreen(t, m, "opened "+name)
+		})
+	}
+	m, _, _ := projectFormModel(t)
+	r := mediaReq(m)
+	r.Title, r.Files = "", images("/srv/he\u200dro\u3164.png")
+	askMedia(m, r)
+	wantText(t, m, "wants to show he<U+200D>ro<U+3164>.png.")
+}
+
 // What the agent named stands apart from Nearhost's words around it.
 func TestMediaPromptMarksTheAgentsWords(t *testing.T) {
 	m, _, _ := projectFormModel(t)
@@ -309,6 +366,39 @@ func TestMediaPromptShowsHiddenCharacters(t *testing.T) {
 	wantText(t, m, "/srv/a<U+2060>rt/a.png /srv/b<U+001B>]52;c;AAAA<U+0007>/b.png")
 	if strings.Contains(m.View().Content, "\x1b]52") {
 		t.Error("an escape sequence reached the screen")
+	}
+}
+
+// The agent's own words show a selector or a blank letter as its code too:
+// a title and a caption in the box, the log, the notice and the files panel,
+// where a run of them would be a gap.
+func TestMediaWordsShowHiddenCharacters(t *testing.T) {
+	const title, shownTitle = "Hi\ufe00\u3164\u3164", "Hi<U+FE00><U+3164><U+3164>"
+	m, _, _ := projectFormModel(t)
+	r := mediaReq(m)
+	r.Title, r.Files = title, images("/srv/art/a.png")
+	r.Files[0].Caption = "Li\u2800nen ❤\ufe0f"
+	askMedia(m, r)
+	wantText(t, m, "wants to show "+shownTitle+".", "a.png · Li<U+2800>nen ❤\ufe0f")
+	if log := logText(m, homeKey); !strings.Contains(log, "wants to show "+shownTitle+".") {
+		t.Errorf("the log of the request:\n%s", log)
+	}
+
+	m.form = nil
+	m.Update(mediaShownMsg{"apollo", "claude-code", title, 6, true})
+	if log := logText(m, homeKey); !strings.Contains(log, "opened "+shownTitle+", 6 files.") {
+		t.Errorf("the log of what opened:\n%s", log)
+	}
+
+	f := newFake(t, sampleConfig())
+	m = sized(f)
+	c := documents.Collection{ID: "c1", Server: "mini", Requester: "codex", Title: title, Files: r.Files, Opened: m.now()}
+	f.media = []documents.Collection{c}
+	m.selectRow("files")
+	wantRow(t, m, shownTitle+" · 1 file · mini · Codex · <1m")
+	m.closeRow("", passRow{media: &c})
+	if got := m.form.(*unserveForm).what; got != shownTitle {
+		t.Errorf("asked about removing %q, want %q", got, shownTitle)
 	}
 }
 

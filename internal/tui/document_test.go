@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/documents"
 )
 
 // docReq is a request from Claude Code on apollo to show plans/x.md.
@@ -137,6 +138,11 @@ func TestDocPromptLabel(t *testing.T) {
 	r.Label = "the plan"
 	askDoc(m, r)
 	wantText(t, m, "Claude Code on apollo wants to show plans/x.md (the plan)")
+
+	m.form = nil
+	r.ID, r.Label = "d2", "the\u3164pl\U000e0101an"
+	askDoc(m, r)
+	wantText(t, m, "wants to show plans/x.md (the<U+3164>pl<U+E0101>an)")
 }
 
 func TestDocPromptYesFailsThenEscCloses(t *testing.T) {
@@ -328,6 +334,33 @@ func TestDocumentFormYesByClick(t *testing.T) {
 	}
 }
 
+// The user approves the document and the folder by name, so a character that
+// isn't drawn is shown as its code wherever either is named: in the box, the
+// log, the notice and the files panel.
+func TestDocShowsHiddenCharacters(t *testing.T) {
+	const doc, root = "plans/a\u200bb\u202e 👩\u200d💻.md", "/srv/a\u2060p\u3164p"
+	const shownDoc, shownRoot = "plans/a<U+200B>b<U+202E> 👩\u200d💻.md", "/srv/a<U+2060>p<U+3164>p"
+	m, _, _ := projectFormModel(t)
+	r := docReq(m)
+	r.Doc, r.Root = doc, root
+	askDoc(m, r)
+	wantText(t, m, "wants to show "+shownDoc, "serve files in "+shownRoot+", except dotfiles.")
+	if got := r.showing().what; got != shownDoc {
+		t.Errorf("the log calls it %q", got)
+	}
+
+	m.form = nil
+	m.Update(docShownMsg{"apollo", "claude-code", doc})
+	if log := logText(m, homeKey); !strings.Contains(log, "opened "+shownDoc+".") {
+		t.Errorf("log:\n%s", log)
+	}
+
+	tr := documents.Tree{ID: "a1", Server: "apollo", Root: root, Requester: "codex", Opened: m.now(), Docs: []documents.Doc{{Path: doc, Opened: m.now()}}}
+	if got := m.treeText(tr); !strings.HasPrefix(got, shownRoot+" · Codex · "+shownDoc+" · ") {
+		t.Errorf("the panel's line is %q", got)
+	}
+}
+
 // A whole drive or share is said to be one, as D: alone is easy to miss.
 func TestDocPromptForAWholeDrive(t *testing.T) {
 	for _, c := range []struct{ origin, root, want string }{
@@ -335,6 +368,7 @@ func TestDocPromptForAWholeDrive(t *testing.T) {
 		{config.LocalServer, "D:/", "Nearhost will serve everything on drive D:, except dotfiles."},
 		{"apollo", "/D:", "Nearhost will serve everything on drive D:, except dotfiles."},
 		{config.LocalServer, "//srv/share", `Nearhost will serve everything on the share \\srv\share, except dotfiles.`},
+		{config.LocalServer, "//srv/sha\u200bre", `Nearhost will serve everything on the share \\srv\sha<U+200B>re, except dotfiles.`},
 		{config.LocalServer, "//srv/share/a", "Nearhost will serve files in //srv/share/a, except dotfiles."},
 		{config.LocalServer, "D:/a", "Nearhost will serve files in D:/a, except dotfiles."},
 	} {

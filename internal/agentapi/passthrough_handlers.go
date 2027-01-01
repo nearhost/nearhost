@@ -100,10 +100,11 @@ func (s *Server) passRequest(w http.ResponseWriter, r *http.Request) {
 	case !validSession(req.Session):
 		fail(w, http.StatusBadRequest, badSession())
 		return
-	case !plainName(req.Label):
+	case !plainLabel(req.Label):
 		fail(w, http.StatusBadRequest, badLabel())
 		return
 	}
+	req.Label = unlessBlank(req.Label)
 	if s.coveredByProject(o, req.Port) {
 		reply(w, http.StatusOK, map[string]any{"state": StateOpen, "via": "project", "url": localURL(req.Port)})
 		return

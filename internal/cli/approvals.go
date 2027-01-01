@@ -237,17 +237,17 @@ func (q *approvals) close() {
 
 // approvalSummary says what a request asks, in a sentence without its full
 // stop: "Claude Code on mini asks to open port 5173". What the agent sent
-// is made safe to print.
+// is made safe to print, with nothing hidden in what it shows or adds.
 func approvalSummary(a control.Approval) string {
 	switch {
 	case a.Pass != nil:
 		return fmt.Sprintf("%s %s asks to open port %d", tui.RequesterName(a.Pass.Requester), onOrigin(a.Pass.Origin), a.Pass.Remote)
 	case a.Doc != nil:
-		return fmt.Sprintf("%s %s asks to show %s", tui.RequesterName(a.Doc.Requester), onOrigin(a.Doc.Origin), printable(a.Doc.Doc))
+		return fmt.Sprintf("%s %s asks to show %s", tui.RequesterName(a.Doc.Requester), onOrigin(a.Doc.Origin), safetext.Visible(a.Doc.Doc))
 	case a.Media != nil:
 		return fmt.Sprintf("%s %s asks to show %s", tui.RequesterName(a.Media.Requester), onOrigin(a.Media.Origin), mediaSummary(a.Media))
 	case a.Proposal != nil:
-		return fmt.Sprintf("A coding agent %s proposes adding %s", onOrigin(a.Proposal.Origin), printable(config.Project{Server: a.Proposal.Origin, Path: a.Proposal.Path}.ShownPath()))
+		return fmt.Sprintf("A coding agent %s proposes adding %s", onOrigin(a.Proposal.Origin), safetext.Visible(config.Project{Server: a.Proposal.Origin, Path: a.Proposal.Path}.ShownPath()))
 	}
 	// The queue only holds the four kinds; an approval of none asks nothing.
 	return "A coding agent asks for something"
@@ -255,7 +255,8 @@ func approvalSummary(a control.Approval) string {
 
 // mediaSummary is what r asks to show: its title with the number of files,
 // or without a title its file, or how many it has. The title is in quotation
-// marks, as it is the agent's words, and nothing in the file's name is hidden.
+// marks, as it is the agent's words, and nothing in it or the file's name is
+// hidden.
 func mediaSummary(r *agentapi.MediaRequest) string {
 	files := fmt.Sprintf("%d files", len(r.Files))
 	if len(r.Files) == 1 {
@@ -274,9 +275,10 @@ func mediaSummary(r *agentapi.MediaRequest) string {
 var innerQuotes = strings.NewReplacer(`"`, "'", "“", "'", "”", "'", "„", "'", "‟", "'", "＂", "'")
 
 // quoted is s made safe to print in quotation marks, with each run of spaces
-// one and its own marks single, so that it can't seem to end before it does.
+// one and its own marks single, so that it can't seem to end before it does,
+// and what doesn't show in it as its code.
 func quoted(s string) string {
-	return `"` + innerQuotes.Replace(strings.Join(strings.Fields(printable(s)), " ")) + `"`
+	return `"` + innerQuotes.Replace(safetext.Visible(strings.Join(strings.Fields(printable(s)), " "))) + `"`
 }
 
 // onOrigin names the machine a request came from in a sentence, as the

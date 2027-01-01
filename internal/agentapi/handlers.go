@@ -20,6 +20,7 @@ import (
 	"github.com/nearhost/nearhost/internal/doctor"
 	"github.com/nearhost/nearhost/internal/remotepath"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 func (s *Server) routes() http.Handler {
@@ -521,21 +522,30 @@ func (s *Server) hostName() string {
 }
 
 // plainName reports whether a proposed name could be shown in the form: at
-// most 64 printable characters on one line. The form checks the rest.
-func plainName(name string) bool { return plainText(name, 64) }
+// most 64 printable characters on one line, with none of the format characters
+// plainText takes. The form checks the rest.
+func plainName(name string) bool {
+	return plainText(name, 64) && !strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) })
+}
 
-// plainText reports whether v is at most limit printable characters on one
-// line.
+// plainLabel reports whether an agent's label could be shown.
+func plainLabel(label string) bool { return plainText(label, 64) }
+
+// plainText reports whether v, an agent's own words, is at most limit
+// printable characters on one line. Format characters that make an emoji or
+// join letters count as printable, and no others do.
 func plainText(v string, limit int) bool {
-	if len([]rune(v)) > limit {
-		return false
+	return len([]rune(v)) <= limit && safetext.DropFormat(v) == v &&
+		!strings.ContainsFunc(v, func(r rune) bool { return !unicode.IsPrint(r) && !unicode.Is(unicode.Cf, r) })
+}
+
+// unlessBlank is v, an agent's title, caption or label, or "" when it has
+// nothing in it to see, as one left out is.
+func unlessBlank(v string) string {
+	if safetext.Blank(v) {
+		return ""
 	}
-	for _, c := range v {
-		if !unicode.IsPrint(c) {
-			return false
-		}
-	}
-	return true
+	return v
 }
 
 // waitQuery reads the wait parameter, a number of seconds capped at

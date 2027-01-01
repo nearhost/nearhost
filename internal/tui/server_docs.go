@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nearhost/nearhost/internal/documents"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // treeRoot is the tree's folder as the panel shows it: below this machine's
@@ -21,7 +22,7 @@ func (m *Model) treeText(tr documents.Tree) string {
 	parts := []string{m.treeRoot(tr), RequesterName(tr.Requester)}
 	opened := tr.Opened
 	if len(tr.Docs) > 0 {
-		parts = append(parts, clean(tr.Docs[0].Path))
+		parts = append(parts, safetext.Visible(tr.Docs[0].Path))
 		opened = tr.Docs[0].Opened
 	}
 	return strings.Join(append(parts, age(m.now(), opened)), " · ")
@@ -31,7 +32,7 @@ func (m *Model) treeText(tr documents.Tree) string {
 func (m *Model) openTree(tr documents.Tree) tea.Cmd {
 	doc := "the newest document"
 	if len(tr.Docs) > 0 {
-		doc = clean(tr.Docs[0].Path)
+		doc = safetext.Visible(tr.Docs[0].Path)
 	}
 	b := m.b
 	return m.openServed(fmt.Sprintf("Opened %s from %s.", doc, m.treeRoot(tr)), func() error { return b.OpenDocument(tr.ID) })

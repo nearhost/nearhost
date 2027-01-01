@@ -90,12 +90,12 @@ func askedMedia(paths []agentapi.MediaPath, local bool) []mediaAsk {
 		if local {
 			p.Path = filepath.ToSlash(p.Path)
 		}
-		asked[i] = mediaAsk{path: p.Path, given: p.Given, name: safetext.Line(path.Base(p.Path))}
+		asked[i] = mediaAsk{path: p.Path, given: p.Given, name: safetext.Visible(path.Base(p.Path))}
 		called[asked[i].name]++
 	}
 	for i, a := range asked {
 		if called[a.name] > 1 {
-			asked[i].name = safetext.Line(a.given)
+			asked[i].name = safetext.Visible(a.given)
 		}
 	}
 	return asked
@@ -126,7 +126,7 @@ func findMediaFile(ctx context.Context, fsys documents.FS, local bool, a mediaAs
 		return f, badMedia(a, "isn't a regular file, so Nearhost can't show it."), nil
 	}
 	if why := badMediaName(name); why != "" {
-		return f, badMedia(a, "leads to "+safetext.Line(name)+", which "+why), nil
+		return f, badMedia(a, "leads to "+safetext.Visible(name)+", which "+why), nil
 	}
 	kind, ok := documents.MediaKindOf(name)
 	if !ok {

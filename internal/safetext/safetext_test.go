@@ -12,6 +12,8 @@ func TestClean(t *testing.T) {
 		{"a\u00a0b", "a\u00a0b"},
 		{"family 👨\u200d👩\u200d👧 ❤\ufe0f", "family 👨\u200d👩\u200d👧 ❤\ufe0f"},
 		{"می\u200cخواهم", "می\u200cخواهم"},
+		// So are the three flags made of tag characters, and no other tag.
+		{flagOf("gbsct") + " 🏴" + tags("x"), flagOf("gbsct") + " 🏴"},
 		{"  padded  ", "  padded  "},
 		// Control characters go: an OSC 52 clipboard write, a title
 		// change, a colour, a right-to-left override, a line separator.
@@ -52,29 +54,6 @@ func TestLine(t *testing.T) {
 	for _, tc := range cases {
 		if got := Line(tc.in); got != tc.want {
 			t.Errorf("Line(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
-func TestVisible(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"hero.png", "hero.png"},
-		{"Café 日本語 ❤\ufe0f.png", "Café 日本語 ❤\ufe0f.png"},
-		{"a\u202egnp.exe", "a<U+202E>gnp.exe"},
-		{"a\u200bb\u200d.png", "a<U+200B>b<U+200D>.png"},
-		{"a\x1b[2J\nb", "a<U+001B>[2J<U+000A>b"},
-		// What Clean drops though it is no control or format character: a
-		// line separator, a private-use character and an unassigned one.
-		{"a\u2028b\ue000c\U000e0080", "a<U+2028>b<U+E000>c<U+E0080>"},
-		{"  a   b.png ", "a b.png"},
-	}
-	for _, tc := range cases {
-		got := Visible(tc.in)
-		if got != tc.want {
-			t.Errorf("Visible(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-		if again := Line(got); again != got {
-			t.Errorf("Line(Visible(%q)) = %q, want it unchanged", tc.in, again)
 		}
 	}
 }

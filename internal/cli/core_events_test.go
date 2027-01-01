@@ -671,6 +671,8 @@ func TestEventsOpened(t *testing.T) {
 
 	w.queue.Shown("mini", "codex", "plans/a b.md", "https://nearhost.localhost:6327/d/tree/plans/a%20b.md")
 	same(t, w.want("Codex showed plans/a b.md")[0], notify.Notification{Event: notify.EventOpened, Link: "/d/tree/plans/a%20b.md"})
+	w.queue.Shown("mini", "codex", "a\u200bb.md", "https://nearhost.localhost:6327/d/tree/a%E2%80%8Bb.md")
+	same(t, w.want("Codex showed a<U+200B>b.md")[0], notify.Notification{Event: notify.EventOpened, Link: "/d/tree/a%E2%80%8Bb.md"})
 
 	w.queue.ShownMedia(agentapi.ShownMedia{Origin: "mini", Requester: "claude-code", ID: "c1", Name: "Homepage hero options", Files: 6, Titled: true, URL: "https://nearhost.localhost:6327/d/c1/"})
 	same(t, w.want("Claude Code showed \"Homepage hero options\"")[0], notify.Notification{Event: notify.EventOpened, Link: "/d/c1/"})

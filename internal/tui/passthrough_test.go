@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/engine"
 )
 
 // passReq is a request from Claude Code on apollo for port 41873.
@@ -58,6 +59,25 @@ func TestPassPromptLabel(t *testing.T) {
 	r.Label = "browser preview"
 	ask(m, r)
 	wantText(t, m, "Claude Code on apollo wants to open port 41873 on this laptop (browser preview).")
+
+	m.form = nil
+	r.ID, r.Label = "p2", "browser\u2800pre\ufe00view"
+	ask(m, r)
+	wantText(t, m, "on this laptop (browser<U+2800>pre<U+FE00>view).")
+}
+
+// The label of an open passthrough shows them too, on Home and in the
+// server's panel.
+func TestPassRowsShowHiddenCharacters(t *testing.T) {
+	m := sized(newFake(t, sampleConfig()))
+	p := engine.Passthrough{PassthroughSpec: engine.PassthroughSpec{ID: "p1", Server: "mini", Requester: "codex", Label: "story\u3164bo\u034fok", Remote: 6006}, Local: 6006, Opened: m.now()}
+	const want = "story<U+3164>bo<U+034F>ok"
+	if got := strings.Join(m.agentRow(passRow{pass: &p}, 120, false), "\n"); !strings.Contains(got, want) {
+		t.Errorf("on Home: %q", got)
+	}
+	if got := m.rowText(passRow{pass: &p}); !strings.Contains(got, want) {
+		t.Errorf("in the panel: %q", got)
+	}
 }
 
 // A passthrough of this machine's own port opens it to the user's paired

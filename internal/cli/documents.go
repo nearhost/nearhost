@@ -18,6 +18,7 @@ import (
 	"github.com/nearhost/nearhost/internal/oserr"
 	"github.com/nearhost/nearhost/internal/proxy"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
@@ -98,9 +99,9 @@ func unservable(p string, err error) error {
 	case errors.Is(err, documents.ErrUnconfirmed):
 		return unconfirmed{err}
 	case errors.Is(err, fs.ErrPermission):
-		return badDocument("Nearhost isn't allowed to read " + p)
+		return badDocument("Nearhost isn't allowed to read " + safetext.Visible(p))
 	case oserr.InUse(err):
-		return badDocument(p + " is in use by another program. Close it there, or ask again later")
+		return badDocument(safetext.Visible(p) + " is in use by another program. Close it there, or ask again later")
 	}
 	return err
 }
@@ -160,11 +161,12 @@ func (s *shower) resolve(ctx context.Context, fsys documents.FS, local bool, p, 
 	if err != nil {
 		return agentapi.Resolved{}, notConnected(err)
 	}
+	shown := safetext.Visible(p)
 	if !info.Mode().IsRegular() {
-		return agentapi.Resolved{}, badDocument(p + " isn't a file")
+		return agentapi.Resolved{}, badDocument(shown + " isn't a file")
 	}
 	if !documents.IsDocument(doc) {
-		return agentapi.Resolved{}, badDocument(fmt.Sprintf("%s isn't markdown or HTML: Nearhost shows .md, .markdown, .html and .htm files", p))
+		return agentapi.Resolved{}, badDocument(fmt.Sprintf("%s isn't markdown or HTML: Nearhost shows .md, .markdown, .html and .htm files", shown))
 	}
 	home, err := fsys.Home(ctx)
 	if err != nil {
@@ -208,11 +210,11 @@ func (s *shower) resolve(ctx context.Context, fsys documents.FS, local bool, p, 
 	}
 	rel, ok := documents.Below(chosen, doc)
 	if !ok {
-		return agentapi.Resolved{}, badDocument(p + " is a dotfile, which Nearhost doesn't serve")
+		return agentapi.Resolved{}, badDocument(shown + " is a dotfile, which Nearhost doesn't serve")
 	}
 	// The served pages refuse a backslash in a name, so its URL would only 404.
 	if strings.Contains(rel, "\\") {
-		return agentapi.Resolved{}, badDocument(p + ": Nearhost can't serve a file whose name contains a backslash")
+		return agentapi.Resolved{}, badDocument(shown + ": Nearhost can't serve a file whose name contains a backslash")
 	}
 	if local {
 		if err := documents.ConfirmDocument(ctx, fsys, chosen, rel); err != nil {

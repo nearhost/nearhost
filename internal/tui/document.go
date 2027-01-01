@@ -12,6 +12,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/remotepath"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // realHome is this machine's home folder with its symlinks resolved, as the
@@ -46,8 +47,10 @@ func (m *Model) shownRoot(r DocRequest) string { return m.shortRoot(r.Origin, r.
 // shortRoot is a folder on origin as Nearhost shows it: below this
 // machine's home as ~ for a folder on this machine, and as it was sent for
 // one on a server, whose home is not this one, but with a Windows server's
-// /C:/x as C:\x.
-func (m *Model) shortRoot(origin, root string) string { return clean(m.shortPath(origin, root)) }
+// /C:/x as C:\x. Nothing in it is hidden, as the user approves it.
+func (m *Model) shortRoot(origin, root string) string {
+	return safetext.Visible(m.shortPath(origin, root))
+}
 
 // shortPath is shortRoot before it is made safe to draw.
 func (m *Model) shortPath(origin, root string) string {
@@ -95,7 +98,7 @@ func shortHome(root, home string, windowsLocal bool) string {
 
 // showing is r as the box that answers it and the log need it.
 func (r DocRequest) showing() showing {
-	return showing{showDocument, r.ID, r.Origin, r.who(), clean(r.Doc)}
+	return showing{showDocument, r.ID, r.Origin, r.who(), safetext.Visible(r.Doc)}
 }
 
 // docForm asks whether to show a document for an agent.
@@ -112,14 +115,14 @@ func (m *Model) newDocForm(r DocRequest) *docForm {
 }
 
 func (f *docForm) lines(width int) []string {
-	what := f.r.who() + " wants to show " + clean(f.r.Doc)
-	if l := clean(f.r.Label); l != "" {
+	what := f.r.who() + " wants to show " + f.s.what
+	if l := agentWords(f.r.Label); l != "" {
 		what += " (" + l + ")"
 	}
 	lines := wrap(what, width)
 	serves := "Nearhost will serve files in " + f.root + ", except dotfiles."
 	if all := wholeOf(f.r.Root); all != "" {
-		serves = "Nearhost will serve everything on " + clean(all) + ", except dotfiles."
+		serves = "Nearhost will serve everything on " + safetext.Visible(all) + ", except dotfiles."
 	}
 	if documents.InHiddenFolder(f.r.Root) {
 		serves = "Nearhost will serve files in " + f.root + ". It is in a hidden folder, so only documents and their assets are served from it."
@@ -150,7 +153,7 @@ func (f *docForm) heading() heading { return heading{title: "Show a document"} }
 // docShown tells that a document opened without asking: in the status line
 // and the log, with no terminal notification.
 func (m *Model) docShown(msg docShownMsg) tea.Cmd {
-	text := fmt.Sprintf("%s %s opened %s", RequesterName(msg.requester), docWhere(msg.origin), clean(msg.doc))
+	text := fmt.Sprintf("%s %s opened %s", RequesterName(msg.requester), docWhere(msg.origin), safetext.Visible(msg.doc))
 	m.logs.note(text + ".")
 	return m.showToast(text, false)
 }

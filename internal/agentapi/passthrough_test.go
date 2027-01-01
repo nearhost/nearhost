@@ -319,6 +319,17 @@ func TestPassthroughValidation(t *testing.T) {
 	}
 }
 
+// A label with nothing in it to see is none.
+func TestPassthroughBlankLabel(t *testing.T) {
+	e := newPassServer(t, true)
+	if st, out := e.ask(t, `{"port": 3000, "requester": "claude-code", "label": " \u3164"}`); st != 202 {
+		t.Fatalf("%d %v", st, out)
+	}
+	if got := e.r.prompts(); len(got) != 1 || got[0].Label != "" {
+		t.Fatalf("got %+v, want no label", got)
+	}
+}
+
 func TestPassthroughPrompt(t *testing.T) {
 	e := newPassServer(t, true)
 	e.p.taken[3000] = true

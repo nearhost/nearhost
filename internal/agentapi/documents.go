@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // Resolved is a document an agent asked to show, as the Shower found it.
@@ -129,11 +131,11 @@ func (s *Server) AnswerDocument(ctx context.Context, id string, a Answer) error 
 		return passEnded{fmt.Errorf("no document request %s; it may have ended over 10 minutes ago", id)}
 	case r.opening:
 		s.mu.Unlock()
-		return fmt.Errorf("the request for %s is %w", r.Doc, ErrBeingAnswered)
+		return fmt.Errorf("the request for %s is %w", safetext.Visible(r.Doc), ErrBeingAnswered)
 	case r.state != StatePending:
 		state := r.state
 		s.mu.Unlock()
-		return passEnded{fmt.Errorf("the request for %s has ended: %s", r.Doc, state)}
+		return passEnded{fmt.Errorf("the request for %s has ended: %s", safetext.Visible(r.Doc), state)}
 	case a == AnswerAlways && !r.CanAlways:
 		s.mu.Unlock()
 		return cantAlways(r.Requester)
@@ -172,7 +174,7 @@ func (s *Server) AnswerDocument(ctx context.Context, id string, a Answer) error 
 	s.openShowLocked(&r.showing, r.ID, url, netURL, token, opened)
 	s.mu.Unlock()
 	if allowErr != nil {
-		return fmt.Errorf("%s is open, but %w", r.Doc, allowNotSaved(allowErr))
+		return fmt.Errorf("%s is open, but %w", safetext.Visible(r.Doc), allowNotSaved(allowErr))
 	}
 	return nil
 }
