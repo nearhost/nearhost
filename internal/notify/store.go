@@ -67,6 +67,10 @@ type Store struct {
 	onChange func(own []string) // see OnChange
 }
 
+// writePrivate is config.WritePrivate, replaced in the one test that saves too
+// often to wait for the disk each time.
+var writePrivate = config.WritePrivate
+
 // rename is os.Rename, replaced in tests to act as a file that can't be moved.
 var rename = os.Rename
 
@@ -262,7 +266,7 @@ func (s *Store) commitAll(records []Notification, copies []copied) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	if err := config.WritePrivate(s.path, append(data, '\n')); err != nil {
+	if err := writePrivate(s.path, append(data, '\n')); err != nil {
 		return err
 	}
 	s.unsaved = false

@@ -50,6 +50,7 @@ type linkedCore struct {
 	p  *pair
 	at int
 
+	older   bool // it names no devices to the other, nor takes the names it is given
 	stop    context.CancelFunc
 	loops   sync.WaitGroup
 	woken   chan struct{}
@@ -145,6 +146,8 @@ func (p *pair) joined() bool {
 	defer p.mu.Unlock()
 	return !p.cut
 }
+
+func (p *pair) older() bool { return p.cores[0].older || p.cores[1].older }
 
 // reached is how many devices have had the alert.
 func (p *pair) reached() int {
@@ -285,9 +288,11 @@ type state struct {
 
 func (c *linkedCore) state() string {
 	var st state
-	st.Records = c.store.Shared(c.core)
+	st.Records = c.shared()
 	st.Read, st.Pushed = c.store.ReadAndPushed()
-	st.Reached = c.store.Reached()
+	if st.Reached = c.store.Reached(); c.p.older() {
+		st.Reached = nil
+	}
 	c.world.mu.Lock()
 	paired := slices.Clone(c.paired)
 	c.world.mu.Unlock()
@@ -297,6 +302,17 @@ func (c *linkedCore) state() string {
 	data, err := json.Marshal(st)
 	must(c.t, err)
 	return string(data)
+}
+
+// shared is c's own records as the other core is told of them.
+func (c *linkedCore) shared() []Shared {
+	out := c.store.Shared(c.core)
+	if c.p.older() {
+		for i, n := range out {
+			out[i] = Shared{Notification: n.Notification}
+		}
+	}
+	return out
 }
 
 // take has c take the other core's State, unless it has it.
@@ -344,7 +360,7 @@ func (c *linkedCore) take(ctx context.Context) {
 
 func (c *linkedCore) sendRecord(ctx context.Context, id string) {
 	i := -1
-	own := c.store.Shared(c.core)
+	own := c.shared()
 	if i = slices.IndexFunc(own, func(n Shared) bool { return n.ID == id }); i < 0 {
 		return
 	}
@@ -733,11 +749,22 @@ func TestReplacedIsNotPublishedLate(t *testing.T) {
 }
 
 // Whatever happens to two cores while an alert is under way, each device that
-// wants it gets it once both are well again, no core pushes it to one more than
-// twice, and no record says that more have it than do.
+// wants it gets it if any core that is left with the alert has a way to it, no
+// core pushes it to one more than twice, and no record says that more have it
+// than do. See endings for how the games end.
 //
 // NEARHOST_LINKED_SEEDS=from-to plays others than those that are always played.
 func TestLinkedCoresAtRandom(t *testing.T) {
+	// Each game saves a hundred times, and a core that stops here does so in
+	// good order, so the disk need not be waited for.
+	was := writePrivate
+	writePrivate = func(path string, data []byte) error {
+		if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+			return err
+		}
+		return os.Rename(path+".tmp", path)
+	}
+	t.Cleanup(func() { writePrivate = was })
 	from, to := uint64(1), uint64(300)
 	if v := os.Getenv("NEARHOST_LINKED_SEEDS"); v != "" {
 		if _, err := fmt.Sscanf(v, "%d-%d", &from, &to); err != nil {
@@ -749,6 +776,88 @@ func TestLinkedCoresAtRandom(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { playAtRandom(t, seed) })
 		})
 	}
+}
+
+// ending is how things stay from some time within the 6 minutes after the alert
+// was made, which leaves the time for a check to be missed twice and for another
+// try. It sets the paths, and returns the cores that are to get the alert to
+// every device that wants it: if either has the alert, each such device must have
+// it in the end.
+type ending struct {
+	name string
+	set  func(p *pair, r *rand.Rand) (by []*linkedCore)
+}
+
+var endings = []ending{
+	// Either core reaches every device.
+	{"all is up", func(p *pair, _ *rand.Rand) []*linkedCore {
+		p.setCut(false)
+		p.set(0, mode{}, everyDevice...)
+		p.set(1, mode{}, everyDevice...)
+		return p.cores[:]
+	}},
+	// Each device is reached by one of the cores, which the other has to ask.
+	{"joined, with one path to each device", func(p *pair, r *rand.Rand) []*linkedCore {
+		p.setCut(false)
+		for _, d := range everyDevice {
+			up := r.IntN(2)
+			p.set(up, mode{}, d)
+			p.set(1-up, downMode(r), d)
+		}
+		return p.cores[:]
+	}},
+	// All go through one of the cores, whichever has the alert.
+	{"joined, with the paths of one core", func(p *pair, r *rand.Rand) []*linkedCore {
+		p.setCut(false)
+		up := r.IntN(2)
+		p.set(up, mode{}, everyDevice...)
+		p.set(1-up, downMode(r), everyDevice...)
+		return p.cores[:]
+	}},
+	// Both run, and only the one with the paths can do it: it has to have the
+	// alert by now, its own or a copy.
+	{"cut, with the paths of one core", func(p *pair, r *rand.Rand) []*linkedCore {
+		p.setCut(true)
+		up := r.IntN(2)
+		p.set(up, mode{}, everyDevice...)
+		p.set(1-up, downMode(r), everyDevice...)
+		return p.cores[up : up+1]
+	}},
+	// The other core has died.
+	{"one core left", func(p *pair, r *rand.Rand) []*linkedCore {
+		up := r.IntN(2)
+		p.cores[1-up].die()
+		p.set(up, mode{}, everyDevice...)
+		return p.cores[up : up+1]
+	}},
+}
+
+var everyDevice = []string{"phone", "tablet", "watch"}
+
+// downMode is a push service that can't be reached: that fails at once, or is
+// waited for.
+func downMode(r *rand.Rand) mode {
+	return mode{down: true, takes: time.Duration(r.IntN(2)) * 10 * time.Second}
+}
+
+// die stops c for good.
+func (c *linkedCore) die() {
+	c.p.setCut(true)
+	c.halt()
+	c.apply.Lock() // for good: no call comes in any more
+	c.Close()
+	c.p.note("core %d dies", c.at+1)
+}
+
+// answersFor reports whether c has the alert, and so is to push it to all that
+// don't have it. An older core doesn't name the devices that its own record is
+// left for: once one has it, no other core can tell that another hasn't.
+func (c *linkedCore) answersFor(id string) bool {
+	if _, ok := c.store.own(id); ok {
+		return true
+	}
+	held, ok := c.store.copyWith(id)
+	return ok && (held.Left != nil || held.Notification.Reason == ReasonPending)
 }
 
 func playAtRandom(t *testing.T, seed uint64) {
@@ -769,13 +878,31 @@ func playAtRandom(t *testing.T, seed uint64) {
 			}
 		}
 	}
-	all := []string{"phone", "tablet", "watch"}
+	all := everyDevice
+	// In a third of the games little gets through before the end, so that it is for
+	// what is kept until then to have the alert arrive. In another third one core
+	// is older, and about one push in four gets through, so that it often counts
+	// some of the devices, and not all.
+	kind := r.IntN(3)
+	hard, older := kind == 1, kind == 2
+	if older {
+		old := r.IntN(2)
+		p.cores[old].older = true
+		p.note("core %d is of an older release", old+1)
+	}
 	randomMode := func() mode {
-		return mode{down: r.IntN(5) < 3, takes: []time.Duration{0, 0, time.Second, 7 * time.Second}[r.IntN(4)]}
+		down := r.IntN(5) < 3
+		if hard {
+			down = r.IntN(12) > 0
+		}
+		if older {
+			down = r.IntN(4) > 0
+		}
+		return mode{down: down, takes: []time.Duration{0, 0, time.Second, 7 * time.Second}[r.IntN(4)]}
 	}
 	for core := range 2 {
 		for _, d := range all {
-			if r.IntN(2) == 0 {
+			if hard || older || r.IntN(2) == 0 {
 				p.set(core, randomMode(), d)
 			}
 		}
@@ -799,6 +926,9 @@ func playAtRandom(t *testing.T, seed uint64) {
 		case 6, 7:
 			p.cores[core].restart()
 		case 8:
+			if hard {
+				break // or each core would soon have one of its own
+			}
 			p.note("core %d is sent it again", core+1)
 			p.cores[core].sendAside(Input{ID: "a", Title: "x"})
 		case 9:
@@ -815,18 +945,17 @@ func playAtRandom(t *testing.T, seed uint64) {
 		synctest.Wait()
 		check()
 	}
-	p.setCut(false)
-	for core := range 2 {
-		p.set(core, mode{}, all...)
-	}
+	end := endings[r.IntN(len(endings))]
+	p.note("the end: %s", end.name)
+	must := slices.ContainsFunc(end.set(p, r), func(c *linkedCore) bool { return c.answersFor("a") })
 	for range 30 {
 		time.Sleep(30 * time.Second)
 		synctest.Wait()
 		check()
 	}
 	for _, d := range all {
-		if !out[d] && !p.has(d) {
-			t.Errorf("%s never got the alert", d)
+		if must && !out[d] && !p.has(d) {
+			t.Errorf("%s never got the alert, though %s", d, end.name)
 		}
 	}
 	for at, n := range p.got {
@@ -837,11 +966,14 @@ func playAtRandom(t *testing.T, seed uint64) {
 	// One that no longer wants it may have had it just as a core stopped, and
 	// isn't counted then. Any other is asked for again.
 	first, _ := p.cores[0].store.own("a")
-	if _, ok := p.cores[1].store.own("a"); !ok && len(out) == 0 && first.Delivered != p.reached() {
+	if _, ok := p.cores[1].store.own("a"); !ok && len(out) == 0 && !p.cut && !p.older() && first.Delivered != p.reached() {
 		t.Errorf("in the end its record says %d have it, and %d do", first.Delivered, p.reached())
 	}
 	for _, c := range p.cores {
 		for _, n := range c.store.List() {
+			if p.cut && (c.ctx.Err() != nil || n.Core != c.core) {
+				continue // it can't know
+			}
 			if n.Reason == ReasonPending || c.underWay() != 0 {
 				t.Errorf("core %d isn't done with %+v", c.at+1, n)
 			}
