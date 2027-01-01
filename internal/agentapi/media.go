@@ -67,7 +67,7 @@ type MediaProblem struct {
 // NotMedia is the problem of the file at p, called name in its sentence, when
 // it is none of the kinds Nearhost shows.
 func NotMedia(p, name string) MediaProblem {
-	return MediaProblem{Path: p, Code: report.AgentNotMedia, Why: safetext.Line(name) + " isn't an image, video or audio file Nearhost shows. " +
+	return MediaProblem{Path: p, Code: report.AgentNotMedia, Why: safetext.Visible(name) + " isn't an image, video or audio file Nearhost shows. " +
 		"Images can be PNG, JPEG, GIF, WebP, AVIF or SVG; video MP4 or WebM; audio MP3, M4A or WAV."}
 }
 

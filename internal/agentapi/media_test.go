@@ -936,7 +936,7 @@ func TestMediaTitleShowsHiddenCharacters(t *testing.T) {
 // A file name can hold what a terminal acts on, and is named without it.
 func TestMediaNamesAreSafeInErrors(t *testing.T) {
 	const odd = "a\x1b[2J\nb"
-	if got := NotMedia("/srv/"+odd+".txt", odd+".txt").Why; !strings.HasPrefix(got, "a[2J b.txt isn't an image") {
+	if got := NotMedia("/srv/"+odd+".txt", odd+".txt").Why; !strings.HasPrefix(got, "a<U+001B>[2J<U+000A>b.txt isn't an image") {
 		t.Errorf("NotMedia: %q", got)
 	}
 	bad := &MediaProblems{Files: []MediaProblem{{Path: odd, Code: report.AgentMediaNotThere, Why: odd + " isn't there."}}}

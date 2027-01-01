@@ -86,13 +86,13 @@ func TestResolveMediaLocal(t *testing.T) {
 func TestResolveMediaFollowsLinks(t *testing.T) {
 	s := localShower(t)
 	dir := realDir(t, t.TempDir())
-	for _, name := range []string{"id_rsa", "real.jpg", ".secret.png"} {
+	for _, name := range []string{"id_rsa", "real.jpg", ".sec\u200bret.png"} {
 		writeFile(t, filepath.Join(dir, name), "x")
 	}
 	key, pic, secret := filepath.Join(dir, "x.png"), filepath.Join(dir, "y.png"), filepath.Join(dir, "z.png")
 	testutil.Symlink(t, filepath.Join(dir, "id_rsa"), key)
 	testutil.Symlink(t, filepath.Join(dir, "real.jpg"), pic)
-	testutil.Symlink(t, filepath.Join(dir, ".secret.png"), secret)
+	testutil.Symlink(t, filepath.Join(dir, ".sec\u200bret.png"), secret)
 
 	got, err := s.ResolveMedia(context.Background(), config.LocalServer, askedPaths(pic))
 	if err != nil {
@@ -111,7 +111,7 @@ func TestResolveMediaFollowsLinks(t *testing.T) {
 	if want := agentapi.NotMedia(key, "x.png"); bad[0] != want {
 		t.Errorf("the key: %+v, want %+v", bad[0], want)
 	}
-	if b := bad[1]; b.Path != secret || b.Code != report.AgentNotMedia || !strings.Contains(b.Why, "dot") {
+	if b := bad[1]; b.Path != secret || b.Code != report.AgentNotMedia || b.Why != "z.png leads to .sec<U+200B>ret.png, which is a dotfile, which Nearhost doesn't show." {
 		t.Errorf("a link to a dotfile: %+v", b)
 	}
 }
@@ -174,8 +174,11 @@ func TestResolveMediaTellsFilesOfOneNameApart(t *testing.T) {
 		{Path: "/srv/one/.x.png", Given: "/srv/one/.x.png"},
 		{Path: "/srv/two/.x.png", Given: "/srv/two/.x.png"},
 		// They read the same once made safe to print.
-		{Path: "/srv/one/y.png", Given: "/srv/one/y.png"},
-		{Path: "/srv/two/y\u200b.png", Given: "/srv/two/y\u200b.png"},
+		{Path: "/srv/one/y z.png", Given: "/srv/one/y z.png"},
+		{Path: "/srv/t\u3164wo/y  z.png", Given: "/srv/t\u3164wo/y  z.png"},
+		// What doesn't show is a code, which tells these apart.
+		{Path: "/srv/one/w.png", Given: "/srv/one/w.png"},
+		{Path: "/srv/two/w\u200b.png", Given: "/srv/two/w\u200b.png"},
 	}
 	_, err := s.ResolveMedia(context.Background(), "mini", asked)
 	var got []string
@@ -190,8 +193,10 @@ func TestResolveMediaTellsFilesOfOneNameApart(t *testing.T) {
 		`C:\b\notes.txt: C:\b\notes.txt isn't an image, video or audio file Nearhost shows.`,
 		"/srv/one/.x.png: /srv/one/.x.png is a dotfile, which Nearhost doesn't show.",
 		"/srv/two/.x.png: /srv/two/.x.png is a dotfile, which Nearhost doesn't show.",
-		"/srv/one/y.png: /srv/one/y.png isn't there.",
-		"/srv/two/y\u200b.png: /srv/two/y.png isn't there.",
+		"/srv/one/y z.png: /srv/one/y z.png isn't there.",
+		"/srv/t\u3164wo/y  z.png: /srv/t<U+3164>wo/y z.png isn't there.",
+		"/srv/one/w.png: w.png isn't there.",
+		"/srv/two/w\u200b.png: w<U+200B>.png isn't there.",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("problems\n%q\nwant\n%q", got, want)
