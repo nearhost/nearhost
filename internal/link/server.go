@@ -102,6 +102,7 @@ type Service struct {
 
 	// What the loop goes by (see sync.go).
 	machines func(context.Context) ([]Machine, error) // from Start; nil before it
+	first    *firstList                               // nil until a push waits for it
 	came     int                                      // how many records the other core has sent singly
 	applied  int                                      // what came was when its State last applied was asked for
 	failedOn string                                   // the digest it gave last, if what it then sent wasn't that or could not be applied

@@ -450,6 +450,55 @@ func TestReadOnTheOtherCoreIsPublished(t *testing.T) {
 	}
 }
 
+// The list and the stream give a request of the other core's with that core's
+// address, and say which machine it is from.
+func TestNotificationsOfTheOtherCore(t *testing.T) {
+	hub := control.NewHub()
+	p := link.Peer{Core: "c", Machine: "mini", URL: "https://nearhost.mini.example.dev:6327", Token: "s3cret"}
+	notes := linkedNotes(t, p, hub)
+	runDir := testutil.TempDir(t, "nh")
+	srv, err := control.Listen(control.SocketPath(runDir), infoCore{}, hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Close() })
+	client, err := control.Dial(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, _, err := client.Events(t.Context(), hub.Seq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := notify.Shared{Notification: notify.Notification{
+		ID: "a", Title: "A request", Link: "/approve/a1", Approval: "a1", Priority: notify.High, Core: p.Core,
+		Source: notify.Source{Kind: notify.FromNearhost, Name: "mini"}, Created: time.Now(),
+	}}
+	if err := notes.ApplyPeer(p.Core, []notify.Shared{theirs}, "digest"); err != nil {
+		t.Fatal(err)
+	}
+	want := func(what string, n notify.Seen) {
+		t.Helper()
+		if n.ID != "a" || n.Link != p.URL+"/approve/a1" || n.Approval != "" || n.From != "mini" {
+			t.Errorf("%s = %+v", what, n)
+		}
+	}
+	select {
+	case e := <-stream:
+		if e.Kind != control.KindNotification || e.Notification == nil {
+			t.Fatalf("published %+v", e)
+		}
+		want("published", *e.Notification)
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing was published")
+	}
+	list := (&coreOps{notes: notes}).Notifications()
+	if len(list) != 1 {
+		t.Fatalf("listed %+v", list)
+	}
+	want("listed", list[0])
+}
+
 // The link answers before the API does and until after it. Between the two the
 // API refuses what it takes for no credential, which the other core would take
 // for a link that has ended.

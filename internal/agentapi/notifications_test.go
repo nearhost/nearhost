@@ -36,7 +36,7 @@ func testNotifications(t *testing.T, dir string) (*notify.Store, *notify.Service
 		Paired:    func() ([]string, error) { return nil, nil },
 		Networked: func() bool { return false },
 		Core:      "k3f9q2",
-		Publish:   func(notify.Notification) {},
+		Publish:   func(notify.Seen) {},
 		Now:       time.Now,
 	})
 	t.Cleanup(service.Close)

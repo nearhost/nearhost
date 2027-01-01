@@ -189,6 +189,10 @@ func TakesLink(link string) bool {
 	return utf8.RuneCountInString(link) <= maxLink && goodLink(link)
 }
 
+// OpensLink reports whether link is one a client may open. It can be longer than
+// what TakesLink allows a sender, with a core's address in front: see SeenFrom.
+func OpensLink(link string) bool { return goodLink(strings.TrimSpace(link)) }
+
 // goodLink reports whether link is safe to open from a notification: an http
 // or https address with a host and no user, or a path in the app. The host
 // must be ASCII once percent-decoded, so that a look-alike is not opened; its
@@ -206,6 +210,9 @@ func goodLink(link string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil &&
 		!strings.ContainsFunc(u.Host, func(r rune) bool { return r > unicode.MaxASCII })
 }
+
+// isPath reports whether link is a path in the app that is safe to open.
+func isPath(link string) bool { return strings.HasPrefix(link, "/") && goodLink(link) }
 
 // cut returns s in at most n characters, the last being "…" when some had to
 // go.

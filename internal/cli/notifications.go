@@ -146,11 +146,12 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 		// A hub never waits for a client: one that reads too slowly loses
 		// what waits for it and is sent a reset. It needs no server either,
 		// so this is safe while the core stops.
-		Publish: func(n notify.Notification) {
+		Publish: func(n notify.Seen) {
 			hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &n})
 		},
-		Read: func(ids []string) { hub.Publish(control.Envelope{Kind: control.KindRead, IDs: ids}) },
-		Now:  time.Now,
+		Other: func() (notify.OtherCore, bool) { return notes.link.OtherCore() },
+		Read:  func(ids []string) { hub.Publish(control.Envelope{Kind: control.KindRead, IDs: ids}) },
+		Now:   time.Now,
 	})
 	notes = &notifications{
 		Service: svc, history: history, push: push, tokens: notify.OpenTokens(tokensPath, time.Now),
@@ -164,8 +165,8 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 	return notes, problem, nil
 }
 
-// Notifications is the history, newest first.
-func (o *coreOps) Notifications() []notify.Notification { return o.notes.history.List() }
+// Notifications is the history as this core's clients see it, newest first.
+func (o *coreOps) Notifications() []notify.Seen { return o.notes.List() }
 
 // MarkNotificationsRead marks the notifications with ids as read, or every
 // one when ids is nil, and returns those that were unread. An error means

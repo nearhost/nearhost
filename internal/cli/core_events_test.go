@@ -470,7 +470,7 @@ func (c *changesWorld) run(sha string) *changesRun {
 		Store: store, Push: c.pushFile(), Pusher: c, Core: "k3f9q2", Now: w.clock.now,
 		Paired:    func() ([]string, error) { return []string{"phone"}, nil },
 		Networked: c.networked.Load,
-		Publish:   func(notify.Notification) {},
+		Publish:   func(notify.Seen) {},
 	})
 	w.e.send, w.e.end, w.e.latest = svc.SendOwn, svc.End, store.Latest
 	r := &changesRun{eventsWorld: w, store: store, close: sync.OnceFunc(func() { w.stop(); svc.Close() })}
@@ -635,7 +635,7 @@ func TestAnsweredRequestIsPushedNoMore(t *testing.T) {
 		Store: history, Push: push, Pusher: pusher, Core: "k3f9q2", Now: time.Now,
 		Paired:    func() ([]string, error) { return []string{"phone"}, nil },
 		Networked: func() bool { return true },
-		Publish:   func(notify.Notification) {},
+		Publish:   func(notify.Seen) {},
 	})
 	t.Cleanup(svc.Close)
 	queue := newApprovals(control.NewHub(), time.Now)
@@ -1012,7 +1012,7 @@ func TestEventsAfterARestartFromTheFile(t *testing.T) {
 			Pusher: new(pushes), Core: "k3f9q2", Now: w.clock.now,
 			Paired:    func() ([]string, error) { return nil, nil },
 			Networked: func() bool { return false },
-			Publish:   func(notify.Notification) {},
+			Publish:   func(notify.Seen) {},
 		})
 		send := w.e.send
 		w.e.send = func(n notify.Notification) { send(n); svc.SendOwn(n) }
@@ -1205,7 +1205,7 @@ func TestOwnNotificationsThroughTheService(t *testing.T) {
 		Store: history, Push: push, Pusher: made, Core: "k3f9q2", Now: w.clock.now,
 		Paired:    func() ([]string, error) { return []string{"phone", "tablet"}, nil },
 		Networked: func() bool { return true },
-		Publish:   func(n notify.Notification) { settled <- n },
+		Publish:   func(n notify.Seen) { settled <- n.Notification },
 	})
 	late := false
 	w.e.send = func(n notify.Notification) {

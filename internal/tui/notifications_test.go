@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,15 +19,15 @@ import (
 var notesNow = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 
 // note is a notification made ago before notesNow, from ci on laptop.
-func note(id, title string, ago time.Duration) notify.Notification {
-	return notify.Notification{
+func note(id, title string, ago time.Duration) notify.Seen {
+	return notify.Seen{Notification: notify.Notification{
 		ID: id, Title: title, App: "ci", Priority: notify.Normal,
 		Source: notify.Source{Kind: notify.FromMachine, Name: "laptop"}, Created: notesNow.Add(-ago),
-	}
+	}}
 }
 
 // inboxOf is a listed inbox of ns, which are newest first.
-func inboxOf(ns ...notify.Notification) Inbox {
+func inboxOf(ns ...notify.Seen) Inbox {
 	in := Inbox{Listed: true, Notifications: ns}
 	for _, n := range ns {
 		if !n.Read {
@@ -36,7 +38,7 @@ func inboxOf(ns ...notify.Notification) Inbox {
 }
 
 // notesModel is a 100×30 model, its proxy up, whose core lists ns.
-func notesModel(t *testing.T, ns ...notify.Notification) (*Model, *fakeBackend) {
+func notesModel(t *testing.T, ns ...notify.Seen) (*Model, *fakeBackend) {
 	t.Helper()
 	f := newFake(t, sampleConfig())
 	f.inbox = inboxOf(ns...)
@@ -285,7 +287,7 @@ func TestNotificationsSelectionStaysWithItsNotification(t *testing.T) {
 }
 
 func TestNotificationsScrollToTheSelection(t *testing.T) {
-	var ns []notify.Notification
+	var ns []notify.Seen
 	for i := range 40 {
 		n := note(fmt.Sprint(i), fmt.Sprintf("number %02d", i), time.Duration(i)*time.Minute)
 		n.Body = "▸ not a selection ▌"
@@ -340,7 +342,7 @@ func TestNotificationsNotifiesTheTerminalOfHighOnes(t *testing.T) {
 	low := note("2", "Low", 0)
 	low.Priority = notify.Low
 	for name, tc := range map[string]struct {
-		n    notify.Notification
+		n    notify.Seen
 		off  bool
 		want []string
 	}{
@@ -445,8 +447,8 @@ func TestNotificationsHelpFitsTheSmallestWindow(t *testing.T) {
 }
 
 // linked are n notifications, each with a link and a body.
-func linked(n int) []notify.Notification {
-	var ns []notify.Notification
+func linked(n int) []notify.Seen {
+	var ns []notify.Seen
 	for i := range n {
 		x := note(fmt.Sprint(i), fmt.Sprintf("number %02d", i), time.Duration(i)*time.Minute)
 		x.Link, x.Body = fmt.Sprintf("https://ci.example/%02d", i), "The body."
@@ -634,4 +636,93 @@ func TestNotificationsOpenFromRoutesAndTheFirstRunScreen(t *testing.T) {
 	wantScreen(t, m, "N notifications")
 	press(m, "N")
 	wantScreen(t, m, "No notifications yet.")
+}
+
+// One of the other core's says which machine it is from, in the list and the
+// whole of it, and opens there as any external link does.
+func TestNotificationsFromTheOtherCore(t *testing.T) {
+	const address = "https://nearhost.mini.example.dev:6327/approve/a1"
+	n := note("1", "A request waits", 2*time.Minute)
+	n.From, n.Link, n.Priority = "mini", address, notify.High
+	m, f := notesModel(t, n, note("2", "Build passed", time.Hour))
+	f.webPort = 0 // this core's page isn't what opens
+	press(m, "N")
+	wantRow(t, m, "ci on laptop · from mini · 2m · High")
+	wantRow(t, m, "ci on laptop · 1h")
+	run(m, press(m, "enter"))
+	wantOpened(t, f, address)
+	press(m, "space")
+	wantRow(t, m, "ci on laptop · from mini · 2m · High")
+	run(m, press(m, "enter"))
+	wantOpened(t, f, address, address)
+}
+
+// A core's address can take a path past what a sender's link may have.
+func TestNotificationsOpenALongLinkOfTheOtherCore(t *testing.T) {
+	n := note("1", "A document", time.Minute)
+	n.From, n.Link = "mini", "https://nearhost.mini.example.dev:6327/"+strings.Repeat("x", 2047)
+	m, f := notesModel(t, n)
+	press(m, "N")
+	run(m, press(m, "enter"))
+	wantOpened(t, f, n.Link)
+}
+
+// Names too long for the line are cut, and neither takes the whole of it.
+func TestNotificationsFromLongNames(t *testing.T) {
+	long := strings.Repeat("a-long-name-", 20)
+	for _, c := range []struct{ app, from, want string }{
+		{"ci", "mini", "ci on laptop · from mini · 1m · High"},
+		{long, "mini", "… · from mini · 1m · High"},
+		{"ci", long, "ci on laptop · from a-long-name-"},
+		{long, long, " · from a-long-name-"},
+		{"ci", "mini\x1b[2J\nx", "ci on laptop · from mini"},
+	} {
+		n := note("1", "Look", time.Minute)
+		n.App, n.From, n.Priority = c.app, c.from, notify.High
+		m, _ := notesModel(t, n)
+		press(m, "N")
+		f := m.form.(*notificationsForm)
+		for _, width := range []int{20, 40, 72} {
+			line := f.about(n, width)
+			if got := ansi.StringWidth(line); got > width {
+				t.Errorf("%.9s from %.9s takes %d of %d cells: %q", c.app, c.from, got, width, line)
+			}
+			if !strings.HasSuffix(ansi.Strip(line), " · 1m · High") {
+				t.Errorf("the age is cut from %q", line)
+			}
+		}
+		if line := ansi.Strip(f.about(n, 72)); !strings.Contains(line, c.want) || strings.ContainsAny(line, "\x1b\n") {
+			t.Errorf("the line is %q, want %q in it", line, c.want)
+		}
+	}
+}
+
+// However odd the link that the other core gave, nothing that the interface opens
+// for its notification is on this core's page.
+func TestNotificationsOfTheOtherCoreNeverOpenHere(t *testing.T) {
+	const mini = "https://nearhost.mini.example.dev:6327"
+	s := notify.New(notify.Options{
+		Store: notify.OpenStore(filepath.Join(t.TempDir(), "notifications.json"), time.Now), Core: "core-leto",
+		Other: func() (notify.OtherCore, bool) {
+			return notify.OtherCore{Core: "core-mini", Machine: "mini", URL: mini}, true
+		},
+	})
+	t.Cleanup(s.Close)
+	opens := map[string]string{ // and no other does
+		"/approve/x": mini + "/approve/x", " /approve/x": mini + "/approve/x", "\t/approve/x": mini + "/approve/x",
+		"\n/approve/x": mini + "/approve/x", "\r/approve/x": mini + "/approve/x", "\u00a0/approve/x": mini + "/approve/x",
+		"/approve/x ": mini + "/approve/x", "/approve/x\n": mini + "/approve/x",
+		"HtTpS://ci.example.dev/1": "HtTpS://ci.example.dev/1", " https://ci.example.dev/1": "https://ci.example.dev/1",
+	}
+	links := slices.Collect(maps.Keys(opens))
+	links = append(links, "\x00/approve/x", "\u200b/approve/x", "\ufeff/approve/x", "/app\trove/x", "//hera.example.dev/x", " //hera.example.dev/x",
+		"/\\hera.example.dev/x", "\\/hera.example.dev/x", "./x", "?q", "#f", "x", "https:/approve/x", "https:///approve/x", "JavaScript:alert(1)", "FILE:///x", "")
+	for _, link := range links {
+		n := note("1", "Look", time.Minute)
+		n.Core, n.Link = "core-mini", link
+		to, page, ok := linkTarget(s.SeenFrom(n.Notification, "core-leto").Link)
+		if page || ok != (opens[link] != "") || ok && to != opens[link] {
+			t.Errorf("%q opens %q, on this core's page %v, %v; want %q", link, to, page, ok, opens[link])
+		}
+	}
 }

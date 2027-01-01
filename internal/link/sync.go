@@ -583,7 +583,56 @@ func (s *Service) ownMachines(ctx context.Context) []Machine {
 	if list := s.own.Load(); list != nil {
 		return *list
 	}
+	s.listing.Lock()
+	defer s.listing.Unlock()
+	if list := s.own.Load(); list != nil {
+		return *list // they were listed while this waited
+	}
 	return s.listMachines(ctx)
+}
+
+// listWithin is how long a push waits for the machines to be listed.
+const listWithin = 2 * time.Second
+
+// firstList is the first listing of the machines, as pushes wait for it.
+type firstList struct {
+	done  chan struct{}
+	until time.Time // when they wait no more
+}
+
+// machinesSoon is ownMachines for a push. It gives up when ctx ends, and once
+// listWithin has passed since a push first waited, so that one which needs them
+// twice waits no longer. The listing goes on, for later ones. ok is false while
+// they aren't known.
+func (s *Service) machinesSoon(ctx context.Context) (list []Machine, ok bool) {
+	if list := s.own.Load(); list != nil {
+		return *list, true
+	}
+	s.mu.Lock()
+	first := s.first
+	if first == nil && s.machines != nil && s.running.Err() == nil {
+		first = &firstList{done: make(chan struct{}), until: time.Now().Add(listWithin)}
+		s.first = first
+		s.under.Go(func() {
+			defer close(first.done)
+			s.ownMachines(s.running)
+		})
+	}
+	s.mu.Unlock()
+	if first == nil {
+		return nil, false
+	}
+	wait := time.NewTimer(time.Until(first.until))
+	defer wait.Stop()
+	select {
+	case <-first.done:
+	case <-wait.C:
+	case <-ctx.Done():
+	}
+	if list := s.own.Load(); list != nil {
+		return *list, true
+	}
+	return nil, false
 }
 
 // refreshMachines lists the machines anew if the config has changed or the list
@@ -593,6 +642,8 @@ func (s *Service) refreshMachines(ctx context.Context) {
 	age := s.o.Now().Sub(s.listedAt)
 	s.listing.Unlock()
 	if s.stale.Load() || age < 0 || age >= machinesEvery {
+		s.listing.Lock()
+		defer s.listing.Unlock()
 		s.listMachines(ctx)
 	}
 }
@@ -600,10 +651,9 @@ func (s *Service) refreshMachines(ctx context.Context) {
 // listMachines lists the machines anew. It asks ssh about each server, which
 // takes a while, so it is done for each change of the config, and otherwise
 // only every machinesEvery, also while some of the keys can't be had. An error
-// then leaves the list as it was: names would change for the while.
+// then leaves the list as it was: names would change for the while. The caller
+// holds s.listing.
 func (s *Service) listMachines(ctx context.Context) []Machine {
-	s.listing.Lock()
-	defer s.listing.Unlock()
 	s.mu.Lock()
 	machines := s.machines
 	s.mu.Unlock()
@@ -626,7 +676,20 @@ func (s *Service) listMachines(ctx context.Context) []Machine {
 
 // names translates between this core's names and those of p.
 func (s *Service) names(ctx context.Context, p Peer) Names {
-	own := s.ownMachines(ctx)
+	return s.namesOf(s.ownMachines(ctx), p)
+}
+
+// namesSoon is names for a push, and false while this core's machines aren't
+// known: see machinesSoon.
+func (s *Service) namesSoon(ctx context.Context, p Peer) (names Names, ok bool) {
+	own, ok := s.machinesSoon(ctx)
+	if !ok {
+		return Names{}, false
+	}
+	return s.namesOf(own, p), true
+}
+
+func (s *Service) namesOf(own []Machine, p Peer) Names {
 	return NewNames(own, p.Machines, s.host(own), p.Machine)
 }
 
@@ -647,6 +710,31 @@ func (s *Service) host(own []Machine) string {
 		return own[0].Name
 	}
 	return ""
+}
+
+// OtherCore is the other core as showing a notification takes it, and false when
+// there is none or the link can't be read.
+func (s *Service) OtherCore() (notify.OtherCore, bool) {
+	p, linked, err := s.o.File.Peer()
+	if err != nil || !linked {
+		return notify.OtherCore{}, false
+	}
+	return notify.OtherCore{
+		Core: p.Core, Machine: p.Machine, URL: p.URL,
+		Self: func() (machine, url string) {
+			self, err := s.o.Self()
+			if err != nil {
+				return "", ""
+			}
+			return machineName(self.Machine, self.URL), self.URL
+		},
+		ToTheirs: func(src notify.Source) notify.Source {
+			if names, ok := s.namesSoon(s.running, p); ok {
+				return names.ToTheirs(src)
+			}
+			return src
+		},
+	}, true
 }
 
 // KeysDiffer reports whether p, the other core, has another push key than this

@@ -46,7 +46,7 @@ func setSenders(t *testing.T) *senders {
 		Pusher:    noPush{},
 		Paired:    func() ([]string, error) { return nil, nil },
 		Networked: func() bool { return false },
-		Publish:   func(notify.Notification) {},
+		Publish:   func(notify.Seen) {},
 		Now:       time.Now,
 	})
 	t.Cleanup(s.Close)

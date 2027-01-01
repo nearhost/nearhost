@@ -25,8 +25,9 @@ import (
 // them.
 type sharedFakes struct {
 	paired    []string
-	pushes    []string        // each as "device id", of those taken
-	ended     map[string]bool // the endpoints of subscriptions that have ended
+	pushes    []string              // each as "device id", of those taken
+	ended     map[string]bool       // the endpoints of subscriptions that have ended
+	shown     []notify.Notification // what each of pushes was
 	published []notify.Notification
 	read      []string
 	machines  []Machine
@@ -54,11 +55,11 @@ func (k *testCore) openShared(c *testCores, core string) {
 	k.tokens = notify.OpenTokens(k.tokensPath(), now)
 	k.notes = notify.New(notify.Options{
 		Store: k.store, Push: k.push, Pusher: fakePush{k}, Paired: k.pairedIDs, Networked: func() bool { return true },
-		Core: core, Now: now,
-		Publish: func(n notify.Notification) {
+		Core: core, Now: now, Other: func() (notify.OtherCore, bool) { return k.s.OtherCore() },
+		Publish: func(n notify.Seen) {
 			k.mu.Lock()
 			defer k.mu.Unlock()
-			k.shared.published = append(k.shared.published, n)
+			k.shared.published = append(k.shared.published, n.Notification)
 		},
 		Read: func(ids []string) {
 			k.mu.Lock()
@@ -102,6 +103,7 @@ func (p fakePush) Push(ctx context.Context, sub notify.Subscription, n notify.No
 		return notify.Gone, errors.New("gone")
 	}
 	p.k.shared.pushes = append(p.k.shared.pushes, device+" "+n.ID)
+	p.k.shared.shown = append(p.k.shared.shown, n)
 	return notify.Took, nil
 }
 

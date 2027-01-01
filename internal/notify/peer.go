@@ -9,6 +9,8 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/nearhost/nearhost/internal/safetext"
@@ -493,7 +495,7 @@ func CleanCopy(n Notification) (Notification, error) {
 	if n.Delivered > 0 {
 		n.Reason = ReasonDelivered
 	}
-	if !TakesLink(n.Link) {
+	if n.Link = strings.TrimSpace(n.Link); !TakesLink(n.Link) {
 		n.Link = ""
 	}
 	return n, nil
@@ -616,6 +618,7 @@ func (s *Service) publishChanges(was []listed, changed []Notification) {
 		earlier[l.kept] = l
 	}
 	var read []string
+	other := sync.OnceValues(s.other) // not once for each
 	for _, l := range slices.Backward(s.o.Store.asListed()) {
 		old, known := earlier[l.kept]
 		renamed := known && old.ID != l.ID
@@ -626,7 +629,7 @@ func (s *Service) publishChanges(was []listed, changed []Notification) {
 			read = append(read, l.ID)
 			continue
 		}
-		s.o.Publish(l.Notification)
+		s.o.Publish(s.seenFrom(l.Notification, s.o.Core, other))
 	}
 	if len(read) > 0 {
 		slices.Reverse(read)

@@ -53,8 +53,8 @@ type Envelope struct {
 	// Notification is set for kind notification. Of those with one source,
 	// app and key, the newest by Created is the one that counts, whatever
 	// order they come in.
-	Notification *notify.Notification `json:"notification,omitempty"`
-	IDs          []string             `json:"ids,omitempty"` // kind read: those that were unread
+	Notification *notify.Seen `json:"notification,omitempty"`
+	IDs          []string     `json:"ids,omitempty"` // kind read: those that were unread
 }
 
 // Shown is a document or a collection of media shown without asking. Doc is

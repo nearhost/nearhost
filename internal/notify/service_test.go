@@ -31,6 +31,7 @@ type fakePusher struct {
 
 	mu     sync.Mutex
 	pushes []sentPush
+	shown  []Notification // what each of them was
 	answer func(ctx context.Context, device string, try int) (Outcome, error)
 }
 
@@ -46,6 +47,7 @@ func (p *fakePusher) Push(ctx context.Context, sub Subscription, n Notification)
 		}
 	}
 	p.pushes = append(p.pushes, sentPush{device, n.ID, time.Since(p.began)})
+	p.shown = append(p.shown, n)
 	answer := p.answer
 	p.mu.Unlock()
 	if answer == nil {
@@ -97,6 +99,7 @@ type world struct {
 	published []Notification
 	read      []string // what Read was given
 	onPublish func(Notification)
+	other     func() (OtherCore, bool) // of Options; set it before open
 }
 
 // newWorld returns a service with devices paired and subscribed. It must be
@@ -125,7 +128,7 @@ func (w *world) open() {
 	w.store = OpenStore(w.storePath, time.Now)
 	w.push = OpenPushStore(w.pushPath, time.Now)
 	w.Service = New(Options{
-		Store: w.store, Push: w.push, Pusher: w.pusher, Core: w.core, Now: time.Now,
+		Store: w.store, Push: w.push, Pusher: w.pusher, Core: w.core, Now: time.Now, Other: w.other,
 		Paired: func() ([]string, error) {
 			w.mu.Lock()
 			paired, err, lookUp := slices.Clone(w.paired), w.pairedErr, w.lookUp
@@ -134,7 +137,8 @@ func (w *world) open() {
 			return paired, err
 		},
 		Networked: func() bool { return w.networked },
-		Publish: func(n Notification) {
+		Publish: func(seen Seen) {
+			n := seen.Notification
 			w.mu.Lock()
 			w.published = append(w.published, n)
 			f := w.onPublish

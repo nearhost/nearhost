@@ -169,7 +169,8 @@ func (s *Service) relay(ctx context.Context, p Peer, sub notify.Subscription, n 
 		return notify.Retry, err
 	}
 	var out pushAnswer
-	// The source keeps the name it has here, as in this core's own pushes.
+	// It goes as it is kept here. That core makes of it what the device is to
+	// see, as it may be of either.
 	err = c.Call(ctx, http.MethodPost, Prefix+"/push", pushBody{Endpoint: sub.Endpoint, Record: n}, &out)
 	s.noteCall(ctx, p, err)
 	if err != nil {
@@ -217,6 +218,9 @@ func (s *Service) servePush(w http.ResponseWriter, r *http.Request, p Peer) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), pushAnswerWithin)
 	defer cancel()
+	if names, ok := s.namesSoon(ctx, p); ok {
+		n.Source = names.ToOwn(n.Source)
+	}
 	outcome, err := s.o.Notes.PushFor(ctx, in.Endpoint, n)
 	if m, ok := report.As(err); ok && (errors.Is(err, notify.ErrNotHeld) || m.Code == report.NotifyLimited || m.Code == report.CoreNotRunning) {
 		s.refuseSend(w, err)
