@@ -38,6 +38,7 @@ func newPushMachine(t *testing.T) *pushMachine {
 		push:    filepath.Join(dir, "push.json"),
 		tokens:  filepath.Join(dir, "notify-tokens.json"),
 		devices: filepath.Join(dir, "devices.json"),
+		link:    filepath.Join(dir, "link.json"),
 	}}
 }
 

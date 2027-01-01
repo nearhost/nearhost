@@ -157,7 +157,7 @@ func (c *testCores) add(machine, certs string) *testCore {
 func (k *testCore) open(c *testCores, machine string) {
 	k.openShared(c, "core-"+machine)
 	s := New(Options{
-		File: OpenFile(k.linkPath), Core: "core-" + machine, Push: k.push, Now: c.now,
+		File: OpenFile(k.linkPath), Core: "core-" + machine, Push: k.push, Now: func() time.Time { return c.now().Add(time.Duration(k.skew.Load())) },
 		Notes: k.notes, Store: k.store, Tokens: k.tokens, Paired: k.pairedIDs,
 		Self: func() (Self, error) {
 			k.mu.Lock()

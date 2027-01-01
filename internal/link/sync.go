@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -103,7 +102,7 @@ func encodeState(st State, limit int) ([]byte, error) {
 			return body, err
 		}
 		if len(st.Records) == 0 {
-			return nil, fmt.Errorf("what is shared with the other core takes over %d MiB", limit>>20)
+			return nil, report.Errorf(report.LinkTooMuch, "Nearhost has more to share with the other core than the %d MiB that an answer holds, even without notifications.", limit>>20)
 		}
 		for over := len(body) - limit; over > 0 && len(st.Records) > 0; {
 			last := len(st.Records) - 1
@@ -370,11 +369,9 @@ func (s *Service) loop(ctx context.Context, delay time.Duration) {
 			return
 		}
 		w.ask = w.ask || due
-		if due {
-			s.mu.Lock()
-			s.look()
-			s.mu.Unlock()
-		}
+		s.mu.Lock()
+		s.look() // a call may end a sleep before a check is due
+		s.mu.Unlock()
 		var err error
 		if told, err = s.round(ctx, w, told); err != nil && ctx.Err() == nil {
 			s.failed(err)
@@ -401,7 +398,9 @@ func (s *Service) failed(err error) {
 }
 
 // round deals with w. told is the digest the other core was
-// last told, and what it returns is the one it is told now.
+// last told, and what it returns is the one it is told now. Why it is behind one
+// that answers is logged by noteStep, and why it can't say what it shares by that
+// or noteOwn, and neither is an error here.
 func (s *Service) round(ctx context.Context, w work, told string) (string, error) {
 	p, linked, err := s.o.File.Peer()
 	if err != nil || !linked {
@@ -409,6 +408,7 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	}
 	c, err := s.client(p)
 	if err != nil {
+		s.noteCall(ctx, p, err) // that is how every call to it would end
 		return told, err
 	}
 	if !w.ask && !w.changed {
@@ -417,19 +417,30 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	s.refreshMachines(ctx)
 	_, digest, err := s.state(ctx)
 	if err != nil {
-		if w.ask {
-			s.ping(ctx, c, p) // whether the other core is there is to be known all the same
+		// Whether the other core is there is to be known all the same.
+		if w.ask && s.ping(ctx, c, p) {
+			s.noteStep(p, ownLag(err), err)
+		} else {
+			s.noteOwn(p, err)
 		}
-		return told, err
+		return told, nil
 	}
 	if !w.ask && digest == told {
 		return told, nil
 	}
 	out, err := s.hello(ctx, c, p, digest)
 	if err != nil {
+		if isThere(err) && ctx.Err() == nil {
+			s.noteStep(p, lagOf(err), err)
+			return "", nil
+		}
 		return "", err
 	}
-	return digest, s.catchUp(ctx, c, p, out)
+	why, err := s.catchUp(ctx, c, p, out)
+	if ctx.Err() == nil {
+		s.noteStep(p, why, err)
+	}
+	return digest, nil
 }
 
 // still reports whether p is the core this one is linked with yet, by the same
@@ -440,17 +451,20 @@ func (s *Service) still(p Peer) bool {
 }
 
 // catchUp takes the State of p if it isn't the one that is held, as p answered
-// in says.
-func (s *Service) catchUp(ctx context.Context, c *Client, p Peer, says helloAnswer) error {
+// in says. why is why all of it isn't held then, or "" when it is.
+func (s *Service) catchUp(ctx context.Context, c *Client, p Peer, says helloAnswer) (why Lag, err error) {
 	if says.Machine != "" {
 		p.Machine = machineName(says.Machine, p.URL)
 	}
 	named := s.namedBy(ctx, p)
 	s.mu.Lock()
-	need := s.needs(p, named, says.Digest)
+	held, refused := s.holds(p, named, says.Digest), says.Digest == s.refused
 	s.mu.Unlock()
-	if !need {
-		return nil
+	switch {
+	case held:
+		return "", nil
+	case refused: // and it would be again
+		return Unusable, nil
 	}
 	long := *c
 	long.timeout = stateTimeout
@@ -459,45 +473,56 @@ func (s *Service) catchUp(ctx context.Context, c *Client, p Peer, says helloAnsw
 		came := s.came
 		s.mu.Unlock()
 		status, body, err := long.ask(ctx, http.MethodGet, Prefix+"/state", nil)
+		if err == nil && !success(status) {
+			err = long.problem(status, body)
+		}
+		if err != nil || !json.Valid(body) {
+			s.mu.Lock()
+			if s.still(p) {
+				s.failedOn = says.offer() // as in apply
+			}
+			s.mu.Unlock()
+		}
 		if err != nil {
-			return err
+			return lagOf(err), err
 		}
-		if !success(status) {
-			return long.problem(status, body)
+		if !json.Valid(body) {
+			return CutOff, nil // no core gives that: it is a proxy's, or was cut
 		}
-		if done, err := s.apply(ctx, p, body, says.Digest, came); done || err != nil {
-			return err
+		switch done, err := s.apply(ctx, p, body, says.offer(), came); {
+		case err != nil && unusable(err):
+			return Unusable, err
+		case err != nil:
+			return NotSaved, err
+		case done:
+			return "", nil
 		}
 	}
-	return nil // records keep coming; the next round asks again
+	return Busy, nil // records keep coming; the next round asks again
 }
 
-// needs reports whether the State of p with digest is to be taken: it isn't the
-// one last applied, the names it was given have changed, or a record has come
-// since, which may have been older than that State. What is held of it is in
-// three files, each with the State's digest. One that has another, or none,
-// lost its part, or the State was applied or dropped only in part. One that was
-// refused stays so. The caller holds s.mu.
-func (s *Service) needs(p Peer, named, digest string) bool {
-	if digest == s.refused {
-		return false
-	}
+// holds reports whether all of the State of p with digest is held: it is the one
+// last applied, the names it was given are the same, and no record has come since,
+// which may have been older than that State. What is held of it is in three files,
+// each with the State's digest. One that has another, or none, lost its part, or
+// the State was applied or dropped only in part. The caller holds s.mu.
+func (s *Service) holds(p Peer, named, digest string) bool {
 	// With a file that can't be read this core's own State can't be had
 	// either, which is said then.
 	push, pushErr := s.o.Push.PeerDigest()
 	tokens, tokensErr := s.o.Tokens.PeerDigest()
-	return digest != p.Digest || named != p.Named || s.came != s.applied ||
-		s.o.Store.PeerDigest() != digest || pushErr != nil || push != digest || tokensErr != nil || tokens != digest
+	return digest == p.Digest && named == p.Named && s.came == s.applied &&
+		s.o.Store.PeerDigest() == digest && pushErr == nil && push == digest && tokensErr == nil && tokens == digest
 }
 
-// apply makes body, the State of p, all that is held of it. said is the digest
-// that p gave before, which body need not have, as p may have changed since.
+// apply makes body, the State of p, all that is held of it. said is what p
+// offered before, whose digest body need not have, as p may have changed since.
 // came is s.came from before body was asked for: when a record has come since,
 // body may lack it, and done is false, with nothing changed.
 //
 // An entry in it about what is this core's own counts only if it says that a
 // record was read or pushed, or that a subscription ended.
-func (s *Service) apply(ctx context.Context, p Peer, body []byte, said string, came int) (done bool, err error) {
+func (s *Service) apply(ctx context.Context, p Peer, body []byte, said offer, came int) (done bool, err error) {
 	digest := digestOf(body)
 	st, err := decodeState(p, body)
 	p.Machines, p.PushKey = st.Machines, st.PushKey
@@ -517,8 +542,8 @@ func (s *Service) apply(ctx context.Context, p Peer, body []byte, said string, c
 	}
 	s.failedOn = said // until all of it is done
 	if err != nil {
-		if digest == said {
-			s.refused = said
+		if digest == said.digest {
+			s.refused = digest
 		}
 		return true, report.Errorf(report.LinkRefused, "Nearhost could not use what %s has to share, so it keeps what it had.", p.Machine).Because("%s", err)
 	}
@@ -549,8 +574,8 @@ func (s *Service) apply(ctx context.Context, p Peer, body []byte, said string, c
 		return true, err
 	}
 	s.applied, s.refused = came, ""
-	if digest == said {
-		s.failedOn = ""
+	if digest == said.digest {
+		s.failedOn = offer{}
 	}
 	return true, nil
 }
@@ -748,15 +773,33 @@ func (s *Service) KeysDiffer(p Peer) bool {
 }
 
 type helloBody struct {
-	Digest string `json:"digest"` // of the caller's State; "" only asks whether the core is there
+	Digest string    `json:"digest"`        // of the caller's State; "" only asks whether the core is there
+	Time   time.Time `json:"time,omitzero"` // by the caller's clock
 }
 
 type helloAnswer struct {
-	Digest  string `json:"digest"` // of the answering core's State; "" when it was given none
-	Core    string `json:"core"`
-	Machine string `json:"machine,omitempty"`
-	Run     string `json:"run,omitempty"` // as runHeader
+	Digest  string    `json:"digest"` // of the answering core's State; "" when it was given none
+	Core    string    `json:"core"`
+	Machine string    `json:"machine,omitempty"`
+	Run     string    `json:"run,omitempty"` // as runHeader
+	Time    time.Time `json:"time,omitzero"` // by the answering core's clock
 }
+
+// offer is what a core says that it has to share: the digest of its State, and
+// the run that said so.
+type offer struct{ run, digest string }
+
+func (a helloAnswer) offer() offer { return offer{run: a.Run, digest: a.Digest} }
+
+// again reports whether o is what earlier was. A core that has started again may
+// give what it couldn't before.
+func (o offer) again(earlier offer) bool {
+	return o.digest == earlier.digest && !otherRun(o.run, earlier.run)
+}
+
+// otherRun reports whether a and b are two runs of a core. One that it doesn't
+// name may be any, and is taken for the same.
+func otherRun(a, b string) bool { return a != "" && b != "" && a != b }
 
 type recordBody struct {
 	Record notify.Shared `json:"record"`
@@ -770,7 +813,8 @@ func (s *Service) serveHello(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
 		return
 	}
-	out := helloAnswer{Core: s.o.Core, Run: s.runName}
+	s.heardTime(p, in.Time)
+	out := helloAnswer{Core: s.o.Core, Run: s.runName, Time: s.o.Now().UTC()}
 	if in.Digest != "" {
 		var err error
 		if _, out.Digest, err = s.state(s.running); err != nil {
@@ -779,9 +823,14 @@ func (s *Service) serveHello(w http.ResponseWriter, r *http.Request, p Peer) {
 		}
 		named := s.namedBy(s.running, p)
 		s.mu.Lock()
-		// One that could not be applied is tried again every syncEvery, and not
-		// each time the other core says so: two that can't would never rest.
-		ask := in.Digest != s.failedOn && s.needs(p, named, in.Digest)
+		// What was asked for in vain is asked for again every syncEvery, and not
+		// each time the other core says so: two that can't have it, or whose
+		// answers are lost, would never rest.
+		said := offer{run: runOf(r), digest: in.Digest}
+		ask := !said.again(s.failedOn) && in.Digest != s.refused && !s.holds(p, named, in.Digest)
+		if ask {
+			s.failedOn = said // until all of it is had
+		}
 		s.mu.Unlock()
 		if ask {
 			s.wake(func(w *work) { w.ask = true })

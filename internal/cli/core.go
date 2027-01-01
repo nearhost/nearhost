@@ -564,6 +564,7 @@ func (c *coreBackend) Status() control.Status {
 	st.Update = c.updates.latestNewer()
 	st.Network = c.networkInfo()
 	st.Push = c.pushStatus()
+	st.Link = c.linkStatus()
 	for _, name := range serverNames(cfg) {
 		h := c.eng.ServerHealth(name)
 		st.Servers = append(st.Servers, control.ServerInfo{Name: name, State: string(h.Status), Message: h.LastError, Problem: h.Problem})

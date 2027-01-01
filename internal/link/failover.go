@@ -26,7 +26,7 @@ const missedToAdopt = 2
 const sendTimeout = 12 * time.Second
 
 // heard notes that the other core is there. The caller holds s.mu.
-func (s *Service) heard() { s.seen, s.lost, s.missed = s.o.Now(), false, 0 }
+func (s *Service) heard() { s.seen, s.lost, s.missed = s.clock(), false, 0 }
 
 // noteCall keeps whether p is there, by the outcome of a call to it. A call that
 // its caller gave up says nothing, unlike one for which p took all the time that
@@ -43,11 +43,14 @@ func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
 	case there:
 		s.heard()
 		s.disowned = false
+		s.how.answers(s.clock())
 	default:
 		s.lost = true
-		if isRefusal(err) {
-			s.disowned = isDisowned(err)
+		reason := reasonOf(err)
+		if reason == NotLinked || reason == NotKnown {
+			s.disowned = reason == NotLinked
 		}
+		s.how.fails(s.clock(), reason)
 	}
 }
 
@@ -106,13 +109,15 @@ func (s *Service) ping(ctx context.Context, c *Client, p Peer) bool {
 // answered.
 func (s *Service) hello(ctx context.Context, c *Client, p Peer, digest string) (helloAnswer, error) {
 	var out helloAnswer
-	err := c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest}, &out)
+	began := s.o.Now()
+	err := c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest, Time: began.UTC()}, &out)
+	ahead := clockAhead(out.Time, began, s.o.Now())
 	if err == nil && out.Core != p.Core {
 		err = anotherCore(p)
 	}
 	s.noteCall(ctx, p, err)
 	if err == nil {
-		s.answered(p, out.Run)
+		s.answered(p, out.Run, ahead)
 	}
 	return out, err
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/hostname"
 	"github.com/nearhost/nearhost/internal/link"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/proxy"
@@ -133,22 +134,42 @@ func (o *coreOps) JoinLink(ctx context.Context, url string) (control.LinkInfo, e
 func (o *coreOps) LinkInfo() (control.LinkInfo, error) {
 	p, seen, linked, err := o.notes.link.Other()
 	if linkFileBad(err) {
-		return control.LinkInfo{Problem: "Nearhost can't read or understand the file that holds the link to another core. " +
-			"Run `nearhost unlink`, then link the two cores again."}, nil
+		return control.LinkInfo{Problem: linkFileProblem(o.ownMachine())}, nil
 	}
 	if err != nil || !linked {
 		return control.LinkInfo{}, err
 	}
-	info := control.LinkInfo{Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen, Watch: !p.Unwatched}
-	switch {
-	case o.notes.link.Disowned():
-		info.Problem = "The Nearhost on " + p.Machine + " says that it isn't linked with this one any more, so the two share nothing. " +
-			"Run `nearhost unlink`, then link the two again."
-	case o.notes.link.KeysDiffer(p):
-		info.Problem = "This Nearhost and the one on " + p.Machine + " hold different push keys, so neither can send notifications to the other's devices. " +
-			"Run `nearhost unlink`, then link the two again."
+	h := o.notes.link.How(p)
+	info := control.LinkInfo{
+		Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen, Watch: !p.Unwatched,
+		State: string(h.State), Reason: string(h.Reason), Since: h.Since, LastAnswered: h.Answered, LastCalled: h.Called,
+		InStep: h.InStep, BehindSince: h.Behind, BehindReason: string(h.Lag), ClockAhead: int(h.Ahead / time.Second), KeysDiffer: o.notes.link.KeysDiffer(p),
 	}
+	info.Problem = linkProblem(info, o.ownMachine())
 	return info, nil
+}
+
+// ownMachine is what this core's machine is called on other devices, as in the
+// alerts about the link.
+func (o *coreOps) ownMachine() string {
+	if name := o.notes.link.OwnName(); name != "" {
+		return name
+	}
+	host, _ := osHostname()
+	return cmp.Or(hostname.Short(host), "the other machine")
+}
+
+// linkStatus is LinkInfo for status; nil when there is no link, and its file can be
+// read.
+func (o *coreOps) linkStatus() *control.LinkInfo {
+	if o.notes == nil {
+		return nil
+	}
+	info, err := o.LinkInfo()
+	if err != nil || !info.Linked && info.Problem == "" {
+		return nil
+	}
+	return &info
 }
 
 // removeToken ends the token called name. For one that the other core made,

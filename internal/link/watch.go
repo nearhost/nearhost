@@ -93,6 +93,7 @@ func (s *Service) keepWatch(p Peer, w Watch) {
 func (s *Service) startWatch() {
 	now := s.clock()
 	s.since, s.looked = now, now
+	s.how.awake(now)
 }
 
 // look takes the time. When this machine has slept since the last look, the other
@@ -101,6 +102,7 @@ func (s *Service) look() time.Time {
 	now := s.clock()
 	if passed := now.Sub(s.looked); passed < 0 || passed > sleptAfter {
 		s.since = now
+		s.how.awake(now)
 	}
 	s.looked = now
 	return now
@@ -116,9 +118,9 @@ func (s *Service) alive(p Peer, run string) {
 	}
 }
 
-// answered notes that p answered a check as it should, in the run called run, and
-// tells the user if they were told that it can't be reached.
-func (s *Service) answered(p Peer, run string) {
+// answered notes that p answered a check as it should, in the run called run, with
+// its clock so far ahead, and tells the user if they were told that it can't be reached.
+func (s *Service) answered(p Peer, run string, ahead time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running.Err() != nil || !s.still(p) {
@@ -129,6 +131,7 @@ func (s *Service) answered(p Peer, run string) {
 		return
 	}
 	s.since, s.disowned = s.clock(), false
+	s.how.ahead = ahead
 	w := s.watchOf(p)
 	now := w.back(run)
 	if w.Alert != "" {
@@ -206,11 +209,15 @@ func alertName(name, address, otherwise string) string {
 	return name
 }
 
+// unnamed is this core's machine when it doesn't know its name, as its own
+// notifications call it then.
+const unnamed = "this machine"
+
 // ownNames is this core's machine as an alert calls it, which is as the other
 // core does if that isn't by its address, and as this one's own notifications do,
 // which the loop has listed by now.
 func (s *Service) ownNames() (machine, source string) {
-	source = "this machine"
+	source = unnamed
 	if list := s.own.Load(); list != nil && len(*list) > 0 {
 		source = (*list)[0].Name
 	}
@@ -219,6 +226,14 @@ func (s *Service) ownNames() (machine, source string) {
 		return source, source
 	}
 	return alertName(machineName(self.Machine, self.URL), self.URL, source), source
+}
+
+// OwnName is this core's machine as an alert calls it, or "" when that isn't known.
+func (s *Service) OwnName() string {
+	if name, _ := s.ownNames(); name != unnamed {
+		return name
+	}
+	return ""
 }
 
 // SetWatch sets whether this core's user is told when the other can't be reached.
@@ -250,14 +265,6 @@ func (s *Service) SetWatch(on bool) error {
 	s.since = s.clock()
 	s.endAlert(alert)
 	return nil
-}
-
-// Disowned reports whether the other core said, when it last spoke, that it isn't
-// linked with this one: it was reset, or the link was ended there.
-func (s *Service) Disowned() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.disowned
 }
 
 type leavingBody struct {

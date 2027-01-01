@@ -1423,6 +1423,39 @@
       "summary": "A core that calls another for the link between them is not the one that is linked with it, as the link was ended there."
     },
     {
+      "code": "link.other-left",
+      "level": "info",
+      "summary": "The other core said that it was stopped or is restarting, so it does not answer."
+    },
+    {
+      "code": "link.behind",
+      "level": "warning",
+      "summary": "The other core answers, but this one has not taken all that it shares for over a minute."
+    },
+    {
+      "code": "link.too-much",
+      "level": "error",
+      "status": 500,
+      "summary": "What a core shares with the one it is linked with is more than fits in one answer, even without notifications."
+    },
+    {
+      "code": "link.keys-differ",
+      "level": "error",
+      "status": 409,
+      "summary": "The two linked cores have different push keys, so neither can push to the other's devices.",
+      "steps": [
+        {
+          "text": "End the link, then link the two cores again:",
+          "command": "nearhost unlink"
+        }
+      ]
+    },
+    {
+      "code": "link.clocks-differ",
+      "level": "warning",
+      "summary": "The clocks of the two linked cores are over a minute apart, so an older notification can replace a newer one."
+    },
+    {
       "code": "doctor.not-checked",
       "level": "info",
       "summary": "nearhost doctor could not run a check, and says what it did not check."

@@ -50,7 +50,35 @@ type LinkInfo struct {
 	LastSeen time.Time `json:"last_seen,omitzero"`
 	// Watch is whether this core's user is told when the other can't be reached.
 	Watch bool `json:"watch"`
-	// Problem is what is wrong with the link, or "".
+	// State is how the two reach each other: "unchecked", "answering",
+	// "not-answering", "one-way", "restarting" or "stopped", as link.Standing
+	// says; "" when there is no link.
+	State string `json:"state,omitempty"`
+	// Reason is why calls to the other core fail, for not-answering and one-way:
+	// "unreachable", "certificate", "refused", "not-linked", "not-known" or
+	// "link-file", as link.Reason says.
+	Reason string `json:"reason,omitempty"`
+	// Since is when the state began, for all but unchecked and answering.
+	Since time.Time `json:"since,omitzero"`
+	// LastAnswered is when the other core last answered this one, and LastCalled
+	// when it last called. Each is zero when it hasn't since this one started.
+	LastAnswered time.Time `json:"last_answered,omitzero"`
+	LastCalled   time.Time `json:"last_called,omitzero"`
+	// InStep is whether this core has all that the other shares. BehindSince is
+	// since when it hasn't though the other answers, or zero.
+	InStep      bool      `json:"in_step"`
+	BehindSince time.Time `json:"behind_since,omitzero"`
+	// BehindReason is why, with BehindSince: "cut-off", "their-state", "unusable",
+	// "not-saved", "own-state", "busy", "too-long", "their-size" or "own-size", as link.Lag says.
+	BehindReason string `json:"behind_reason,omitempty"`
+	// ClockAhead is how many seconds the other core's clock is ahead of this
+	// one's, or behind if it is negative; 0 within a minute, and when not known.
+	ClockAhead int `json:"clock_ahead,omitempty"`
+	// KeysDiffer is whether the two have different push keys, so that neither can
+	// push to the other's devices.
+	KeysDiffer bool `json:"keys_differ,omitempty"`
+	// Problem is what is wrong with the link and what to do, or "". It names
+	// this core's machine, as it is read on other devices. It holds no path and no text of an error, as paired devices get it with the status.
 	Problem string `json:"problem,omitempty"`
 }
 

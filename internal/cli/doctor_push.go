@@ -6,13 +6,14 @@ import (
 	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/devices"
+	"github.com/nearhost/nearhost/internal/link"
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
 // pushFiles are the paths of the files notifications are kept in that doctor
 // reads.
-type pushFiles struct{ push, tokens, devices string }
+type pushFiles struct{ push, tokens, devices, link string }
 
 // systemPushFiles are the files in the data directory.
 func systemPushFiles() (files pushFiles, err error) {
@@ -22,7 +23,10 @@ func systemPushFiles() (files pushFiles, err error) {
 	if files.tokens, err = config.NotifyTokensPath(); err != nil {
 		return files, err
 	}
-	files.devices, err = config.DevicesPath()
+	if files.devices, err = config.DevicesPath(); err != nil {
+		return files, err
+	}
+	files.link, err = config.LinkPath()
 	return files, err
 }
 
@@ -38,7 +42,7 @@ func checkPush(b doctorBackend, cfg *config.Config, answered bool, status func()
 		files, haveFiles = f, err == nil // the config check says there is no home
 	}
 	var push *control.PushStatus
-	var networked bool
+	var networked, linked bool
 	var checks []check
 	switch {
 	case answered:
@@ -48,16 +52,25 @@ func checkPush(b doctorBackend, cfg *config.Config, answered bool, status func()
 				"not checked: "+printable(err.Error()), "run `nearhost doctor` again"))
 		}
 		push, networked = st.Push, st.Network != nil && st.Network.On
+		linked = st.Link != nil && st.Link.Linked
 	case haveFiles:
 		records, err := notify.ReadPush(files.push)
 		push = pushStatusOf(records, err, devicesAt(files.devices).List)
 		networked = cfg == nil || cfg.NetworkOn() // unread, it can't be said to be off
+		_, linked, _ = link.Read(files.link)      // the link has rows of its own
 	}
 	checks = append(checks, pushRows(push, networked)...)
-	if push == nil && len(checks) == 0 && haveFiles {
-		// Nobody uses push, or who is paired couldn't be read, by this process
-		// or by the core.
-		if err := unknownDevices(files); err != nil {
+	if haveFiles {
+		var err error
+		if linked {
+			// The other core is told of every device here, subscribed or not.
+			_, err = devicesAt(files.devices).List()
+		} else if push == nil && len(checks) == 0 {
+			// Nobody uses push, or who is paired couldn't be read, by this process
+			// or by the core.
+			err = unknownDevices(files)
+		}
+		if err != nil {
 			checks = append(checks, problem("Push", levelWarn, report.DoctorNotChecked,
 				"not checked: "+printable(err.Error()), "correct the file, then run `nearhost doctor` again"))
 		}

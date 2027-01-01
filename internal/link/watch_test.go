@@ -373,6 +373,12 @@ func (k *testCore) wantAlert(when string, holds string, not ...string) {
 	}
 }
 
+// disowned is whether the other core told k that the two aren't linked.
+func (k *testCore) disowned() bool {
+	k.t.Helper()
+	return k.how().Reason == NotLinked
+}
+
 // A refusal is no answer: one alert comes after 3 minutes, and says so if the
 // other core itself said that it has no such link.
 func TestWatchRefused(t *testing.T) {
@@ -383,8 +389,8 @@ func TestWatchRefused(t *testing.T) {
 		mini.wantTold("refused for 2:59")
 		c.pass(time.Second, leto)
 		mini.wantTold("refused for 3:00", miniLost)
-		if mini.s.Disowned() != disowned {
-			t.Errorf("Disowned = %v", !disowned)
+		if mini.disowned() != disowned {
+			t.Errorf("disowned = %v", !disowned)
 		}
 		if disowned {
 			mini.wantAlert("refused", notLinkedAnyMore, ordinary)
@@ -398,7 +404,7 @@ func TestWatchRefused(t *testing.T) {
 		t.Helper()
 		eventually(t, "mini tells that leto is back", func() bool { return mini.watch().Alert == "" })
 		mini.wantTold("once it answers", miniLost, miniBack)
-		if mini.s.Disowned() {
+		if mini.disowned() {
 			t.Error("leto is still taken for one without the link")
 		}
 	}
@@ -462,7 +468,7 @@ func TestWatchRefused(t *testing.T) {
 			return true
 		})
 		c.checks(leto)
-		if !mini.s.Disowned() {
+		if !mini.disowned() {
 			t.Error("leto isn't taken for one without the link")
 		}
 		leto.mu.Lock()

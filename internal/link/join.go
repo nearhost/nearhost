@@ -171,7 +171,7 @@ func (s *Service) Join(ctx context.Context, link string) (Peer, error) {
 		return Peer{}, err
 	}
 	p.Core, p.Machine, p.Token = out.Core, machineName(out.Machine, p.URL), out.Token
-	p.Accepts, p.Joined, p.Linked = hashToken(accepts), true, s.o.Now()
+	p.Accepts, p.Joined, p.Linked = hashToken(accepts), true, s.clock()
 	if err := s.adopt(p, out); err != nil {
 		return Peer{}, err
 	}
@@ -233,6 +233,7 @@ func (s *Service) adopt(p Peer, out joinAnswer) error {
 	}
 	if err == nil {
 		s.seen = p.Linked
+		s.how.answers(p.Linked)
 		s.run(0)
 		s.mu.Unlock()
 		return nil
@@ -266,6 +267,7 @@ func fetchRoot(ctx context.Context, base string, print [sha256.Size]byte) (strin
 	client := &http.Client{
 		// No Proxy, so none is used.
 		Transport: &http.Transport{
+			DialContext:       dial,
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12},
 			DisableKeepAlives: true,
 		},

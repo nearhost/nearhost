@@ -100,13 +100,15 @@ type Service struct {
 	watchFor string    // the token of the link that watch is for
 	unsaved  bool      // watch could not be saved
 
+	how health // what How tells from
+
 	// What the loop goes by (see sync.go).
 	machines func(context.Context) ([]Machine, error) // from Start; nil before it
 	first    *firstList                               // nil until a push waits for it
 	came     int                                      // how many records the other core has sent singly
 	applied  int                                      // what came was when its State last applied was asked for
-	failedOn string                                   // the digest it gave last, if what it then sent wasn't that or could not be applied
-	refused  string                                   // the same, if it never can be applied: it isn't valid
+	failedOn offer                                    // what it offered last, if this core has asked for it since and doesn't have it all
+	refused  string                                   // the digest of that, if it never can be applied: it isn't valid
 
 	listing  sync.Mutex                // held while machines is called; never taken with mu held
 	listedAt time.Time                 // when it was called last; under listing
@@ -311,7 +313,8 @@ func (s *Service) forget() error {
 	s.seen, s.usedFor = time.Time{}, nil
 	s.lost, s.missed = false, 0
 	s.watch, s.watchFor, s.unsaved, s.disowned = Watch{}, "", false, false
-	s.failedOn, s.refused = "", ""
+	s.how = health{}
+	s.failedOn, s.refused = offer{}, ""
 	return nil
 }
 
@@ -433,7 +436,11 @@ func (s *Service) called(r *http.Request, itself, leaves bool) (Peer, error) {
 	}
 	if itself {
 		s.heard()
+		s.how.calls(s.clock())
 		if !leaves {
+			if s.how.callBack(s.clock(), runOf(r)) {
+				s.wake(func(w *work) { w.ask = true })
+			}
 			s.alive(p, runOf(r))
 		}
 	}
@@ -602,7 +609,7 @@ func (s *Service) serveJoin(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, err)
 		return
 	}
-	p.Accepts, p.Linked = hashToken(out.Token), s.o.Now()
+	p.Accepts, p.Linked = hashToken(out.Token), s.clock()
 	if err := s.keep(ctx, code, p); err != nil {
 		s.refuse(w, err)
 		return
@@ -658,6 +665,7 @@ func (s *Service) keep(ctx context.Context, code *codeState, p Peer) error {
 			Because("%s", err).Wrap(err)
 	}
 	code.linked, code.machine, s.usedFor, s.seen = true, p.Machine, code, p.Linked
+	s.how.answers(p.Linked) // it has just been called back
 	// That core has yet to save its half. It calls once it has.
 	s.run(syncEvery)
 	return nil

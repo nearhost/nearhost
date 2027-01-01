@@ -227,6 +227,9 @@ func printStatus(out io.Writer, st control.Status, keyed string, notes report.Si
 	if n := st.Network; n != nil {
 		fmt.Fprintf(w, "%s\n", networkLine(n))
 	}
+	if st.Link != nil {
+		fmt.Fprintf(w, "%s\n", linkLine(st.Link))
+	}
 	return w.err
 }
 

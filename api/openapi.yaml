@@ -2285,6 +2285,12 @@ components:
           description: The newer release the core has found, without "v".
         network: {$ref: "#/components/schemas/NetworkInfo"}
         push: {$ref: "#/components/schemas/PushStatus"}
+        link:
+          $ref: "#/components/schemas/LinkInfo"
+          description: |
+            The link to another core. Absent when there is none, and from a core
+            older than this. When the file that holds it can't be read, `linked`
+            is false and `problem` says so.
 
     PushStatus:
       description: How pushes to the paired devices go. A core with nothing to say about push leaves it out.
@@ -3208,7 +3214,7 @@ components:
       description: The link to another core. All but `linked` and `problem` is empty when there is none.
       type: object
       additionalProperties: false
-      required: [linked, machine, url, joined, watch]
+      required: [linked, machine, url, joined, watch, in_step]
       properties:
         linked: {type: boolean}
         machine: {type: string, description: The other core's machine.}
@@ -3221,7 +3227,65 @@ components:
           format: date-time
           description: When the other core last called or answered this one; absent when it hasn't since this one started.
         watch: {type: boolean, description: "Whether this core's user is told when the other core can't be reached. False when there is no link."}
-        problem: {type: string, description: "What is wrong with the link, in words for the user; absent when nothing is known to be. It is set with `linked` false when the file that holds the link can't be read, and with `linked` true when the two cores hold different push keys or the other core says that it has no link to this one."}
+        state:
+          type: string
+          description: |
+            How the two reach each other. A newer core may give another.
+
+            - `unchecked`: the other core hasn't been called yet since this one started.
+            - `answering`: it answered when it was last called.
+            - `not-answering`: it didn't, and doesn't call either.
+            - `one-way`: it didn't, though its own calls reach this core.
+            - `restarting`: it said that it would be back. It isn't a fault for 10 minutes.
+            - `stopped`: its user stopped it, which isn't a fault.
+        reason:
+          type: string
+          description: |
+            Why calls to the other core fail, with the states `not-answering` and
+            `one-way`. A newer core may give another.
+
+            - `unreachable`: nothing answers.
+            - `certificate`: its certificate can't be verified.
+            - `refused`: what answers isn't the other core, or can't do what it is asked.
+            - `not-linked`: it says that it isn't linked with this one any more.
+            - `not-known`: what answers doesn't know this core, and may not be the one that is linked.
+            - `link-file`: it can't read its own half of the link.
+        since:
+          type: string
+          format: date-time
+          description: When the state began, for all but `unchecked` and `answering`. For the two that are faults, that is the first call in a row that failed.
+        last_answered:
+          type: string
+          format: date-time
+          description: When the other core last answered this one; absent when it hasn't since this one started.
+        last_called:
+          type: string
+          format: date-time
+          description: When the other core last called this one; absent when it hasn't since this one started.
+        in_step: {type: boolean, description: Whether this core has all that the other one shares.}
+        behind_since:
+          type: string
+          format: date-time
+          description: Since when this core hasn't, though the other one answers. It may take a minute without a fault.
+        behind_reason:
+          type: string
+          description: |
+            Why this core hasn't, with `behind_since`. A newer core may give another.
+
+            - `cut-off`: what the other core shares doesn't arrive whole, or in time.
+            - `their-state`: the other core can't read all that it shares.
+            - `unusable`: this core can't use what the other one shares.
+            - `not-saved`: this core can't save it.
+            - `own-state`: this core can't read all that it shares itself.
+            - `busy`: more came each time it was taken.
+            - `too-long`: an answer came that is longer than any core of this release gives.
+            - `their-size`: what the other core shares is more than fits in an answer.
+            - `own-size`: what this core shares is.
+        clock_ahead:
+          type: integer
+          description: How many seconds the other core's clock is ahead of this one's, or behind if it is negative. Absent when the two are within a minute of each other, and when it isn't known.
+        keys_differ: {type: boolean, description: "Whether the two cores have different push keys, so that neither can push to the other's devices."}
+        problem: {type: string, description: "What is wrong with the link and what to do about it, in words for the user that name both machines, so they can be shown on any device; absent when nothing is known to be. With `linked` false it is that the file which holds the link can't be read."}
 
     Unlinked:
       description: How a link ended.
