@@ -47,7 +47,7 @@ const (
 	EventRequests = "requests" // something waits for the user's answer
 	EventOpened   = "opened"   // an agent opened a port or showed a document
 	EventProjects = "projects" // a project was added
-	EventProblems = "problems" // a project or server failed, or recovered
+	EventProblems = "problems" // a project, server or linked core failed, or recovered
 	EventDevices  = "devices"  // a device was paired
 )
 

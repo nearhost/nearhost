@@ -208,6 +208,7 @@ func (s *Service) run(delay time.Duration) {
 		return
 	}
 	ctx, end := context.WithCancel(s.running)
+	s.startWatch()
 	// One loop at a time: that of a link before this one may be ending.
 	earlier, done := s.loopEnded, make(chan struct{})
 	s.stopLoop, s.loopEnded = end, done
@@ -315,7 +316,7 @@ func (s *Service) send(ctx context.Context, ids []string) error {
 	if err != nil || !linked {
 		return err
 	}
-	c, err := NewClient(p)
+	c, err := s.client(p)
 	if err != nil {
 		return err
 	}
@@ -369,6 +370,11 @@ func (s *Service) loop(ctx context.Context, delay time.Duration) {
 			return
 		}
 		w.ask = w.ask || due
+		if due {
+			s.mu.Lock()
+			s.look()
+			s.mu.Unlock()
+		}
 		var err error
 		if told, err = s.round(ctx, w, told); err != nil && ctx.Err() == nil {
 			s.failed(err)
@@ -379,6 +385,7 @@ func (s *Service) loop(ctx context.Context, delay time.Duration) {
 			if s.checked() >= missedToAdopt {
 				s.o.Notes.AdoptPending()
 			}
+			s.tellIfGone()
 		}
 	}
 }
@@ -400,7 +407,7 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	if err != nil || !linked {
 		return told, err
 	}
-	c, err := NewClient(p)
+	c, err := s.client(p)
 	if err != nil {
 		return told, err
 	}
@@ -418,12 +425,7 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	if !w.ask && digest == told {
 		return told, nil
 	}
-	var out helloAnswer
-	err = c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest}, &out)
-	if err == nil && out.Core != p.Core {
-		err = anotherCore(p)
-	}
-	s.noteCall(ctx, p, err)
+	out, err := s.hello(ctx, c, p, digest)
 	if err != nil {
 		return "", err
 	}
@@ -535,11 +537,13 @@ func (s *Service) apply(ctx context.Context, p Peer, body []byte, said string, c
 	if err := errors.Join(errs...); err != nil {
 		return true, err
 	}
-	// The digest here is kept last: without it all is taken again.
-	p.Digest, p.Named = digest, named
+	// The digest here is kept last: without it all is taken again. What else the
+	// file holds may have changed since p was read.
 	held, _, err := s.o.File.Peer()
-	if err == nil && !reflect.DeepEqual(held, p) {
-		err = s.o.File.Save(p)
+	now := held
+	now.Machine, now.Machines, now.PushKey, now.Digest, now.Named = p.Machine, p.Machines, p.PushKey, digest, named
+	if err == nil && !reflect.DeepEqual(held, now) {
+		err = s.o.File.Save(now)
 	}
 	if err != nil {
 		return true, err
@@ -663,6 +667,7 @@ type helloAnswer struct {
 	Digest  string `json:"digest"` // of the answering core's State; "" when it was given none
 	Core    string `json:"core"`
 	Machine string `json:"machine,omitempty"`
+	Run     string `json:"run,omitempty"` // as runHeader
 }
 
 type recordBody struct {
@@ -677,7 +682,7 @@ func (s *Service) serveHello(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes"))
 		return
 	}
-	out := helloAnswer{Core: s.o.Core}
+	out := helloAnswer{Core: s.o.Core, Run: s.runName}
 	if in.Digest != "" {
 		var err error
 		if _, out.Digest, err = s.state(s.running); err != nil {

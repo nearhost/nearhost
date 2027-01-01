@@ -28,7 +28,7 @@ type statusCore struct {
 func (c statusCore) Info() control.Info               { return c.st.Info }
 func (c statusCore) Status() control.Status           { return c.st }
 func (c statusCore) State() control.State             { return control.State{Info: c.st.Info} }
-func (c statusCore) Stop()                            {}
+func (c statusCore) Stop(bool)                        {}
 func (c statusCore) HostsChanged(ctx context.Context) {}
 
 // PageKeyURL is the page's address with the core's key, which status

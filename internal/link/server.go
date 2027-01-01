@@ -32,6 +32,7 @@ import (
 //	POST /record  one record of the other core, new or changed
 //	POST /push    pushes a notification that the other core can't push
 //	POST /send    sends one for a machine whose own core doesn't answer
+//	POST /leaving the other core stops, for good or to come back
 //
 // Every other one needs the link token. A field that a body has and this core
 // doesn't know is ignored, as the other core may be of another release.
@@ -90,6 +91,15 @@ type Service struct {
 	missed  int        // how many checks in a row it has missed: see checked
 	usedFor *codeState // the code that the link was made with, if this core gave it
 
+	// What the user is told of the other core goes by this (see watch.go).
+	runName  string    // this run of the core, as its calls say; never changes
+	since    time.Time // when the other core was last heard from, or has been tried from
+	looked   time.Time // when look was last called
+	disowned bool      // it said that it isn't linked with this one, and nothing else since
+	watch    Watch     // what is kept of how it went
+	watchFor string    // the token of the link that watch is for
+	unsaved  bool      // watch could not be saved
+
 	// What the loop goes by (see sync.go).
 	machines func(context.Context) ([]Machine, error) // from Start; nil before it
 	came     int                                      // how many records the other core has sent singly
@@ -136,7 +146,7 @@ type codeState struct {
 
 // New returns the service. Nothing is read until it is used.
 func New(o Options) *Service {
-	s := &Service{o: o, tries: devices.NewTries(o.Now), codes: map[string]*codeState{}, woken: make(chan struct{}, 1), toSend: make(chan struct{}, 1)}
+	s := &Service{o: o, tries: devices.NewTries(o.Now), codes: map[string]*codeState{}, woken: make(chan struct{}, 1), toSend: make(chan struct{}, 1), runName: rand.Text()}
 	s.running, s.stop = context.WithCancel(context.Background())
 	o.Store.OnChange(s.recordsChanged)
 	o.Push.OnChange(s.changed)
@@ -297,6 +307,7 @@ func (s *Service) forget() error {
 	s.halt()
 	s.seen, s.usedFor = time.Time{}, nil
 	s.lost, s.missed = false, 0
+	s.watch, s.watchFor, s.unsaved, s.disowned = Watch{}, "", false, false
 	s.failedOn, s.refused = "", ""
 	return nil
 }
@@ -368,7 +379,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// What a machine sends says nothing of its core, which may be dead.
-	p, err := s.called(r, route != "POST /send")
+	p, err := s.called(r, route != "POST /send", route == "POST /leaving")
 	if err != nil {
 		s.refuse(w, err)
 		return
@@ -389,6 +400,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /send":
 		s.serveSend(w, r, p)
 		return
+	case "POST /leaving":
+		s.serveLeaving(w, r, p)
+		return
 	}
 	s.refuse(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path))
 }
@@ -399,10 +413,11 @@ func notLinked() error {
 }
 
 // called returns the other core if r has the token it calls with, and notes
-// that it called if it was the core itself. While the link can't be read, that is
+// that it called if it was the core itself, which has come back with that if it
+// had left, unless it says that it leaves. While the link can't be read, that is
 // the error for any token, as the other core may have the right one: it is not to
 // take this one for unlinked, nor for one that it can rely on.
-func (s *Service) called(r *http.Request, itself bool) (Peer, error) {
+func (s *Service) called(r *http.Request, itself, leaves bool) (Peer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok, err := s.accepts(r)
@@ -414,6 +429,9 @@ func (s *Service) called(r *http.Request, itself bool) (Peer, error) {
 	}
 	if itself {
 		s.heard()
+		if !leaves {
+			s.alive(p, runOf(r))
+		}
 	}
 	s.run(0) // in case the link file couldn't be read when this core started
 	return p, nil

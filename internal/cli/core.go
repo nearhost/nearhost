@@ -424,6 +424,9 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	closePage()
 	closeAgents()
 	notes.Close() // no send arrives now: pushes and retries under way end
+	// The last that a linked core hears. Nothing here calls it after, and the
+	// next core can't start yet.
+	notes.link.Leave(core.forGood.Load())
 	lines.close() // the agents ask no more: what they asked is said first
 	stopWatch()
 
@@ -527,6 +530,9 @@ type coreBackend struct {
 	ctx context.Context
 	// stop begins the shutdown, as the first signal does.
 	stop func()
+	// forGood is whether the user stopped the core, for the one linked with it.
+	// A signal doesn't say: a reboot sends the same as a restart.
+	forGood atomic.Bool
 	// httpPort and webPort are ports the core serves on, beside coreOps'
 	// httpsPort.
 	httpPort, webPort int
@@ -624,7 +630,12 @@ func serverNames(cfg *config.Config) []string {
 }
 
 // Stop begins the shutdown and returns at once.
-func (c *coreBackend) Stop() { c.stop() }
+func (c *coreBackend) Stop(forGood bool) {
+	if forGood {
+		c.forGood.Store(true)
+	}
+	c.stop()
+}
 
 // HostsChanged starts again, side by side, every enabled project that a start
 // left in error, or stopped with a reason, which only a refused hosts file

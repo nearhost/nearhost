@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ type fakeBackend struct {
 	mu      sync.Mutex
 	stops   int
 	changed int
+	forGood []bool // what each Stop was
 }
 
 func (f *fakeBackend) Info() Info     { return f.info }
@@ -41,10 +43,11 @@ func (f *fakeBackend) State() State {
 	return st
 }
 
-func (f *fakeBackend) Stop() {
+func (f *fakeBackend) Stop(forGood bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stops++
+	f.forGood = append(f.forGood, forGood)
 }
 func (f *fakeBackend) HostsChanged(context.Context) {
 	f.mu.Lock()
@@ -139,6 +142,36 @@ func TestStopCallsBackend(t *testing.T) {
 	testutil.WaitUntil(t, 5*time.Second, func() bool { stops, _ := b.calls(); return stops == 1 }, "the backend to be told to stop")
 }
 
+// Only a stop that says so is for good. An older client sends no body, and any
+// other that can't be read stops nothing.
+func TestStopForGood(t *testing.T) {
+	b := newFake()
+	c := dial(t, serve(t, b))
+	stops := func(want ...bool) {
+		t.Helper()
+		testutil.WaitUntil(t, 5*time.Second, func() bool { n, _ := b.calls(); return n == len(want) }, "the backend to be told to stop")
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if !slices.Equal(b.forGood, want) {
+			t.Errorf("the stops were for good: %v, want %v", b.forGood, want)
+		}
+	}
+	if err := c.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stops(false)
+	if err := c.StopForGood(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stops(false, true)
+	for body, want := range map[string]int{`{}`: http.StatusAccepted, `{"forGood":`: http.StatusBadRequest} {
+		if code, _, err := c.send(t.Context(), http.MethodPost, "/v1/stop", []byte(body), true); err != nil || code != want {
+			t.Errorf("POST /v1/stop with %s = %d, %v, want %d", body, code, err, want)
+		}
+	}
+	stops(false, true, false)
+}
+
 // closingBackend closes its server as soon as it is asked to stop, as the
 // core's shutdown does.
 type closingBackend struct {
@@ -146,8 +179,8 @@ type closingBackend struct {
 	srv *Server
 }
 
-func (c *closingBackend) Stop() {
-	c.fakeBackend.Stop()
+func (c *closingBackend) Stop(forGood bool) {
+	c.fakeBackend.Stop(forGood)
 	c.srv.Close()
 }
 

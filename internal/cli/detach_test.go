@@ -29,7 +29,7 @@ type infoCore struct {
 func (c infoCore) Info() control.Info               { return c.info }
 func (c infoCore) Status() control.Status           { return control.Status{Info: c.info} }
 func (c infoCore) State() control.State             { return control.State{Info: c.info} }
-func (c infoCore) Stop()                            {}
+func (c infoCore) Stop(bool)                        {}
 func (c infoCore) HostsChanged(ctx context.Context) {}
 
 // fakeDetach is a detachBackend whose child is a control server the test

@@ -267,6 +267,12 @@ func (c *Client) Stop(ctx context.Context) error {
 	return c.call(ctx, http.MethodPost, "/v1/stop", http.StatusAccepted, nil)
 }
 
+// StopForGood is Stop for a user who stops the core: the one linked with it
+// doesn't tell them that it is gone.
+func (c *Client) StopForGood(ctx context.Context) error {
+	return c.act(ctx, "/v1/stop", StopBody{ForGood: true}, nil, false)
+}
+
 // HostsChanged tells the core that the hosts file has changed, so that it
 // retries the projects that failed on it.
 func (c *Client) HostsChanged(ctx context.Context) error {

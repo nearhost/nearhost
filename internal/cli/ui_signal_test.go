@@ -124,6 +124,26 @@ func TestTheInterfaceQuitsOnAHangup(t *testing.T) {
 	r, _ := startSignalRun(t)
 	r.sigs <- syscall.SIGHUP
 	r.waitQuit(t, "a hangup")
+	if r.stoppedForGood() {
+		t.Error("a hangup, which a reboot sends too, stopped the core for good")
+	}
+}
+
+// stoppedForGood is whether the core was asked to stop for good.
+func (r *signalRun) stoppedForGood() bool {
+	r.core.mirrorCore.mu.Lock()
+	defer r.core.mirrorCore.mu.Unlock()
+	return r.core.forGood
+}
+
+// The user's own Ctrl-C comes as a key, and stops the core for good.
+func TestTheInterfaceStopsTheCoreForGood(t *testing.T) {
+	r, p := startSignalRun(t)
+	p.Send(ctrlC)
+	r.waitQuit(t, "ctrl-C")
+	if !r.stoppedForGood() {
+		t.Error("the user quit, and the core wasn't stopped for good")
+	}
 }
 
 // The password box takes every key but Ctrl-C. A hangup with it open still

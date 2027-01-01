@@ -115,6 +115,8 @@ var goTypes = map[string]reflect.Type{
 	"LinkCode":            reflect.TypeFor[LinkCode](),
 	"LinkCodeState":       reflect.TypeFor[LinkCodeState](),
 	"LinkBody":            reflect.TypeFor[LinkBody](),
+	"LinkWatchBody":       reflect.TypeFor[LinkWatchBody](),
+	"StopBody":            reflect.TypeFor[StopBody](),
 	"LinkInfo":            reflect.TypeFor[LinkInfo](),
 	"Unlinked":            reflect.TypeFor[Unlinked](),
 }

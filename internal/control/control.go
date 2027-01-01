@@ -64,6 +64,13 @@ type EnvCheck struct {
 	Problem *report.Message `json:"problem,omitempty"`
 }
 
+// StopBody says more of a stop. An older core ignores it.
+type StopBody struct {
+	// ForGood is whether the user stopped the core, rather than something that
+	// starts it again.
+	ForGood bool `json:"forGood,omitempty"`
+}
+
 // Info describes a running core.
 type Info struct {
 	API       int       `json:"api"`

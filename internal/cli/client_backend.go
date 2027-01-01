@@ -116,6 +116,9 @@ type clientBackend struct {
 	// quitWith is set by the quit: quitLeft by Leave, quitStopped by
 	// Shutdown.
 	quitWith atomic.Int32
+	// signalled is whether a signal has asked the interface to quit; nil for
+	// never.
+	signalled func() bool
 }
 
 // The quits the interface made, for quitWith.
@@ -520,10 +523,15 @@ func (b *clientBackend) Grants(server string) ([]grants.Grant, error) {
 // Shutdown asks the core to stop, stops following it, and returns once the
 // core has stopped and let go of the instance lock, as `nearhost stop` waits:
 // a Nearhost started at once after finds the ports free. ctx ending cuts the
-// wait short. A core that has already gone has done what was asked.
+// wait short. A core that has already gone has done what was asked. The user
+// stops it for good, and a signal doesn't, as a reboot sends one too.
 func (b *clientBackend) Shutdown(ctx context.Context) error {
 	b.quitWith.Store(quitStopped)
-	err := b.c.Stop(ctx)
+	stop := b.c.StopForGood
+	if b.signalled != nil && b.signalled() {
+		stop = b.c.Stop
+	}
+	err := stop(ctx)
 	b.Close()
 	if err != nil && !errors.Is(err, control.ErrNotRunning) {
 		return err

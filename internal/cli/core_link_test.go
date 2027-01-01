@@ -476,3 +476,155 @@ func TestTheLinkIsServedWheneverTheAPIIs(t *testing.T) {
 		t.Errorf("the order was %v", order)
 	}
 }
+
+// leavingMini is the core that a core of these tests is linked with. It gets
+// what that one says as it leaves.
+type leavingMini struct {
+	left chan bool // whether each was for good
+	hang atomic.Bool
+}
+
+// linkToMini links the core that u is about to start with a core on loopback.
+func linkToMini(t *testing.T) *leavingMini {
+	t.Helper()
+	m := &leavingMini{left: make(chan bool, 4)}
+	ended := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method+" "+r.URL.Path != "POST /api/link/v1/leaving" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var in map[string]bool
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in) != 1 || r.Header.Get("Authorization") != "Bearer s3cret" {
+			t.Errorf("POST /leaving: %v, %v", in, err)
+		}
+		m.left <- in["forGood"]
+		if m.hang.Load() {
+			<-ended
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(func() { close(ended); srv.Close() })
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	path, err := config.LinkPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := link.OpenFile(path).Save(link.Peer{Core: "core-mini", Machine: "mini", URL: srv.URL, RootPEM: string(root), Token: "s3cret", Accepts: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func (m *leavingMini) want(t *testing.T, forGood bool) {
+	t.Helper()
+	select {
+	case got := <-m.left:
+		if got != forGood {
+			t.Errorf("mini was told that the core left for good: %v, want %v", got, forGood)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("mini wasn't told that the core left")
+	}
+	if len(m.left) != 0 {
+		t.Error("mini was told twice")
+	}
+}
+
+// `nearhost stop` is for good. A signal isn't, and nor is a stop that an update
+// or an older client asks for.
+func TestCoreSaysHowItLeaves(t *testing.T) {
+	for what, tc := range map[string]struct {
+		stop    func(t *testing.T, u *upRun)
+		forGood bool
+	}{
+		"nearhost stop": {func(t *testing.T, u *upRun) {
+			var out syncBuffer
+			if err := executeInto(context.Background(), &out, newStopCmd(), "stop"); err != nil || out.String() != "Stopped.\n" {
+				t.Errorf("stop: %v, output %q", err, out.String())
+			}
+		}, true},
+		"a signal": {func(_ *testing.T, u *upRun) { u.cancel() }, false},
+		"an update": {func(t *testing.T, u *upRun) {
+			if err := u.control().Stop(context.Background()); err != nil {
+				t.Error(err)
+			}
+		}, false},
+	} {
+		t.Run(what, func(t *testing.T) {
+			u := newUpRun(t, &config.Config{})
+			u.noHosts = true
+			mini := linkToMini(t)
+			u.startDaemon("--started-by", "detached")
+			u.waitForLog("Nothing is being served.\n")
+			tc.stop(t, u)
+			if err := u.exited(); err != nil {
+				t.Fatalf("daemon returned %v; log:\n%s", err, u.coreLog())
+			}
+			mini.want(t, tc.forGood)
+		})
+	}
+}
+
+// The other core hangs, and the core stops all the same.
+func TestCoreLeavesOneThatHangs(t *testing.T) {
+	u := newUpRun(t, &config.Config{})
+	u.noHosts = true
+	mini := linkToMini(t)
+	mini.hang.Store(true)
+	u.startDaemon("--started-by", "detached")
+	u.waitForLog("Nothing is being served.\n")
+	u.cancel()
+	if err := u.exited(); err != nil {
+		t.Fatalf("daemon returned %v; log:\n%s", err, u.coreLog())
+	}
+	mini.want(t, false)
+}
+
+func TestLinkWatchIsKept(t *testing.T) {
+	p := link.Peer{Core: "c", Machine: "mini", URL: "https://nearhost.lab.example.dev", Token: "s3cret"}
+	o := &coreOps{notes: linkedNotes(t, p, control.NewHub())}
+	if info, err := o.LinkInfo(); err != nil || !info.Watch {
+		t.Errorf("LinkInfo at first = %+v, %v, want it watched", info, err)
+	}
+	for _, on := range []bool{false, true} {
+		if info, err := o.SetLinkWatch(on); err != nil || info.Watch != on || !info.Linked {
+			t.Errorf("SetLinkWatch(%v) = %+v, %v", on, info, err)
+		}
+		if info, err := o.LinkInfo(); err != nil || info.Watch != on {
+			t.Errorf("LinkInfo after SetLinkWatch(%v) = %+v, %v", on, info, err)
+		}
+	}
+	if _, err := o.Unlink(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := o.LinkInfo(); err != nil || info.Watch {
+		t.Errorf("LinkInfo with no link = %+v, %v", info, err)
+	}
+	_, err := o.SetLinkWatch(false)
+	if m, ok := report.As(err); !ok || m.Code != report.LinkNone {
+		t.Errorf("SetLinkWatch with no link = %v", err)
+	}
+}
+
+// The other core answers, but knows of no link.
+func TestLinkInfoSaysThatTheOtherCoreHasNoLink(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		report.WriteProblemStatus(w, report.Errorf(report.ProxyAPISignIn, "Sign in."), http.StatusUnauthorized, nil)
+	}))
+	t.Cleanup(srv.Close)
+	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	p := link.Peer{Core: "c", Machine: "mini", URL: srv.URL, RootPEM: string(root), Token: "s3cret"}
+	o := &coreOps{notes: linkedNotes(t, p, control.NewHub())}
+	o.notes.link.Start(func(context.Context) ([]link.Machine, error) { return []link.Machine{{Name: "leto"}}, nil })
+	var info control.LinkInfo
+	testutil.WaitUntil(t, 10*time.Second, func() bool {
+		var err error
+		info, err = o.LinkInfo()
+		return err == nil && info.Problem != ""
+	}, "a problem")
+	if !info.Linked || !strings.Contains(info.Problem, "mini") || !strings.Contains(info.Problem, "isn't linked with this one") || !strings.Contains(info.Problem, "nearhost unlink") || strings.Contains(info.Problem, srv.URL) {
+		t.Errorf("LinkInfo = %+v", info)
+	}
+}

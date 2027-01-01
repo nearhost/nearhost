@@ -42,6 +42,9 @@ func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
 	case !s.still(p):
 	case there:
 		s.heard()
+		if m, ok := report.As(err); ok && m.Code == report.ProxyAPISignIn {
+			s.since, s.disowned = s.clock(), true
+		}
 	default:
 		s.lost = true
 	}
@@ -72,13 +75,23 @@ func (s *Service) checked() int {
 
 // ping asks p, by c, whether it is there, and notes it.
 func (s *Service) ping(ctx context.Context, c *Client, p Peer) bool {
+	_, err := s.hello(ctx, c, p, "")
+	return isThere(err)
+}
+
+// hello tells p, by c, the digest of this core's State, and notes whether it
+// answered.
+func (s *Service) hello(ctx context.Context, c *Client, p Peer, digest string) (helloAnswer, error) {
 	var out helloAnswer
-	err := c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{}, &out)
+	err := c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest}, &out)
 	if err == nil && out.Core != p.Core {
 		err = anotherCore(p)
 	}
 	s.noteCall(ctx, p, err)
-	return isThere(err)
+	if err == nil {
+		s.answered(p, out.Run)
+	}
+	return out, err
 }
 
 // anotherCore is the error when what answers at the address of p isn't p.
@@ -93,7 +106,7 @@ func (s *Service) Answers(ctx context.Context) bool {
 	if err != nil || !linked {
 		return true
 	}
-	c, err := NewClient(p)
+	c, err := s.client(p)
 	return err == nil && s.ping(ctx, c, p)
 }
 
@@ -128,7 +141,7 @@ func (s *Service) Relay() func(context.Context, notify.Subscription, notify.Noti
 // relay asks p to push n to sub. All that isn't the push service's word is
 // Retry, a core too old for the route included.
 func (s *Service) relay(ctx context.Context, p Peer, sub notify.Subscription, n notify.Notification) (notify.Outcome, error) {
-	c, err := NewClient(p)
+	c, err := s.client(p)
 	if err != nil {
 		return notify.Retry, err
 	}

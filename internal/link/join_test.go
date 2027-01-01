@@ -65,6 +65,7 @@ type testCore struct {
 type testCores struct {
 	t       *testing.T
 	ahead   atomic.Int64 // of the clock, in nanoseconds
+	frozen  atomic.Int64 // what the clock stands at but for ahead, in Unix nanoseconds; 0 when it runs
 	cut     atomic.Bool  // no core reaches another
 	trusted *x509.CertPool
 
@@ -97,7 +98,13 @@ func newCores(t *testing.T) *testCores {
 	return c
 }
 
-func (c *testCores) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+func (c *testCores) now() time.Time {
+	now := time.Now()
+	if at := c.frozen.Load(); at != 0 {
+		now = time.Unix(0, at)
+	}
+	return now.Add(time.Duration(c.ahead.Load()))
+}
 
 // add starts a core called machine, whose certificates are from "acme" or
 // "ca".

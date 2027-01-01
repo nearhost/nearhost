@@ -145,6 +145,8 @@ type stopForwarder struct {
 	// lent is set while the interface has lent the terminal to a step,
 	// such as sudo's password prompt.
 	lent atomic.Bool
+	// signalled is set once a signal has been handed on.
+	signalled atomic.Bool
 }
 
 // suspend wraps run, the interface's way to lend the terminal, so that f
@@ -171,6 +173,7 @@ func (f *stopForwarder) forward(p *tea.Program, sigs <-chan os.Signal, done <-ch
 			if sig == os.Interrupt && f.lent.Load() {
 				continue
 			}
+			f.signalled.Store(true)
 			p.Send(ctrlC)
 		case <-done:
 			return
@@ -312,7 +315,7 @@ func runUI(cmd *cobra.Command, b uiBackend, flags serveFlags) error {
 	localFlags.noHosts = st.NoHosts
 	local := &localOps{b: b, path: st.ConfigPath, flags: localFlags, storage: storage, root: root}
 	back := newClientBackend(c, st, local, &proposals, owned)
-	back.gone = b.detach.gone
+	back.gone, back.signalled = b.detach.gone, stops.signalled.Load
 	// A panic in the backend's own goroutines ends the interface as one in
 	// the interface does.
 	var crashes tui.Crashes

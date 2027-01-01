@@ -60,7 +60,7 @@ func runStop(cmd *cobra.Command) error {
 	}
 	// A core that stops between the dial and this call has done what was
 	// asked.
-	if err := c.Stop(ctx); err != nil && !errors.Is(err, control.ErrNotRunning) {
+	if err := c.StopForGood(ctx); err != nil && !errors.Is(err, control.ErrNotRunning) {
 		return err
 	}
 	if err := waitStopped(ctx, runDir); err != nil {
