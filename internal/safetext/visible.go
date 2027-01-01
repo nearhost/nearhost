@@ -87,8 +87,8 @@ func (t text) visible(i int) bool {
 
 // blank are the characters that count as letters, marks or symbols, and draw
 // as blank or not at all. The app and the Herdr panel have the same list. The
-// marks that join letters, such as U+2D7F and U+17D2, aren't in it: a font
-// has a sign to draw for each where the letters don't join.
+// marks that join letters, such as U+2D7F and U+17D2, aren't in it: most
+// fonts have a sign to draw for one where the letters don't join.
 var blank = &unicode.RangeTable{
 	R16: []unicode.Range16{
 		{Lo: 0x034f, Hi: 0x034f, Stride: 1}, // combining grapheme joiner
