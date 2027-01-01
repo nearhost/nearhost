@@ -107,8 +107,8 @@ type Service struct {
 	first    *firstList                               // nil until a push waits for it
 	came     int                                      // how many records the other core has sent singly
 	applied  int                                      // what came was when its State last applied was asked for
-	failedOn string                                   // the digest it gave last, if what it then sent wasn't that, never came or could not be applied
-	refused  string                                   // the same, if it never can be applied: it isn't valid
+	failedOn offer                                    // what it offered last, if this core has asked for it since and doesn't have it all
+	refused  string                                   // the digest of that, if it never can be applied: it isn't valid
 
 	listing  sync.Mutex                // held while machines is called; never taken with mu held
 	listedAt time.Time                 // when it was called last; under listing
@@ -314,7 +314,7 @@ func (s *Service) forget() error {
 	s.lost, s.missed = false, 0
 	s.watch, s.watchFor, s.unsaved, s.disowned = Watch{}, "", false, false
 	s.how = health{}
-	s.failedOn, s.refused = "", ""
+	s.failedOn, s.refused = offer{}, ""
 	return nil
 }
 
@@ -436,10 +436,11 @@ func (s *Service) called(r *http.Request, itself, leaves bool) (Peer, error) {
 	}
 	if itself {
 		s.heard()
-		if s.how.calls(s.clock()); s.how.heardSince {
-			s.wake(func(w *work) { w.ask = true }) // it may be back
-		}
+		s.how.calls(s.clock())
 		if !leaves {
+			if s.how.callBack(s.clock(), runOf(r)) {
+				s.wake(func(w *work) { w.ask = true })
+			}
 			s.alive(p, runOf(r))
 		}
 	}

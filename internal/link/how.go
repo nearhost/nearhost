@@ -87,11 +87,13 @@ type health struct {
 	failing          time.Time // when the first call in a row failed; zero once one was answered
 	reason           Reason    // why the last one did
 	heardSince       bool      // the other core has called since failing
+	back             time.Time // when it was last called back for that; zero while it hasn't been since failing
+	backFor          string    // the run that called then
 	oneWay           bool      // and a call to it has failed after that
 	inStep           bool      // as in How, when the other core was last asked what it has
 	behind           time.Time // as in How; what is missing is missing too while it doesn't answer
 	lag              Lag
-	said             []Lag     // the reasons that the log has since behind
+	said             []Lag     // the reasons that the log has since it was last in step
 	tried            time.Time // since when the other core is tried: this machine was off or asleep before
 	ahead            time.Duration
 }
@@ -99,10 +101,28 @@ type health struct {
 // calls notes that the other core called.
 func (h *health) calls(now time.Time) { h.called, h.heardSince = now, !h.failing.IsZero() }
 
+// callBack reports whether the other core, which has just called in the run called
+// run, is to be called at once, as it may be back: calls to it fail, and this is
+// the first it makes since they do, or since it started again, or for a while. Not
+// each time: two cores that hear each other, but not each other's answers, would
+// call without end.
+func (h *health) callBack(now time.Time, run string) bool {
+	if !h.heardSince {
+		return false
+	}
+	passed := now.Sub(h.back) // less than none when the clock was set back
+	if !h.back.IsZero() && passed >= 0 && passed < syncEvery && !otherRun(run, h.backFor) {
+		return false
+	}
+	h.back, h.backFor = now, run
+	return true
+}
+
 // answers notes that it answered.
 func (h *health) answers(now time.Time) {
 	h.answered, h.failing, h.reason = now, time.Time{}, ""
 	h.heardSince, h.oneWay = false, false
+	h.back, h.backFor = time.Time{}, ""
 }
 
 // fails notes that a call to it failed.
@@ -204,10 +224,9 @@ func (s *Service) noteStep(p Peer, why Lag, err error) {
 	if h.behind.IsZero() {
 		h.behind = s.clock()
 	}
-	if slices.Contains(h.said, why) {
+	if !h.news(why) {
 		return
 	}
-	h.said = append(h.said, why)
 	switch {
 	case why == CutOff:
 		// The error isn't told: it may hold what a proxy said.
@@ -221,6 +240,27 @@ func (s *Service) noteStep(p Peer, why Lag, err error) {
 	case why == Busy:
 		s.log(report.Warnf(report.LinkBehind, "More came from %s each time Nearhost took what it shares, so this core may lack some of its notifications.", p.Machine))
 	}
+}
+
+// noteOwn logs err, with which this core couldn't say what it shares, once as
+// noteStep does. It is for a round that p didn't answer, or that only a change
+// woke, which doesn't ask whether p is there.
+func (s *Service) noteOwn(p Peer, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running.Err() == nil && s.still(p) && s.how.news(ownLag(err)) {
+		s.failed(err)
+	}
+}
+
+// news reports whether the log has yet to say why since this core last had it
+// all, and takes it that it does now.
+func (h *health) news(why Lag) bool {
+	if slices.Contains(h.said, why) {
+		return false
+	}
+	h.said = append(h.said, why)
+	return true
 }
 
 // lagOf is why what the other core shares couldn't be had, by the error that it, or

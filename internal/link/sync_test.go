@@ -655,7 +655,7 @@ func TestSyncStates(t *testing.T) {
 		mini.s.mu.Lock()
 		came := mini.s.came
 		mini.s.mu.Unlock()
-		done, err := mini.s.apply(t.Context(), mini.peer(), data, digestOf(data), came)
+		done, err := mini.s.apply(t.Context(), mini.peer(), data, offer{digest: digestOf(data)}, came)
 		if !done {
 			t.Error("the State was not dealt with")
 		}
@@ -1167,7 +1167,7 @@ func TestSyncAfterAPartialApply(t *testing.T) {
 	mini.s.mu.Lock()
 	came := mini.s.came
 	mini.s.mu.Unlock()
-	if _, err := mini.s.apply(t.Context(), mini.peer(), body, digestOf(body), came); err == nil {
+	if _, err := mini.s.apply(t.Context(), mini.peer(), body, offer{digest: digestOf(body)}, came); err == nil {
 		t.Fatal("the State was applied whole")
 	}
 	if len(mini.ids()) != 0 {
@@ -1436,7 +1436,7 @@ func TestSyncAfterTheLinkEnded(t *testing.T) {
 	mini.s.mu.Lock()
 	came := mini.s.came
 	mini.s.mu.Unlock()
-	if _, err := mini.s.apply(t.Context(), p, body, digestOf(body), came); err != nil {
+	if _, err := mini.s.apply(t.Context(), p, body, offer{digest: digestOf(body)}, came); err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()

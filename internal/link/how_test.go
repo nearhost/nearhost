@@ -3,8 +3,10 @@ package link
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -709,4 +711,184 @@ func TestTwoThatAreBehindRest(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		return calls() == before
 	})
+}
+
+// Two cores that hear each other's calls, but neither of which gets an answer
+// that it can use, call no more often for it: a call is no cause for another one
+// without end.
+func TestTwoWhoseAnswersAreLostRest(t *testing.T) {
+	const checks = 8
+	for what, answer := range map[string]func(http.ResponseWriter, *http.Request) bool{
+		"cut off": hangUp,
+		"a proxy's 502": func(w http.ResponseWriter, _ *http.Request) bool {
+			w.WriteHeader(http.StatusBadGateway)
+			return true
+		},
+		"a page of a proxy's": func(w http.ResponseWriter, _ *http.Request) bool {
+			io.WriteString(w, "<h1>No.</h1>")
+			return true
+		},
+	} {
+		for _, news := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, news %v", what, news), func(t *testing.T) {
+				// The test makes the checks, each time the clock has gone on.
+				c, leto, mini := linkedCores(t, 30*time.Second)
+				c.frozen.Store(time.Now().UnixNano())
+				for _, k := range []*testCore{leto, mini} {
+					k.setBefore(func(w http.ResponseWriter, r *http.Request) bool {
+						k.s.ServeHTTP(httptest.NewRecorder(), r)
+						return answer(w, r)
+					})
+				}
+				calls := func() int { return leto.count("POST /hello") + mini.count("POST /hello") }
+				began := calls()
+				if news {
+					leto.pair("phone")
+					mini.pair("tablet")
+				}
+				for i := range checks {
+					c.ahead.Add(int64(syncEvery))
+					for _, k := range []*testCore{leto, mini} {
+						k.s.wake(func(w *work) { w.ask = true })
+					}
+					// Each makes its check, and is called back for one once. What is
+					// new makes for a few more.
+					most := 4*(i+1) + 6
+					last, since := 0, time.Now()
+					eventually(t, "they rest", func() bool {
+						n := calls() - began
+						if n > most {
+							t.Fatalf("they called %d times in %d checks, want %d at most", n, i+1, most)
+						}
+						if n != last {
+							last, since = n, time.Now()
+						}
+						return n >= 2*(i+1) && time.Since(since) > 100*time.Millisecond
+					})
+				}
+				if h := mini.how(); h.State != OneWay {
+					t.Errorf("mini has the link as %+v, want it %s", h, OneWay)
+				}
+			})
+		}
+	}
+}
+
+// A core that comes back is called at once each time, also while no call to it
+// has been answered since it first went.
+func TestHowOneThatComesBackAgainIsCalledAtOnce(t *testing.T) {
+	c, leto, mini := linkedCores(t, 30*time.Second)
+	c.frozen.Store(time.Now().UnixNano())
+	leto.setBefore(hangUp)
+	mini.s.wake(func(w *work) { w.ask = true })
+	eventually(t, "mini's calls fail", func() bool { return mini.how().Reason == Unreachable })
+	back := func(when string, comes func()) {
+		t.Helper()
+		asked, since := leto.count("POST /hello"), time.Now()
+		eventually(t, "no earlier call is under way", func() bool {
+			if n := leto.count("POST /hello"); n != asked {
+				asked, since = n, time.Now()
+			}
+			return time.Since(since) > 50*time.Millisecond
+		})
+		comes()
+		eventually(t, when+" leto is called", func() bool { return leto.count("POST /hello") > asked })
+	}
+	for range 3 {
+		back("as it starts again", func() { leto.restart(c) })
+	}
+	for range 2 {
+		back("as it can call again", func() {
+			c.ahead.Add(int64(syncEvery))
+			leto.s.wake(func(w *work) { w.ask = true })
+		})
+	}
+	leto.setBefore(nil)
+	leto.restart(c)
+	mini.wantHow("once it answers", Answering, "")
+}
+
+// What a core couldn't give before it died it may give once it has started again,
+// though it is the same.
+func TestSyncAfterARestartWithTheSameDigest(t *testing.T) {
+	c, leto, mini := linkedCores(t, time.Hour)
+	leto.stateFails(hangUp)
+	leto.pair("phone")
+	eventually(t, "mini lacks what is new", func() bool { h := mini.how(); return h.State == Answering && h.Lag == CutOff })
+	_, before, err := leto.s.state(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	leto.close()
+	leto.setBefore(nil)
+	leto.open(c, "leto")
+	leto.start()
+	eventually(t, "mini has it all", func() bool { return mini.how().InStep })
+	if got := mini.peer().Digest; got != before {
+		t.Errorf("leto has the digest %q since it started again, want %q as before", got, before)
+	}
+}
+
+// That this core can't say what it shares is logged once until it can, whatever
+// has it try.
+func TestHowOwnStateIsLoggedOnce(t *testing.T) {
+	for lag, err := range map[Lag]error{OwnState: errors.New("No."), OwnSize: report.Errorf(report.LinkTooMuch, "No.")} {
+		for _, first := range []string{"a check", "a change"} {
+			t.Run(string(lag)+" found by "+first, func(t *testing.T) {
+				c, leto, mini := linkedCores(t, time.Hour)
+				c.frozen.Store(time.Now().UnixNano())
+				set := func(err error) {
+					mini.mu.Lock()
+					defer mini.mu.Unlock()
+					mini.shared.pairedErr = err
+				}
+				check := func() {
+					asked := leto.count("POST /hello")
+					mini.s.wake(func(w *work) { w.ask = true })
+					eventually(t, "mini makes a check", func() bool { return leto.count("POST /hello") > asked })
+				}
+				logged := func(want int) {
+					t.Helper()
+					if n := strings.Count(mini.logs(), "couldn't share notifications with the other core"); n != want {
+						t.Fatalf("it is logged %d times, want %d:\n%s", n, want, mini.logs())
+					}
+				}
+				set(err)
+				if first == "a check" {
+					check()
+				}
+				for range 3 {
+					mini.idle(leto)
+					logged(1)
+					c.ahead.Add(int64(logAgain + time.Minute))
+					check()
+				}
+				eventually(t, "the reason is known", func() bool { return mini.how().Lag == lag })
+				logged(1)
+				set(nil)
+				check()
+				eventually(t, "they are in step", func() bool { return mini.how().InStep })
+				set(err)
+				c.ahead.Add(int64(logAgain + time.Minute))
+				mini.idle(leto)
+				logged(2)
+			})
+		}
+	}
+}
+
+// It is logged too while the other core is down, which says nothing of why.
+func TestHowOwnStateIsLoggedWithoutTheOther(t *testing.T) {
+	_, leto, mini := linkedCores(t, time.Hour)
+	leto.setBefore(hangUp)
+	mini.mu.Lock()
+	mini.shared.pairedErr = errors.New("No.")
+	mini.mu.Unlock()
+	mini.s.wake(func(w *work) { w.ask = true })
+	eventually(t, "it is logged", func() bool {
+		return strings.Count(mini.logs(), "couldn't share notifications with the other core") == 1
+	})
+	if h := mini.how(); h.Reason != Unreachable || h.Lag != "" {
+		t.Errorf("mini has the link as %+v, want leto not to answer", h)
+	}
 }
