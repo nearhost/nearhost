@@ -64,6 +64,12 @@ type testCores struct {
 	byAt map[string]*testCore
 }
 
+// coreFolder is the folder that holds a test core's files. Tests look for this
+// name, not the whole path, to see whether a text holds a path: a path may be
+// written in two forms, as given and with links or Windows' short names
+// resolved, and JSON doubles the backslashes in it.
+const coreFolder = "files-of-a-core"
+
 func newCores(t *testing.T) *testCores {
 	t.Helper()
 	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
@@ -90,7 +96,10 @@ func (c *testCores) now() time.Time { return time.Now().Add(time.Duration(c.ahea
 func (c *testCores) add(machine, certs string) *testCore {
 	t := c.t
 	t.Helper()
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), coreFolder)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	root := newTestRoot(t)
 	k := &testCore{t: t, linkPath: filepath.Join(dir, "link.json"), pushPath: filepath.Join(dir, "push.json")}
 	k.push = notify.OpenPushStore(k.pushPath, c.now)
@@ -686,10 +695,10 @@ func TestLinkFirstCoreCannotSave(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "leto could not save the link") {
 		t.Fatalf("Join = %v", err)
 	}
-	if strings.Contains(err.Error(), filepath.Dir(leto.linkPath)) {
+	if strings.Contains(err.Error(), coreFolder) {
 		t.Errorf("mini was told of leto's files: %v", err)
 	}
-	if !strings.Contains(leto.logs(), leto.linkPath) {
+	if !strings.Contains(leto.logs(), filepath.Join(coreFolder, "link.json")) {
 		t.Errorf("leto did not log why: %q", leto.logs())
 	}
 	mini.wantUnlinked("mini")
@@ -784,7 +793,7 @@ func TestLinkNeedsThePushKeys(t *testing.T) {
 	// leto's file broke after it gave the code.
 	err = hera.join(link)
 	wantCode(t, err, report.NotifyPushFile)
-	if strings.Contains(err.Error(), filepath.Dir(leto.pushPath)) || !strings.Contains(leto.logs(), leto.pushPath) {
+	if strings.Contains(err.Error(), coreFolder) || !strings.Contains(leto.logs(), filepath.Join(coreFolder, "push.json")) {
 		t.Errorf("hera was told %v, and leto logged %q", err, leto.logs())
 	}
 	if got := hera.requests(); len(got) != 0 {
@@ -1201,7 +1210,7 @@ func TestUnlinkWithTheOthersFileDamaged(t *testing.T) {
 	if status != http.StatusInternalServerError || !strings.Contains(body, string(report.LinkFile)) {
 		t.Errorf("/unlink = %d %s, want %s", status, body, report.LinkFile)
 	}
-	for _, s := range []string{filepath.Dir(leto.linkPath), "link.json", "broken", "mini", "leto"} {
+	for _, s := range []string{coreFolder, "link.json", "broken", "mini", "leto"} {
 		if strings.Contains(body, s) {
 			t.Errorf("the answer holds %q: %s", s, body)
 		}
