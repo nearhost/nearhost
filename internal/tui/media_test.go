@@ -177,6 +177,26 @@ func TestMediaPromptIsCleaned(t *testing.T) {
 	}
 }
 
+// A collection with no title goes by its first file's name, with nothing in it
+// hidden, in the files panel, once it is opened and before it is removed.
+func TestUntitledCollectionShowsHiddenCharacters(t *testing.T) {
+	f := newFake(t, sampleConfig())
+	m := sized(f)
+	c := documents.Collection{ID: "c1", Server: "mini", Requester: "codex", Files: images("/srv/he\u200bro\u202e.png", "/srv/b.png"), Opened: m.now()}
+	f.media = []documents.Collection{c}
+	m.selectRow("files")
+	const want = "he<U+200B>ro<U+202E>.png and 1 more"
+	wantRow(t, m, want+" · 2 files · mini · Codex · <1m")
+	settle(m, m.openCollection(c))
+	if log := logText(m, m.sel); !strings.Contains(log, "Opened "+want+" from mini.") {
+		t.Errorf("log:\n%s", log)
+	}
+	m.closeRow("", passRow{media: &c})
+	if got := m.form.(*unserveForm).what; got != want {
+		t.Errorf("asked about removing %q, want %q", got, want)
+	}
+}
+
 // boxLines are the lines of the open box as drawn, without its edges and the
 // space inside them, so a line's own indent is what it starts with.
 func boxLines(t *testing.T, m *Model) []string {

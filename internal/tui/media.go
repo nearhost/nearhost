@@ -246,18 +246,27 @@ func (msg mediaShownMsg) what() string {
 	return clean(msg.name)
 }
 
+// collectionName is what c is called, safe to draw: its title, or its first
+// file's name with nothing in it hidden.
+func collectionName(c documents.Collection) string {
+	if c.Title != "" {
+		return clean(c.Title)
+	}
+	return safetext.Visible(c.Name())
+}
+
 // collectionText is the line of a served collection, in width cells: what it
 // is called, which is what is cut, how many files it has, its server, the
 // agent it was approved for, and how long ago it was opened.
 func (m *Model) collectionText(c documents.Collection, width int) string {
 	const least = 10 // of the name, however long the rest is
 	rest := " · " + strings.Join([]string{plural(len(c.Files), "file"), clean(c.Server), RequesterName(c.Requester), age(m.now(), c.Opened)}, " · ")
-	return ansi.Truncate(clean(c.Name()), max(width-ansi.StringWidth(rest), least), "…") + rest
+	return ansi.Truncate(collectionName(c), max(width-ansi.StringWidth(rest), least), "…") + rest
 }
 
 // openCollection opens the collection's page, as openTree does a tree's
 // newest document.
 func (m *Model) openCollection(c documents.Collection) tea.Cmd {
 	b := m.b
-	return m.openServed(fmt.Sprintf("Opened %s from %s.", clean(c.Name()), clean(c.Server)), func() error { return b.OpenMedia(c.ID) })
+	return m.openServed(fmt.Sprintf("Opened %s from %s.", collectionName(c), clean(c.Server)), func() error { return b.OpenMedia(c.ID) })
 }

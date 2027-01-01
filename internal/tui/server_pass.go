@@ -424,7 +424,7 @@ func (m *Model) closeRow(server string, r passRow) tea.Cmd {
 		return nil
 	}
 	if c := r.media; c != nil {
-		m.form = &unserveForm{w: m.work, server: server, id: c.ID, what: clean(c.Name()), remove: m.b.RemoveMedia,
+		m.form = &unserveForm{w: m.work, server: server, id: c.ID, what: collectionName(*c), remove: m.b.RemoveMedia,
 			note: "Its page stops loading in the browser. The files stay where they are."}
 		return nil
 	}
