@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nearhost/nearhost/internal/config"
 	"github.com/nearhost/nearhost/internal/report"
 )
 
@@ -144,7 +145,7 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return writePrivate(path, append(data, '\n'))
+	return config.WritePrivate(path, append(data, '\n'))
 }
 
 // indexToken is where the token called name is in tokens, or -1.

@@ -1,0 +1,109 @@
+// Package link is a core's link to one other core: what it keeps of it
+// (link.json) and the calls it makes to it.
+package link
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/nearhost/nearhost/internal/config"
+	"github.com/nearhost/nearhost/internal/report"
+)
+
+// Peer is the other core, as this one knows it. The tokens are secrets: they
+// must not reach an error or a log.
+type Peer struct {
+	Core    string    `json:"core"` // its config.InstallID
+	Machine string    `json:"machine"`
+	URL     string    `json:"url"`            // https://nearhost.<domain>[:port]
+	RootPEM string    `json:"root,omitempty"` // "" for system roots
+	Token   string    `json:"token"`          // for calling it
+	Accepts string    `json:"accepts"`        // SHA-256 of the token it calls with
+	Joined  bool      `json:"joined"`         // this core joined the other, and took its push key
+	Linked  time.Time `json:"linked"`
+	Digest  string    `json:"digest,omitempty"` // of its state last applied
+}
+
+// File is link.json. Its methods are safe for concurrent use.
+type File struct {
+	path string
+	mu   sync.Mutex
+}
+
+// OpenFile returns the link file at path. Nothing is read or made until it is
+// used.
+func OpenFile(path string) *File { return &File{path: path} }
+
+// Peer returns the other core, and false when this core is linked to none. A
+// file that can't be read or understood is an error with the code link.file,
+// never taken for no link, and is left as it is. One without the other core's
+// ID, address and token is such a file.
+func (f *File) Peer() (Peer, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, err := f.read()
+	if errors.Is(err, fs.ErrNotExist) {
+		return Peer{}, false, nil
+	}
+	if err != nil {
+		return Peer{}, false, f.damaged().Wrap(err)
+	}
+	var p Peer
+	// Why it can't be parsed is left out: that may quote the file.
+	if json.Unmarshal(data, &p) != nil || p.Core == "" || p.URL == "" || p.Token == "" {
+		return Peer{}, false, f.damaged()
+	}
+	return p, true, nil
+}
+
+// read returns what the file holds, having taken away others' access to it.
+// On Windows modes mean nothing.
+func (f *File) read() ([]byte, error) {
+	info, err := os.Stat(f.path)
+	if err != nil {
+		return nil, err
+	}
+	if runtime.GOOS != "windows" && info.Mode().IsRegular() && info.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(f.path, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return os.ReadFile(f.path)
+}
+
+// damaged is the error for a file that can't be used.
+func (f *File) damaged() *report.Message {
+	return report.Errorf(report.LinkFile, "Nearhost could not read or understand %s, which holds the link to another core.", f.path).
+		Then("Repair the file, or delete it and link the two cores again.")
+}
+
+// Save keeps p as the other core, in place of any before it. The file is left
+// readable by its user alone.
+func (f *File) Save(p Peer) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
+		return err
+	}
+	return config.WritePrivate(f.path, append(data, '\n'))
+}
+
+// Clear forgets the other core, whether or not its file can be understood.
+func (f *File) Clear() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := os.Remove(f.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}

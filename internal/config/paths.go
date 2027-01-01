@@ -137,6 +137,10 @@ func PushPath() (string, error) { return dataFile("push.json") }
 // which holds their hashes only. It is in DataDir, mode 0600.
 func NotifyTokensPath() (string, error) { return dataFile("notify-tokens.json") }
 
+// LinkPath is the file of the link to another core, which holds the token for
+// calling it. It is in DataDir, mode 0600.
+func LinkPath() (string, error) { return dataFile("link.json") }
+
 // dataFile is the file called name in DataDir.
 func dataFile(name string) (string, error) {
 	d, err := DataDir()
