@@ -264,6 +264,11 @@ func (f pooledFS) RealPath(ctx context.Context, p string) (string, error) {
 	return use(ctx, f, func(fsys FS) (string, error) { return fsys.RealPath(ctx, p) }, nil)
 }
 
+// SystemPath gives the path the server's system has for p, as far as it can say.
+func (f pooledFS) SystemPath(ctx context.Context, p string) (string, error) {
+	return use(ctx, f, func(fsys FS) (string, error) { return fsys.SystemPath(ctx, p) }, nil)
+}
+
 // Stat returns the file information for p on the server.
 func (f pooledFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 	return use(ctx, f, func(fsys FS) (fs.FileInfo, error) { return fsys.Stat(ctx, p) }, nil)

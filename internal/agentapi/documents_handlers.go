@@ -158,6 +158,9 @@ func (s *Server) docRequest(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrBadDocument):
 		fail(w, http.StatusBadRequest, failed(report.AgentNotADocument, err))
 		return
+	case errors.Is(err, ErrUnconfirmed):
+		fail(w, http.StatusBadRequest, failed(report.AgentPathUnconfirmed, err).With("path", doc))
+		return
 	case err != nil:
 		fail(w, http.StatusBadGateway, failed(report.AgentDocumentFailed, err))
 		return

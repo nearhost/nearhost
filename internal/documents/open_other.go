@@ -12,3 +12,6 @@ import (
 func openedPath(*os.File) (string, error) {
 	return "", errors.ErrUnsupported
 }
+
+// openToName is not asked here, as openedPath names nothing.
+func openToName(string) (*os.File, error) { return nil, errors.ErrUnsupported }

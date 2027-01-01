@@ -312,6 +312,7 @@ func TestDocumentValidation(t *testing.T) {
 		want   string
 	}{
 		"bad document": {fmt.Errorf("%w: plan.txt isn't markdown or HTML", ErrBadDocument), 400, "plan.txt isn't markdown or HTML"},
+		"unconfirmed":  {fmt.Errorf("give its real path: %w", ErrUnconfirmed), 400, "give its real path"},
 		"not there":    {fmt.Errorf("stat /srv/app/plan.md: %w", fs.ErrNotExist), 404, "/srv/app/plan.md"},
 		"disconnected": {fmt.Errorf("reading: %w", ErrNotConnected), 409, "select apollo in Nearhost and press c"},
 		"other":        {errors.New("sftp broke"), 502, "sftp broke"},

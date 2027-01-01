@@ -226,13 +226,8 @@ func TestOpenedBelow(t *testing.T) {
 		{"windows", "//srv/share/p", `\\?\UNC\srv\other\p\a.md`, ""},
 		{"windows", "D:", `\\?\D:\a.md`, "a.md"},
 		{"windows", "D:/", `\\?\D:\n\a.md`, "n/a.md"},
-		// A subst or mapped drive, by where it leads.
+		// A subst or mapped drive is never what the system says.
 		{"windows", "Z:/p", `\\?\D:\work\p\a.md`, ""},
-		{"windows", onDrive(`\\?\D:\work`, "/p"), `\\?\D:\work\p\a.md`, "a.md"},
-		{"windows", onDrive(`\\?\D:\work`, "/"), `\\?\D:\work\a.md`, "a.md"},
-		{"windows", onDrive(`\\?\D:\`, "/p"), `\\?\D:\p\a.md`, "a.md"},
-		{"windows", onDrive(`\\?\D:\work`, "/p"), `\\?\D:\work\outside\a.md`, ""},
-		{"windows", onDrive(`\\?\UNC\srv\share\sub`, "/p"), `\\?\UNC\srv\share\sub\p\a.md`, "a.md"},
 	} {
 		goos, _, sensitive := strings.Cut(tc.goos, ", ")
 		got, ok := openedBelow(goos, tc.root, tc.file, sensitive)
@@ -960,9 +955,6 @@ func TestSameOpened(t *testing.T) {
 		{"windows", `\\?\UNC\srv\share\Hero.png`, "//srv/share/hero.png", false},
 		{"windows", `\\?\UNC\srv\other\hero.png`, "//srv/share/hero.png", false},
 		{"windows", `\\?\D:\work\a\hero.png`, "Z:/a/hero.png", false},
-		{"windows", `\\?\D:\work\a\hero.png`, onDrive(`\\?\D:\work`, "/a/hero.png"), true},
-		{"windows", `\\?\D:\work\outside\hero.png`, onDrive(`\\?\D:\work`, "/a/hero.png"), false},
-		{"windows", `\\?\D:\a\hero.png`, onDrive(`\\?\D:\`, "/a/hero.png"), true},
 	} {
 		goos, _, sensitive := strings.Cut(tc.goos, ", ")
 		if got := sameOpened(goos, tc.opened, tc.p, sensitive); got != tc.want {
@@ -1016,6 +1008,53 @@ func TestOpenedAtGoesByTheName(t *testing.T) {
 	}
 	if rel, ok := openedBelowRoot(f, dir, p); !ok || rel != "outside/link.md" {
 		t.Errorf("the link below the folder above both = %q, %v; want its own path", rel, ok)
+	}
+}
+
+// A system that fails to name an open file leaves nothing to go by, though the
+// file is the one at its path. Linux names none whose path is over a page long.
+func TestFileTheSystemCannotNameIsRefused(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
+	dir, p := openTree(t)
+	deep, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		name := strings.Repeat("d", 250)
+		if err := deep.Mkdir(name, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		next, err := deep.OpenRoot(name)
+		deep.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deep = next
+	}
+	defer deep.Close()
+	f, err := deep.Create("a.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	linkOpenFile(t, f, p)
+	if got, err := openedPath(f); err == nil {
+		t.Fatalf("the system names the file %.60s…, want it to fail", got)
+	}
+	if !sameFileAt(f, p) {
+		t.Fatal("the open file isn't the one at its path")
+	}
+	if openedAt(f, p) {
+		t.Error("openedAt let it pass")
+	}
+	if rel, ok := openedBelowRoot(f, dir, p); ok {
+		t.Errorf("openedBelowRoot let it pass as %q", rel)
 	}
 }
 

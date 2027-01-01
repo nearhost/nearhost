@@ -50,6 +50,12 @@ func (v volumeFS) RealPath(ctx context.Context, p string) (string, error) {
 	return clientPath(got), err
 }
 
+// SystemPath is SFTPFS's, with the server's spelling of the volume.
+func (v volumeFS) SystemPath(ctx context.Context, p string) (string, error) {
+	got, err := v.FS.SystemPath(ctx, serverPath(p))
+	return clientPath(got), err
+}
+
 // Stat is SFTPFS's, with the server's spelling of the volume.
 func (v volumeFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 	return v.FS.Stat(ctx, serverPath(p))

@@ -3,7 +3,6 @@ package documents
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,68 +12,45 @@ import (
 	"github.com/nearhost/nearhost/internal/testutil"
 )
 
-// substDrive makes a free drive letter lead to folder until the test ends, and
-// returns it, such as Q:.
-func substDrive(t *testing.T, folder string) string {
+// systemPath is p as the user is asked about it.
+func systemPath(t *testing.T, p string) string {
 	t.Helper()
-	for c := 'Z'; c > 'F'; c-- {
-		drive := string(c) + ":"
-		if _, err := os.Stat(drive + `\`); err == nil {
-			continue
-		}
-		if out, err := exec.Command("subst", drive, folder).CombinedOutput(); err != nil {
-			t.Logf("subst %s: %v %s", drive, err, out)
-			continue
-		}
-		t.Cleanup(func() {
-			if out, err := exec.Command("subst", drive, "/D").CombinedOutput(); err != nil {
-				t.Errorf("subst %s /D: %v %s", drive, err, out)
-			}
-		})
-		return drive
-	}
-	t.Skip("no drive letter to use")
-	return ""
-}
-
-// shortPath is p with the short names Windows has for its folders.
-func shortPath(t *testing.T, p string) string {
-	t.Helper()
-	in, err := windows.UTF16PtrFromString(filepath.FromSlash(p))
+	got, err := LocalFS{}.SystemPath(context.Background(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	buf := make([]uint16, windows.MAX_LONG_PATH)
-	n, err := windows.GetShortPathName(in, &buf[0], uint32(len(buf)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return windows.UTF16ToString(buf[:n])
+	return got
 }
 
-// A drive that leads to a folder serves the trees on it, whatever case or short
-// names it was made with, and nothing once the folder is swapped for a link.
+// A folder on a drive that stands for another is approved and served by its own
+// path, however the drive was made, and nothing once it is swapped for a link.
 func TestRootOnASubstDrive(t *testing.T) {
-	for name, spell := range map[string]func(t *testing.T, p string) string{
-		"as stored":       func(_ *testing.T, p string) string { return p },
-		"in another case": func(_ *testing.T, p string) string { return strings.ToUpper(p) },
-		"by short names":  shortPath,
+	for name, spell := range map[string]func(t *testing.T, f *fixture) string{
+		"as stored":       func(_ *testing.T, f *fixture) string { return f.root + "/above" },
+		"in another case": func(_ *testing.T, f *fixture) string { return strings.ToUpper(f.root + "/above") },
+		"by short names":  func(t *testing.T, f *fixture) string { return testutil.ShortPath(t, f.root+"/above") },
+		"through a link": func(t *testing.T, f *fixture) string {
+			link := filepath.Join(filepath.FromSlash(f.dir), "link")
+			testutil.Symlink(t, filepath.FromSlash(f.root+"/above"), link)
+			return link
+		},
+		"through another drive": func(t *testing.T, f *fixture) string {
+			return testutil.PointedDrive(t, filepath.FromSlash(f.root)) + `\above`
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := rootFixture(t)
-			f.write(t, "above/a.md", "approved")
-			f.write(t, "other/a.md", "SECRET")
-			drive := substDrive(t, spell(t, filepath.FromSlash(f.root+"/above")))
+			drive := testutil.PointedDrive(t, filepath.FromSlash(spell(t, f)))
 			tr, rec := f.treeOf(t, drive+`\root`, "notes/a.md")
 			isApproved(t, "a folder on the drive", rec)
-
+			if want := f.root + "/above/root"; tr.Root != want {
+				t.Errorf("the root is %s, want the folder's own path, %s", tr.Root, want)
+			}
 			for what, swap := range rootSwaps {
 				beforeOpen = func(string) { f.link(t, swap.at, swap.to) }
 				isDocMissing(t, what+" swapped", f.getDoc(tr))
 				beforeOpen = nil
-				if what == "the folder above" {
-					isDocMissing(t, what+" still swapped", f.getDoc(tr))
-				}
+				isDocMissing(t, what+" still swapped", f.getDoc(tr))
 				f.back(t, swap.at)
 				isApproved(t, what+" put back", f.getDoc(tr))
 			}
@@ -82,78 +58,146 @@ func TestRootOnASubstDrive(t *testing.T) {
 	}
 }
 
-// A drive made with a path through a link can't be told from one whose folder
-// was swapped for a link, so nothing on it is served.
-func TestRootOnASubstDriveThroughALink(t *testing.T) {
+// A path by a drive that stands for a folder is never served, whatever it leads
+// to: only SystemPath's is.
+func TestDriveLetterOfAFolderIsRefused(t *testing.T) {
 	f := rootFixture(t)
-	link := filepath.Join(filepath.FromSlash(f.dir), "link")
-	testutil.Symlink(t, filepath.FromSlash(f.root+"/above"), link)
-	_, rec := f.treeOf(t, substDrive(t, link)+`\root`, "notes/a.md")
-	isDocMissing(t, "a drive through a link", rec)
+	drive := testutil.PointedDrive(t, filepath.FromSlash(f.root+"/above"))
+	p := drive + "/root/notes/a.md"
+	if file, rel, err := (LocalFS{}).Open(context.Background(), drive+"/root", p); err == nil {
+		file.Close()
+		t.Errorf("Open below %s gave %q, want it refused", drive, rel)
+	}
+	if file, err := (LocalFS{}).OpenAt(context.Background(), p); err == nil {
+		file.Close()
+		t.Errorf("OpenAt %s, want it refused", p)
+	}
 }
 
-// A short name is made long as the root is resolved.
+// A drive defined straight onto a folder of a device, which subst never does, is
+// the folder's own path too.
+func TestDriveDefinedOnADevice(t *testing.T) {
+	f := rootFixture(t)
+	above := filepath.FromSlash(f.root + "/above")
+	buf := make([]uint16, windows.MAX_PATH)
+	if _, err := windows.QueryDosDevice(windows.StringToUTF16Ptr(filepath.VolumeName(above)), &buf[0], uint32(len(buf))); err != nil {
+		t.Fatal(err)
+	}
+	// A letter that is free, as PointedDrive finds it.
+	drive := testutil.PointedDrive(t, above)
+	name := windows.StringToUTF16Ptr(drive)
+	target := windows.StringToUTF16Ptr(windows.UTF16ToString(buf) + above[len(filepath.VolumeName(above)):])
+	if err := windows.DefineDosDevice(windows.DDD_RAW_TARGET_PATH|windows.DDD_NO_BROADCAST_SYSTEM, name, target); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		const flags = windows.DDD_RAW_TARGET_PATH | windows.DDD_REMOVE_DEFINITION | windows.DDD_EXACT_MATCH_ON_REMOVE | windows.DDD_NO_BROADCAST_SYSTEM
+		if err := windows.DefineDosDevice(flags, name, target); err != nil {
+			t.Error(err)
+		}
+	})
+	letter := f.table.Add(LocalServer, drive+"/root", "claude", "notes/a.md")
+	isDocMissing(t, "by the drive's letter", f.getDoc(letter))
+	tr, rec := f.treeOf(t, drive+`\root`, "notes/a.md")
+	isApproved(t, "on the drive", rec)
+	if want := f.root + "/above/root"; tr.Root != want {
+		t.Errorf("the root is %s, want %s", tr.Root, want)
+	}
+}
+
+// A short name is made long.
 func TestRootByItsShortName(t *testing.T) {
 	f := newFixture(t)
 	f.write(t, "a long folder name/notes/a.md", "approved")
-	short := shortPath(t, f.root+"/a long folder name")
-	if !strings.Contains(short, "~") {
-		t.Skip("this volume has no short names")
-	}
-	_, rec := f.treeOf(t, short, "notes/a.md")
-	isApproved(t, short, rec)
+	_, rec := f.treeOf(t, testutil.ShortPath(t, f.root+"/a long folder name"), "notes/a.md")
+	isApproved(t, "by its short name", rec)
 }
 
-// A folder of this machine by its share, \\localhost\C$, which an administrator
-// has, and by a drive mapped to the share or to a folder of it.
+// A folder on a share is served by the share's path.
 func TestRootOnAShare(t *testing.T) {
-	f := rootFixture(t)
-	vol := filepath.VolumeName(f.root)
-	share := `\\localhost\` + strings.TrimSuffix(vol, ":") + `$`
-	below := filepath.FromSlash(f.root[len(vol):] + "/above/root")
-	if _, err := os.Stat(share + below); err != nil {
-		t.Skipf("no share to use: %v", err)
+	share := testutil.ShareFolder(t)
+	f := newFixture(t)
+	for rel, body := range map[string]string{"root/notes/a.md": "approved", "root/notes/index.html": "index"} {
+		p := filepath.Join(share, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// The handler's paths lose the share's second slash, so no tree is served by
-	// a share's own path. Open takes one all the same.
-	ctx := context.Background()
-	root, err := LocalFS{}.RealPath(ctx, share+below)
-	if err != nil {
-		t.Fatal(err)
+	tr, rec := f.treeOf(t, share+`\root`, "notes/a.md")
+	isApproved(t, "by the share's path", rec)
+	t.Logf("%s is %s", share, tr.Root)
+	if !isShare(tr.Root) {
+		t.Errorf("the root is %s, want a share's path", tr.Root)
 	}
-	file, rel, err := LocalFS{}.Open(ctx, root, root+"/notes/a.md")
-	if err != nil || rel != "notes/a.md" {
-		t.Errorf("Open below %s = %q, %v", root, rel, err)
+	if rec := f.get(tr.ID + "/notes/"); rec.Code != 200 || rec.Body.String() != "index" {
+		t.Errorf("a folder's index.html: %d %q", rec.Code, rec.Body.String())
 	}
-	if err == nil {
-		file.Close()
+	isDocMissing(t, "a file that isn't there", f.get(tr.ID+"/notes/none.md"))
+	top := filepath.ToSlash(filepath.VolumeName(share))
+	if got, err := (LocalFS{}).RealPath(context.Background(), top); err != nil || cleanPath(got) != top || cleanPath(systemPath(t, top)) != top {
+		t.Errorf("the share's top, %s, resolves to %s, %v, and is %s", top, got, err, systemPath(t, top))
 	}
+}
 
-	for name, target := range map[string]string{"the share": share, "a folder of it": share + filepath.Dir(below)} {
-		drive := ""
-		for c := 'Z'; c > 'F' && drive == ""; c-- {
-			d := string(c) + ":"
-			if _, err := os.Stat(d + `\`); err == nil {
-				continue
-			}
-			if out, err := exec.Command("net", "use", d, target, "/persistent:no").CombinedOutput(); err != nil {
-				t.Logf("net use %s %s: %v %s", d, target, err, out)
-				continue
-			}
-			drive = d
+// Media goes by the same paths.
+func TestMediaOnASubstDrive(t *testing.T) {
+	f := newFixture(t)
+	c := f.show(t, "one/hero.png")
+	f.write(t, "two/hero.png", "SECRET")
+	drive := testutil.PointedDrive(t, filepath.FromSlash(f.root+"/one"))
+	add := func(p string) string {
+		return f.media.Add(Collection{Server: LocalServer, Requester: "claude", Files: []MediaFile{{Name: "hero.png", Kind: KindImage, Path: p}}}).ID
+	}
+	if p := systemPath(t, drive+"/hero.png"); p != c.Files[0].Path {
+		t.Errorf("on the drive it is %s, want %s", p, c.Files[0].Path)
+	}
+	letter := add(drive + "/hero.png")
+	isMissing(t, "by the drive's letter", f.get(letter+"/1/hero.png"))
+	testutil.PointDrive(t, drive, filepath.FromSlash(f.root+"/two"))
+	isMissing(t, "by the drive's letter, pointed elsewhere", f.get(letter+"/1/hero.png"))
+}
+
+// A tree at the top of a drive is served. Its root is C:, which is also how
+// Windows writes the folder this process is in on C.
+func TestConfirmAtADrivesRoot(t *testing.T) {
+	system := systemPath(t, os.Getenv("SystemRoot")+`\win.ini`)
+	drive, rel := system[:2], system[3:]
+	if err := ConfirmDocument(context.Background(), LocalFS{}, cleanPath(drive+"/"), rel); err != nil {
+		t.Errorf("%s below %s: %v", rel, drive, err)
+	}
+}
+
+// A drive mapped to the top of a share, as most are, gives way to another
+// folder laid out the same: what was approved is still what is served.
+func TestMappedDriveThenPointedElsewhere(t *testing.T) {
+	share := filepath.Join(testutil.ShareFolder(t), "notes")
+	vol := filepath.VolumeName(share)
+	f := newFixture(t)
+	below := strings.TrimPrefix(share, vol)
+	for dir, body := range map[string]string{share: "approved", filepath.Join(filepath.FromSlash(f.root), below): "SECRET"} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
 		}
-		if drive == "" {
-			t.Errorf("%s: no drive could be mapped", name)
-			continue
-		}
-		rest := below
-		if name != "the share" {
-			rest = `\root`
-		}
-		_, rec := f.treeOf(t, drive+rest, "notes/a.md")
-		isApproved(t, "a drive mapped to "+name, rec)
-		if out, err := exec.Command("net", "use", drive, "/delete", "/y").CombinedOutput(); err != nil {
-			t.Errorf("net use %s /delete: %v %s", drive, err, out)
+		if err := os.WriteFile(filepath.Join(dir, "a.md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
+	drive := testutil.PointedDrive(t, vol)
+	tr, rec := f.treeOf(t, drive+below, "a.md")
+	isApproved(t, "on the mapped drive", rec)
+	if !isShare(tr.Root) {
+		t.Errorf("the root is %s, want the share's path", tr.Root)
+	}
+	letter := f.table.Add(LocalServer, filepath.ToSlash(drive+below), "claude", "a.md")
+	isDocMissing(t, "by the drive's letter", f.get(letter.ID+"/a.md?raw"))
+
+	testutil.PointDrive(t, drive, filepath.FromSlash(f.root))
+	if body, err := os.ReadFile(drive + below + `\a.md`); err != nil || string(body) != "SECRET" {
+		t.Fatalf("the drive leads to %q, %v, want the other folder", body, err)
+	}
+	isApproved(t, "with the drive pointed elsewhere", f.get(tr.ID+"/a.md?raw"))
+	isDocMissing(t, "by the drive's letter, pointed elsewhere", f.get(letter.ID+"/a.md?raw"))
 }

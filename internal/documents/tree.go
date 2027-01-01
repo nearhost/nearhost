@@ -6,7 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -29,8 +32,8 @@ func IsDocument(name string) bool {
 // Below returns p relative to root, with "/" separators. ok is false when p
 // is outside root, is root itself, or has a segment starting with ".". Paths
 // are cleaned but never resolved, so callers pass resolved paths. Windows
-// drive paths (C:/x on the laptop, /C:/x on a server) compare without case
-// and only on the same drive.
+// drive paths (C:/x on the laptop, /C:/x on a server) and shares (//srv/share/x)
+// compare without case, and only on the same drive or share.
 func Below(root, p string) (rel string, ok bool) {
 	root, p = cleanPath(root), cleanPath(p)
 	if samePath(p, root) {
@@ -62,8 +65,12 @@ func aboveOrAt(dir, p string) bool {
 
 // cleanPath is path.Clean, except that a Windows drive path keeps its drive:
 // ".." stops at the drive's root, as /C:/.. is /C:, never /. The path keeps
-// its form, C:/x on the laptop or /C:/x on a server.
+// its form, C:/x on the laptop or /C:/x on a server. A share, //srv/share/x,
+// keeps both its slashes.
 func cleanPath(p string) string {
+	if isShare(p) {
+		return "/" + path.Clean(p)
+	}
 	if remotepath.Drive(p) == "" {
 		return path.Clean(p)
 	}
@@ -74,17 +81,32 @@ func cleanPath(p string) string {
 	return c
 }
 
+// isShare reports whether p, in slash form, is on a Windows share,
+// //srv/share/x. The package is given resolved paths, and no other system's
+// start so.
+func isShare(p string) bool { return strings.HasPrefix(p, "//") }
+
+// joinPath is path.Join of root and rel, a path below it, except that a share
+// keeps both its slashes.
+func joinPath(root, rel string) string {
+	if isShare(root) {
+		return "/" + path.Join(root, rel)
+	}
+	return path.Join(root, rel)
+}
+
 // samePath reports whether the cleaned paths a and b are the same: without
-// regard to case for a Windows drive path, as Windows names compare.
+// regard to case for a path on a Windows drive or share, as Windows names
+// compare.
 func samePath(a, b string) bool {
-	if remotepath.Drive(b) != "" {
+	if remotepath.Drive(b) != "" || isShare(b) {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
 }
 
 // hasPathPrefix reports whether p starts with prefix, a cleaned folder with
-// a trailing slash: without regard to case when it is a Windows drive path.
+// a trailing slash: without regard to case when it is a Windows path.
 func hasPathPrefix(p, prefix string) bool {
 	return len(p) >= len(prefix) && samePath(p[:len(prefix)], prefix)
 }
@@ -108,11 +130,12 @@ func InHiddenFolder(p string) bool {
 // folder is used. ok is false when that folder is "/", home or above home, so
 // there is no acceptable root. hidden reports whether the root is in a hidden
 // folder (InHiddenFolder), where a tree serves only documents and web assets.
-// All paths are absolute and resolved.
-func ChooseRoot(sent, doc, home string, hasGit func(dir string) bool) (root string, hidden, ok bool) {
+// All paths are absolute and resolved. holdsHome, when it isn't nil, tells of a
+// folder that is home or above it by another path (HoldsFolder).
+func ChooseRoot(sent, doc, home string, hasGit, holdsHome func(dir string) bool) (root string, hidden, ok bool) {
 	doc, home = cleanPath(doc), cleanPath(home)
-	dir := path.Dir(doc)
-	barred := func(p string) bool { return aboveOrAt(p, home) }
+	dir := cleanPath(doc[:strings.LastIndex(doc, "/")+1])
+	barred := func(p string) bool { return aboveOrAt(p, home) || (holdsHome != nil && holdsHome(p)) }
 	if sent != "" {
 		sent = cleanPath(sent)
 		if (samePath(sent, dir) || hasGit(sent)) && !barred(sent) {
@@ -127,6 +150,33 @@ func ChooseRoot(sent, doc, home string, hasGit func(dir string) bool) (root stri
 	return dir, InHiddenFolder(dir), true
 }
 
+// HoldsFolder reports whether dir, a folder on this machine, is the folder home
+// or one above it, whatever paths the two go by: a mount of it elsewhere or a
+// share of this machine is the same folder.
+func HoldsFolder(dir, home string) bool {
+	at, err := os.Stat(wholeDrive(dir))
+	if err != nil {
+		return false
+	}
+	homes := []string{home}
+	if runtime.GOOS == "darwin" {
+		// The data volume has home too, and the folders above it there are
+		// others than the ones at /.
+		homes = append(homes, dataVolume+home)
+	}
+	for _, p := range homes {
+		for p = filepath.Clean(p); ; p = filepath.Dir(p) {
+			if above, err := os.Stat(p); err == nil && os.SameFile(at, above) {
+				return true
+			}
+			if filepath.Dir(p) == p {
+				break
+			}
+		}
+	}
+	return false
+}
+
 // Doc is one document in a tree. Path is relative to the tree's root.
 type Doc struct {
 	Path   string
@@ -134,7 +184,7 @@ type Doc struct {
 }
 
 // Tree is a folder Nearhost serves on a server. Root is resolved, as the
-// server's FS.RealPath gives it, and is all that is kept of the folder that was
+// server's FS.SystemPath gives it, and is all that is kept of the folder that was
 // approved: a tree whose root resolves elsewhere later serves nothing, and a
 // file is served only when the one opened is below that path. Docs is newest first.
 // Requester is the agent the tree was approved for. Hidden is set when Root

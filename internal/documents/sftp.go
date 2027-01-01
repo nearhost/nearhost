@@ -61,6 +61,10 @@ func (f sftpFS) RealPath(ctx context.Context, p string) (string, error) {
 	}, nil)
 }
 
+// SystemPath is RealPath: SFTP has no call for the path the server's system
+// gives.
+func (f sftpFS) SystemPath(ctx context.Context, p string) (string, error) { return f.RealPath(ctx, p) }
+
 // Stat returns the file information for p, following symlinks.
 func (f sftpFS) Stat(ctx context.Context, p string) (fs.FileInfo, error) {
 	return withContext(ctx, func() (fs.FileInfo, error) {

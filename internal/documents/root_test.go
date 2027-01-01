@@ -2,6 +2,8 @@ package documents
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -112,11 +114,11 @@ func TestRootSwappedWhenApproved(t *testing.T) {
 	}
 }
 
-// treeOf is the tree of root, resolved as Resolve does, in f's table, and what
+// treeOf is the tree of root, by the path Resolve gives it, in f's table, and what
 // it answers for rel.
 func (f *fixture) treeOf(t *testing.T, root, rel string) (Tree, *httptest.ResponseRecorder) {
 	t.Helper()
-	real, err := LocalFS{}.RealPath(context.Background(), root)
+	real, err := LocalFS{}.SystemPath(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,17 +167,9 @@ func TestRootReachedThroughALink(t *testing.T) {
 	isApproved(t, "below a link", rec)
 }
 
-// On Linux a few folders ignore case too, such as those of a FAT volume, and the
-// system names a file there in whichever case was used first. That is no longer
-// the approved path, so the two tests below don't hold there.
-const linuxGoesByOneSpelling = "Linux takes another spelling for another path"
-
 // A root approved in another case than it is stored in is one folder where the
 // file system ignores case.
 func TestRootApprovedInAnotherCase(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip(linuxGoesByOneSpelling)
-	}
 	f := rootFixture(t)
 	if _, err := os.Stat(f.root + "/ABOVE/Root"); err != nil {
 		t.Skip("this file system tells case apart")
@@ -184,11 +178,8 @@ func TestRootApprovedInAnotherCase(t *testing.T) {
 	isApproved(t, "in another case", rec)
 }
 
-// The same for the names' Unicode form, which macOS ignores.
+// The same for the names' Unicode form.
 func TestRootApprovedInAnotherUnicodeForm(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip(linuxGoesByOneSpelling)
-	}
 	f := newFixture(t)
 	f.write(t, "caf\u00e9/notes/a.md", "approved")
 	other := f.root + "/cafe\u0301"
@@ -250,5 +241,77 @@ func TestRootOnAnotherVolume(t *testing.T) {
 		}
 		isDocMissing(t, folder+", swapped", f.getDoc(tr))
 		beforeOpen = nil
+	}
+}
+
+// Linux, macOS and Windows name a folder that can be entered but not listed.
+func TestSystemPathOfAFolderThatCannotBeListed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("folder permission bits are Unix only")
+	}
+	f := rootFixture(t)
+	root := f.root + "/above/root"
+	if err := os.Chmod(root, 0o311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(root, 0o755) })
+	_, rec := f.treeOf(t, root, "notes/a.md")
+	isApproved(t, "a folder that can't be listed", rec)
+}
+
+// Home is known by another path to it, and so is a folder above it.
+func TestHoldsFolder(t *testing.T) {
+	f := rootFixture(t)
+	home := f.root + "/above/root"
+	link := filepath.Join(f.dir, "link")
+	testutil.Symlink(t, filepath.FromSlash(f.root+"/above"), link)
+	for dir, want := range map[string]bool{
+		home: true, f.root + "/above": true, f.dir: true, link: true, link + "/root": true,
+		home + "/notes": false, f.root + "/other": false, f.root + "/none": false,
+	} {
+		if got := HoldsFolder(dir, home); got != want {
+			t.Errorf("HoldsFolder(%s) = %v, want %v", dir, got, want)
+		}
+	}
+	if runtime.GOOS == "darwin" && !HoldsFolder(dataVolume, home) {
+		t.Errorf("HoldsFolder(%s) = false", dataVolume)
+	}
+}
+
+// elsewhereFS is this machine's files, on a system that gives each opened file
+// another path than the one it was asked for by.
+type elsewhereFS struct{ LocalFS }
+
+func (elsewhereFS) Open(_ context.Context, _, p string) (File, string, error) {
+	return nil, "", &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
+}
+
+func (elsewhereFS) OpenAt(_ context.Context, p string) (File, error) {
+	return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
+}
+
+// A file that a request would answer is missing isn't confirmed while it is
+// there, and is missing when it is.
+func TestConfirmIsWhatARequestWouldSay(t *testing.T) {
+	f := rootFixture(t)
+	ctx, root := context.Background(), f.root+"/above/root"
+	for name, c := range map[string]struct {
+		fsys      FS
+		root, rel string
+		want      error
+	}{
+		"served":              {LocalFS{}, root, "notes/a.md", nil},
+		"named elsewhere":     {elsewhereFS{}, root, "notes/a.md", ErrUnconfirmed},
+		"gone":                {LocalFS{}, root, "notes/none.md", fs.ErrNotExist},
+		"a folder above gone": {LocalFS{}, root + "/none", "a.md", fs.ErrNotExist},
+	} {
+		check := func(what string, err error) {
+			t.Helper()
+			if !errors.Is(err, c.want) || (c.want == fs.ErrNotExist && errors.Is(err, ErrUnconfirmed)) {
+				t.Errorf("%s, %s: %v, want %v", name, what, err, c.want)
+			}
+		}
+		check("a document", ConfirmDocument(ctx, c.fsys, c.root, c.rel))
+		check("a media file", ConfirmFile(ctx, c.fsys, c.root+"/"+c.rel))
 	}
 }

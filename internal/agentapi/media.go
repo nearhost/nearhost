@@ -94,13 +94,14 @@ func (e *MediaProblems) paths() []string {
 	return paths
 }
 
-// code is the code for all the problems together: that the files aren't
-// there only when that is what is wrong with each.
+// code is the code for all the problems together: the one that each of them
+// has, or else that they aren't media Nearhost can show.
 func (e *MediaProblems) code() report.Code {
-	if slices.ContainsFunc(e.Files, func(f MediaProblem) bool { return f.Code != report.AgentMediaNotThere }) {
+	code := e.Files[0].Code
+	if slices.ContainsFunc(e.Files, func(f MediaProblem) bool { return f.Code != code }) {
 		return report.AgentNotMedia
 	}
-	return report.AgentMediaNotThere
+	return code
 }
 
 // MediaRequest is a set of media files waiting for the user's answer to

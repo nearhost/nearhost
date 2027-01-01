@@ -1301,3 +1301,17 @@ func TestNotMediaNamesTheFile(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// Files that fail for one reason have its code, and others the general one.
+func TestMediaProblemsCode(t *testing.T) {
+	gone, unconfirmed := MediaProblem{Code: report.AgentMediaNotThere}, MediaProblem{Code: report.AgentPathUnconfirmed}
+	for want, files := range map[report.Code][]MediaProblem{
+		report.AgentMediaNotThere:   {gone, gone},
+		report.AgentPathUnconfirmed: {unconfirmed},
+		report.AgentNotMedia:        {gone, unconfirmed},
+	} {
+		if got := (&MediaProblems{Files: files}).code(); got != want {
+			t.Errorf("%+v: %s, want %s", files, got, want)
+		}
+	}
+}

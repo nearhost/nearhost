@@ -3,6 +3,7 @@ package documents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -25,6 +26,13 @@ type File interface {
 type FS interface {
 	// RealPath returns p with every symlink resolved.
 	RealPath(ctx context.Context, p string) (string, error)
+	// SystemPath returns the path the system itself gives for what p leads
+	// to, in which no link, drive letter that stands for a folder, or other
+	// spelling is left, so that it means the same folder later on. It is what
+	// the user is asked about. It gives an error wrapping ErrUnconfirmed when
+	// p is there and the system can't say. Over SFTP it is RealPath, as a
+	// server has no way to say.
+	SystemPath(ctx context.Context, p string) (string, error)
 	// Stat returns the file information for p, following symlinks.
 	Stat(ctx context.Context, p string) (fs.FileInfo, error)
 	// Open opens p, a path RealPath returned below root, a tree's resolved
@@ -47,6 +55,11 @@ type FS interface {
 // to.
 var ErrNotConnected = errors.New("the server isn't connected")
 
+// ErrUnconfirmed is wrapped by errors for a file or folder that is there,
+// while the system can't say where that is, or would say otherwise when a page
+// asks for it.
+var ErrUnconfirmed = errors.New("the system doesn't confirm the path")
+
 // Opener returns the FS for server. It returns an error wrapping
 // ErrNotConnected for a server that isn't connected.
 type Opener func(ctx context.Context, server string) (FS, error)
@@ -58,11 +71,46 @@ type LocalFS struct{}
 // result in slash form, as the documents package works in slash form. The
 // other methods take slash or native form, as Windows' file APIs accept both.
 func (LocalFS) RealPath(_ context.Context, p string) (string, error) {
-	real, err := filepath.EvalSymlinks(p)
+	real, err := filepath.EvalSymlinks(wholeDrive(p))
 	if err != nil {
 		return "", err
 	}
 	return filepath.ToSlash(real), nil
+}
+
+// wholeDrive is p, with a tree's root at the top of a Windows drive, C:, as
+// C:/. Windows reads C: as the folder this process is in on that drive.
+func wholeDrive(p string) string {
+	if p != "" && p == filepath.VolumeName(p) {
+		return p + "/"
+	}
+	return p
+}
+
+// SystemPath opens what p leads to, as far as naming it takes, and returns the
+// path the system gives for that, in slash form. So a path on a subst or mapped
+// drive becomes the folder's or the share's own, and one typed in another case,
+// by short names or through macOS's data volume becomes the one it is known by.
+// Where the system names no open file (open_other.go), it is RealPath.
+func (l LocalFS) SystemPath(ctx context.Context, p string) (string, error) {
+	if !namesOpenFiles() {
+		return l.RealPath(ctx, p)
+	}
+	f, err := openToName(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	name, err := openedPath(f)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s: %w", ErrUnconfirmed, p, err)
+	}
+	// Linux names what was opened outside the folders this process sees
+	// otherwise, and Windows a volume with no letter.
+	if name = filepath.FromSlash(slashed(runtime.GOOS, name)); !filepath.IsAbs(name) {
+		return "", fmt.Errorf("%w: %s is %s", ErrUnconfirmed, p, name)
+	}
+	return filepath.ToSlash(name), nil
 }
 
 // Stat returns os.Stat(p).
@@ -113,6 +161,9 @@ func (LocalFS) OpenAt(_ context.Context, p string) (File, error) {
 // On Linux the path is that of the mounts f was opened through, so a program
 // running as the user, in a mount namespace of its own, can make the system
 // name a file from elsewhere p.
+//
+// A path on a subst or mapped drive is never the one Windows gives, so it is
+// refused wherever the drive leads. SystemPath gives the one that is served.
 func openedAt(f *os.File, p string) bool {
 	if !namesOpenFiles() {
 		return sameFileAt(f, p)
@@ -121,11 +172,7 @@ func openedAt(f *os.File, p string) bool {
 	if err != nil {
 		return false
 	}
-	if sameOpened(runtime.GOOS, opened, p, caseSensitive(f)) {
-		return true
-	}
-	through, ok := throughDrive(p)
-	return ok && sameOpened("windows", opened, through, true)
+	return sameOpened(runtime.GOOS, opened, p, caseSensitive(f))
 }
 
 // openedBelowRoot returns the path below root of the open file f, which was
@@ -144,14 +191,7 @@ func openedBelowRoot(f *os.File, root, p string) (rel string, ok bool) {
 	if err != nil {
 		return "", false
 	}
-	if rel, ok := openedBelow(runtime.GOOS, root, opened, caseSensitive(f)); ok {
-		return rel, true
-	}
-	through, ok := throughDrive(root)
-	if !ok {
-		return "", false
-	}
-	return openedBelow("windows", through, opened, true)
+	return openedBelow(runtime.GOOS, root, opened, caseSensitive(f))
 }
 
 // namesOpenFiles reports whether openedPath is a call this system has.
@@ -161,32 +201,6 @@ func namesOpenFiles() bool {
 		return true
 	}
 	return false
-}
-
-// throughDrive returns p, a path on a subst or mapped drive, by where the drive
-// leads, as Windows names a file opened on it. ok is false on other systems,
-// and where driveRoot can't say.
-//
-// Whoever can write in a folder on the drive can't change where it leads, but
-// a program of the user's own can. So can whoever can write above the folder of
-// a server that a mapped drive leads to, by putting another in its place; for a
-// subst drive driveRoot refuses that.
-func throughDrive(p string) (through string, ok bool) {
-	if runtime.GOOS != "windows" {
-		return "", false
-	}
-	vol := filepath.VolumeName(p)
-	if vol == "" {
-		return "", false
-	}
-	root := driveRoot(vol)
-	return onDrive(root, p[len(vol):]), root != ""
-}
-
-// onDrive returns the path rest, from a drive's root down, on the drive whose
-// root Windows names root.
-func onDrive(root, rest string) string {
-	return strings.TrimSuffix(slashed("windows", root), "/") + "/" + strings.TrimLeft(filepath.ToSlash(rest), "/")
 }
 
 // dataVolume is where macOS mounts the volume that holds /Users and the like.
@@ -206,9 +220,9 @@ const dataVolume = "/System/Volumes/Data"
 // tells folders apart, a file in "media" would pass for one in "Media" once
 // Media was swapped for a link to it.
 //
-// Windows gives a file opened through a junction or a volume mounted in a
-// folder by its resolved path, which isn't p. RealPath gives no such p: it
-// fails with ENOTDIR at the junction or the mounted folder.
+// Windows gives a file opened through a junction by its resolved path, which
+// isn't p. RealPath gives no such p: it fails with ENOTDIR at the junction, and
+// at a folder a volume is mounted in.
 func sameOpened(goos, opened, p string, sensitive bool) bool {
 	switch goos {
 	case "windows":
