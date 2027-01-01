@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nearhost/nearhost/internal/engine"
+	"github.com/nearhost/nearhost/internal/safetext"
 	"github.com/nearhost/nearhost/internal/transport"
 )
 
@@ -213,17 +214,15 @@ func (sg seg) String() string { return sg.style.Render(sg.text) }
 // draw: escape sequences are removed, control characters become spaces and
 // invisible format characters (such as a right-to-left override) are
 // dropped, so nothing can move the cursor, break the layout or change how
-// the text reads.
+// the text reads. Those that make an emoji or join letters stay, so it leaves
+// what safetext.Visible returned as it is.
 func clean(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsControl(r):
+	return safetext.DropFormat(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
 			return ' '
-		case unicode.Is(unicode.Cf, r):
-			return -1
 		}
 		return r
-	}, ansi.Strip(s))
+	}, ansi.Strip(s)))
 }
 
 // hang draws segs as one text of at most width cells a line, set in by lead,

@@ -15,6 +15,7 @@ import (
 	"github.com/nearhost/nearhost/internal/documents"
 	"github.com/nearhost/nearhost/internal/engine"
 	"github.com/nearhost/nearhost/internal/report"
+	"github.com/nearhost/nearhost/internal/safetext"
 )
 
 // images are media files at paths, as the core gives them.
@@ -257,6 +258,42 @@ func TestMediaPromptCannotBePosedIn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An emoji, a flag or a word that a character without a shape of its own makes
+// is drawn with it, in the box, the log and a toast, and moves no edge of the
+// box. The same character elsewhere is a code.
+func TestMediaPromptKeepsWhatJoins(t *testing.T) {
+	const wales = "🏴\U000e0067\U000e0062\U000e0077\U000e006c\U000e0073\U000e007f"
+	for _, name := range []string{"👩🏽\u200d💻.png", "❤\ufe0f.png", "1\ufe0f\u20e3.png", wales + ".png", "می\u200cخواهم.png", "क्\u200dष.png"} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _ := projectFormModel(t)
+			r := mediaReq(m)
+			r.Title, r.Files = "", images("/srv/"+name+"/"+name)
+			r.Files[0].Caption = "For " + name
+			askMedia(m, r)
+			wantText(t, m, "wants to show "+name+".", "In /srv/"+name+" "+name+" · For "+name)
+			w, _ := m.boxWidths(m.form)
+			x := (m.width - w) / 2
+			for _, l := range strings.Split(screen(m), "\n") {
+				if edge := strings.LastIndex(l, "│"); strings.Contains(l, name) && ansi.StringWidth(l[:edge]) != x+w-1 {
+					t.Errorf("the box's edge is in column %d, want %d: %q", ansi.StringWidth(l[:edge]), x+w-1, l)
+				}
+			}
+
+			m.form = nil
+			m.Update(mediaShownMsg{"apollo", "claude-code", safetext.Visible(name), 1, false})
+			if log := logText(m, homeKey); !strings.Contains(log, "opened "+name+".") {
+				t.Errorf("the log lacks %q:\n%s", name, log)
+			}
+			wantScreen(t, m, "opened "+name)
+		})
+	}
+	m, _, _ := projectFormModel(t)
+	r := mediaReq(m)
+	r.Title, r.Files = "", images("/srv/he\u200dro\u3164.png")
+	askMedia(m, r)
+	wantText(t, m, "wants to show he<U+200D>ro<U+3164>.png.")
 }
 
 // What the agent named stands apart from Nearhost's words around it.
