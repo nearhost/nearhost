@@ -26,11 +26,12 @@ import (
 const (
 	codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	codeLength   = 8
-	codeLife     = 10 * time.Minute
-	authLife     = 60 * time.Second
-	touchEvery   = time.Minute
-	failWindow   = 10 * time.Minute
-	failLimit    = 10
+	// CodeLife is how long a code works for.
+	CodeLife   = 10 * time.Minute
+	authLife   = 60 * time.Second
+	touchEvery = time.Minute
+	failWindow = 10 * time.Minute
+	failLimit  = 10
 	// maxExtraTokens is how many extra tokens a device keeps; adding more
 	// drops the oldest.
 	maxExtraTokens = 16
@@ -98,20 +99,21 @@ type Store struct {
 	loadErr error
 	codes   map[string]*codeState
 	auths   map[string]authState
-	fails   map[string][]time.Time
+	tries   *Tries
 }
 
 // Open returns the store whose file is at path. key signs site cookies. The
 // file and its directory are made by the first pairing.
 func Open(path string, key []byte) *Store {
-	return &Store{
+	s := &Store{
 		path:  path,
 		key:   key,
 		now:   time.Now,
 		codes: map[string]*codeState{},
 		auths: map[string]authState{},
-		fails: map[string][]time.Time{},
 	}
+	s.tries = NewTries(func() time.Time { return s.now() })
+	return s
 }
 
 func hash(token string) string {
@@ -176,22 +178,27 @@ func (s *Store) save() error {
 	return nil
 }
 
-// NewPairCode makes a code that pairs one device within ten minutes.
-func (s *Store) NewPairCode() PairCode {
+// NewCode makes a random code that a person can read and type.
+func NewCode() string {
 	b := randomBytes(codeLength)
 	for i := range b {
 		b[i] = codeAlphabet[int(b[i])&31] // 32 symbols, so no bias
 	}
-	code := string(b)
+	return string(b)
+}
+
+// NewPairCode makes a code that pairs one device within ten minutes.
+func (s *Store) NewPairCode() PairCode {
+	code := NewCode()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	for c, st := range s.codes {
-		if now.After(st.expires.Add(codeLife)) {
+		if now.After(st.expires.Add(CodeLife)) {
 			delete(s.codes, c)
 		}
 	}
-	exp := now.Add(codeLife)
+	exp := now.Add(CodeLife)
 	s.codes[code] = &codeState{expires: exp}
 	return PairCode{Code: code, Expires: exp}
 }
@@ -201,7 +208,7 @@ func (s *Store) NewPairCode() PairCode {
 func (s *Store) PairStatus(code string) (device string, paired bool, expired bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st, ok := s.codes[normalise(code)]
+	st, ok := s.codes[NormaliseCode(code)]
 	if !ok {
 		return "", false, false
 	}
@@ -211,7 +218,8 @@ func (s *Store) PairStatus(code string) (device string, paired bool, expired boo
 	return "", false, s.now().After(st.expires)
 }
 
-func normalise(code string) string { return strings.ToUpper(strings.TrimSpace(code)) }
+// NormaliseCode is code, as it was typed, in the form NewCode gives.
+func NormaliseCode(code string) string { return strings.ToUpper(strings.TrimSpace(code)) }
 
 // Pair spends code and adds a device called name, deduplicated as "iPad",
 // "iPad 2". It returns the device token, which is shown once. A failure
@@ -229,9 +237,9 @@ func (s *Store) pair(code, name, addr string) (Device, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	st, ok := s.codes[normalise(code)]
+	st, ok := s.codes[NormaliseCode(code)]
 	if !ok || st.paired || now.After(st.expires) {
-		s.failLocked(addr)
+		s.tries.Fail(addr)
 		return Device{}, "", ErrCodeInvalid
 	}
 	if err := s.refresh(); err != nil {
@@ -441,37 +449,54 @@ func (s *Store) CheckSite(value, host string) (string, bool) {
 
 // Allow reports whether addr may try again: false after ten failed Pair or
 // RedeemAuth calls within ten minutes.
-func (s *Store) Allow(addr string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.recent(addr)) < failLimit
-}
+func (s *Store) Allow(addr string) bool { return s.tries.Allow(addr) }
 
 // Fail counts a failed attempt from addr. Pair does this itself; callers
 // count a refused RedeemAuth.
-func (s *Store) Fail(addr string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.failLocked(addr)
+func (s *Store) Fail(addr string) { s.tries.Fail(addr) }
+
+// Tries counts failed attempts by address, to stop one from guessing: ten in
+// ten minutes are all it may make. It is safe for concurrent use.
+type Tries struct {
+	now func() time.Time
+
+	mu    sync.Mutex
+	fails map[string][]time.Time
 }
 
-func (s *Store) failLocked(addr string) {
-	s.fails[addr] = append(s.recent(addr), s.now())
+// NewTries returns an empty count; now is its clock.
+func NewTries(now func() time.Time) *Tries {
+	return &Tries{now: now, fails: map[string][]time.Time{}}
 }
 
-// recent drops failures older than the window and returns the rest.
-func (s *Store) recent(addr string) []time.Time {
-	cut := s.now().Add(-failWindow)
+// Allow reports whether addr may try again.
+func (t *Tries) Allow(addr string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.recent(addr)) < failLimit
+}
+
+// Fail counts a failed attempt from addr.
+func (t *Tries) Fail(addr string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.fails[addr] = append(t.recent(addr), t.now())
+}
+
+// recent drops failures older than the window and returns the rest. The
+// caller holds t.mu.
+func (t *Tries) recent(addr string) []time.Time {
+	cut := t.now().Add(-failWindow)
 	var keep []time.Time
-	for _, t := range s.fails[addr] {
-		if t.After(cut) {
-			keep = append(keep, t)
+	for _, at := range t.fails[addr] {
+		if at.After(cut) {
+			keep = append(keep, at)
 		}
 	}
 	if len(keep) == 0 {
-		delete(s.fails, addr)
+		delete(t.fails, addr)
 	} else {
-		s.fails[addr] = keep
+		t.fails[addr] = keep
 	}
 	return keep
 }
