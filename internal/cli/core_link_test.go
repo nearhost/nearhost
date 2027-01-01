@@ -116,6 +116,55 @@ func TestPushOnACoreThatJoined(t *testing.T) {
 	}
 }
 
+// An app that is open on a core that joined another is told once that link has
+// ended, and hears then that its pushes come through nobody.
+func TestPushOnceTheLinkHasEnded(t *testing.T) {
+	hub := control.NewHub()
+	o := &coreOps{notes: linkedNotes(t, link.Peer{Core: "c", Machine: "leto", URL: "https://127.0.0.1:1", Token: "s3cret", Joined: true}, hub)}
+	store, err := openDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pair(store.NewPairCode().Code, "iPad", "192.168.77.9"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := o.PushInfo(list[0].ID); err != nil || info.Through != "leto" {
+		t.Fatalf("PushInfo = %+v, %v, want it through leto", info, err)
+	}
+	runDir := testutil.TempDir(t, "nh")
+	srv, err := control.Listen(control.SocketPath(runDir), infoCore{}, hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Close() })
+	client, err := control.Dial(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, _, err := client.Events(t.Context(), hub.Seq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if told, err := o.Unlink(); err != nil || told {
+		t.Fatalf("Unlink = %v, %v, want leto not told", told, err)
+	}
+	select {
+	case e := <-stream:
+		if e.Kind != control.KindConfig {
+			t.Errorf("published %+v, want %s", e, control.KindConfig)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing was published")
+	}
+	if info, err := o.PushInfo(list[0].ID); err != nil || info.Through != "" {
+		t.Errorf("PushInfo = %+v, %v, want it through nobody", info, err)
+	}
+}
+
 // A link file that is damaged keeps an app from its settings no more than it
 // must: only subscribing waits for it.
 func TestDamagedLinkFile(t *testing.T) {
@@ -181,8 +230,11 @@ func TestCoreLinks(t *testing.T) {
 	})
 	u.noHosts = true
 	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	engines := make(chan *engine.Engine, 1)
+	u.engineOf(engines)
 	u.start()
 	u.waitFor("Serving until interrupted")
+	eng := <-engines
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c := u.control()
@@ -258,11 +310,51 @@ func TestCoreLinks(t *testing.T) {
 		return info
 	}
 
+	// An open app asks again each time that it is told to, and has the new answer.
+	st, err := c.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, _, err := c.Events(ctx, st.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	toldOf := func(when string, want ...string) {
+		t.Helper()
+		// What comes before this has come once it has.
+		last := "the last one of " + when
+		eng.Events().Publish(engine.Event{Message: last})
+		for e := range stream {
+			if e.Kind == control.KindConfig {
+				info, err := c.LinkInfo(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, err := c.Status(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if linked := status.Link != nil; linked != info.Linked {
+					t.Errorf("%s: status has the link %v, GET /v1/link %v", when, linked, info.Linked)
+				}
+				told = append(told, strings.TrimSpace(fmt.Sprintf("%s %v", info.Machine, info.Joined)))
+			}
+			if e.Event != nil && e.Event.Message == last {
+				break
+			}
+		}
+		if !slices.Equal(told, want) {
+			t.Errorf("%s: told of %q, want %q", when, told, want)
+		}
+	}
+
 	// This core joins mini.
 	info, err := c.JoinLink(ctx, mini.URL+"/link#K7Q2MFXD."+hex.EncodeToString(print[:]))
 	if err != nil || !info.Linked || info.Machine != "mini" || info.URL != mini.URL || !info.Joined || info.LastSeen.IsZero() {
 		t.Fatalf("JoinLink = %+v, %v", info, err)
 	}
+	toldOf("linked", "mini true")
 	sent := *joined.Load()
 	secrets = append(secrets, sent["token"])
 	if sent["code"] != "K7Q2MFXD" || sent["core"] == "" || sent["url"] != "https://nearhost.lab.example.dev:"+strconv.Itoa(u.webPort) || !strings.Contains(sent["root"], "BEGIN CERTIFICATE") || sent["token"] == "" {
@@ -274,6 +366,12 @@ func TestCoreLinks(t *testing.T) {
 	if told, err := c.Unlink(ctx); err != nil || !told || unlinked.Load() != 1 {
 		t.Errorf("Unlink = %v, %v, and mini was told %d times", told, err, unlinked.Load())
 	}
+
+	toldOf("unlinked", "mini true", "false")
+	if _, err := c.JoinLink(ctx, mini.URL+"/link#K7Q2MFXD."+strings.Repeat("0", 64)); err == nil {
+		t.Error("linked with a core of another certificate")
+	}
+	toldOf("after a join that failed", "mini true", "false")
 
 	// And mini joins this core, at the network host.
 	code, err := c.NewLinkCode(ctx)
@@ -311,6 +409,7 @@ func TestCoreLinks(t *testing.T) {
 	if got := state(); !got.Linked || got.Joined || got.Machine != "mini" {
 		t.Errorf("LinkInfo = %+v, want mini, which joined", got)
 	}
+	toldOf("joined", "mini true", "false", "mini false")
 	if err := u.stop(); err != nil {
 		t.Fatalf("up returned %v", err)
 	}

@@ -223,6 +223,7 @@ func lost(why string, cause error) error {
 // The link is saved first: it can be deleted again, while the subscriptions
 // that go with the old key can't be brought back.
 func (s *Service) adopt(p Peer, out joinAnswer) error {
+	defer s.tellOfLink() // once s.mu is free
 	s.mu.Lock()
 	err := s.stopping()
 	if err == nil {

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nearhost/nearhost/internal/control"
 	"github.com/nearhost/nearhost/internal/notify"
@@ -231,6 +232,46 @@ func (n *networked) notify(title string, push *pushService) {
 	testutil.WaitUntil(n.t, coreWait, func() bool { return len(push.pushes()) > before }, "a push of "+title)
 }
 
+// followLink follows the core's events as an open app does. What it returns waits
+// for the next one that has an app ask again, and checks that the core says then
+// whether it is linked.
+func (n *networked) followLink() (told func(when string, linked bool)) {
+	n.t.Helper()
+	c, err := control.Dial(filepath.Join(n.dir, "nearhost", "run"))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	st, err := c.State(n.t.Context())
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	stream, _, err := c.Events(n.t.Context(), st.Seq)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return func(when string, linked bool) {
+		n.t.Helper()
+		late := time.After(coreWait)
+		for {
+			select {
+			case e, ok := <-stream:
+				if !ok {
+					n.t.Fatalf("%s: the events of %s ended", when, n.host)
+				}
+				if e.Kind != control.KindConfig {
+					continue
+				}
+				if got := n.status().Link != nil; got != linked {
+					n.t.Errorf("%s: %s told of a change, and says that it is linked: %v, want %v", when, n.host, got, linked)
+				}
+				return
+			case <-late:
+				n.t.Fatalf("%s: %s told its apps nothing", when, n.host)
+			}
+		}
+	}
+}
+
 // linkLine is what status prints of the link, or "".
 func (n *networked) linkLine() string {
 	n.t.Helper()
@@ -292,7 +333,10 @@ func TestTwoLinkedCores(t *testing.T) {
 		t.Errorf("before they are linked status says %q", got)
 	}
 
+	letoTold, miniTold := leto.followLink(), mini.followLink()
 	leto.linkWith(mini)
+	letoTold("linked", true)
+	miniTold("linked", true)
 	const endpoint = "web.push.apple.com/the-phone"
 	token := leto.pairDevice("iPhone", "https://"+endpoint)
 	const fine = `^Link: \S+ \(answered (just now|\d+ seconds? ago), notifications in step\)$`
@@ -342,10 +386,13 @@ func TestTwoLinkedCores(t *testing.T) {
 		t.Errorf("the pushes are %q, want one for each alert: %q\nleto lists:\n%smini lists:\n%s", got, want, leto.listed(), mini.listed())
 	}
 
+	letoTold = leto.followLink() // it has started again since
 	secrets := append(leto.secrets(), mini.secrets()...)
 	if out, code := mini.run("unlink"); code != 0 || !strings.HasPrefix(out, "Unlinked from ") || strings.Contains(out, "Warning") {
 		t.Errorf("nearhost unlink: exit %d, printed:\n%s", code, out)
 	}
+	letoTold("unlinked", false)
+	miniTold("unlinked", false) // and nothing between, with leto away and back
 	for _, n := range []*networked{leto, mini} {
 		if got := n.linkLine(); got != "" {
 			t.Errorf("once unlinked status of %s says %q", n.host, got)

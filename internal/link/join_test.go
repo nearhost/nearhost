@@ -55,6 +55,7 @@ type testCore struct {
 	// it has answered it.
 	before func(w http.ResponseWriter, r *http.Request) bool
 	shared sharedFakes
+	toldOf []string     // the link there was each time that it was told of a change; see whatIsLinked
 	missed atomic.Int64 // the checks that a cut kept from it
 	skew   atomic.Int64 // of its clock against the others', in nanoseconds
 }
@@ -168,6 +169,12 @@ func (k *testCore) open(c *testCores, machine string) {
 			k.mu.Lock()
 			defer k.mu.Unlock()
 			k.logged = append(k.logged, m)
+		},
+		Changed: func() {
+			now := k.whatIsLinked()
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			k.toldOf = append(k.toldOf, now)
 		},
 	})
 	c.mu.Lock() // a request may come in

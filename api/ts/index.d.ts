@@ -145,7 +145,10 @@ export interface paths {
          *     projects, their routes (`sites`) and servers may have changed. The
          *     core sends it as well when a collection of media is no longer served,
          *     and when an agent shows one again within seconds: its files may have
-         *     been written again, and its `Opened` is newer.
+         *     been written again, and its `Opened` is newer. And it sends it once it
+         *     has been linked with another core or no longer is, whichever of the two
+         *     did that: a client that shows `link` of `GET /v1/status`, or
+         *     `GET /v1/push`, fetches those again too.
          */
         get: operations["streamEvents"];
         put?: never;

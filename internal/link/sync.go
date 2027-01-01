@@ -183,6 +183,7 @@ func (s *Service) Start(machines func(context.Context) ([]Machine, error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.machines = machines
+	s.lookAtLink()
 	// A file that can't be used is no link. Once it is repaired, the other
 	// core's next call starts the loop.
 	_, linked, err := s.o.File.Peer()
@@ -372,6 +373,7 @@ func (s *Service) loop(ctx context.Context, delay time.Duration) {
 		s.mu.Lock()
 		s.look() // a call may end a sleep before a check is due
 		s.mu.Unlock()
+		s.tellOfLink() // someone may have changed the file
 		var err error
 		if told, err = s.round(ctx, w, told); err != nil && ctx.Err() == nil {
 			s.failed(err)

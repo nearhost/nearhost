@@ -67,6 +67,10 @@ type Options struct {
 	Self func() (Self, error)
 	// Log takes what is wrong on this core that the other one isn't told.
 	Log func(*report.Message)
+	// Changed, when set, is told that this core is linked with another core than
+	// before, or with none any more, once that is saved and in force. It may use
+	// the service, which holds no lock then.
+	Changed func()
 }
 
 // Service is a core's link: it makes and ends it, answers the other core, and
@@ -101,6 +105,11 @@ type Service struct {
 	unsaved  bool      // watch could not be saved
 
 	how health // what How tells from
+
+	// What Changed is told of goes by this: see lookAtLink.
+	linkSeen   bool   // whether linkWas is known
+	linkWas    string // the token of the link when it was last looked at, or "" for none
+	linkChange bool   // it has changed since Changed was last told
 
 	// What the loop goes by (see sync.go).
 	machines func(context.Context) ([]Machine, error) // from Start; nil before it
@@ -234,10 +243,45 @@ func (s *Service) Subscribe(device string, sub notify.Subscription, anyway bool)
 // link to end, and Unlink can be called again.
 func (s *Service) Unlink() (told bool, err error) {
 	p, err := s.end()
+	s.tellOfLink() // first, as the other core may take long to answer
 	if err != nil || p.Core == "" {
 		return false, err
 	}
 	return s.tell(p), nil
+}
+
+// unusableLink is linkWas for a file that couldn't be used from the start. No token
+// is that.
+const unusableLink = "?"
+
+// lookAtLink notes whether the link is another than when it was last looked at. A
+// file that can't be used says nothing of it. It is to be called before the link
+// is made or ended too, or the first change isn't known for one. The caller holds s.mu.
+func (s *Service) lookAtLink() {
+	p, _, err := s.o.File.Peer() // the token is "" without a link
+	now := p.Token
+	if err != nil {
+		if s.linkSeen {
+			return
+		}
+		now = unusableLink
+	}
+	s.linkChange = s.linkChange || s.linkSeen && now != s.linkWas
+	s.linkSeen, s.linkWas = true, now
+}
+
+// tellOfLink tells Changed if the link has changed since it was last told. What
+// was made and ended again under one hold of s.mu is no change. The caller holds
+// no lock.
+func (s *Service) tellOfLink() {
+	s.mu.Lock()
+	s.lookAtLink()
+	changed := s.linkChange
+	s.linkChange = false
+	s.mu.Unlock()
+	if changed && s.o.Changed != nil {
+		s.o.Changed()
+	}
 }
 
 // end is Unlink's part on this core. It returns the other one, which is empty
@@ -248,6 +292,7 @@ func (s *Service) end() (Peer, error) {
 	if err := s.stopping(); err != nil {
 		return Peer{}, err
 	}
+	s.lookAtLink()
 	p, linked, err := s.o.File.Peer()
 	if err == nil && !linked {
 		return Peer{}, report.Errorf(report.LinkNone, "This Nearhost is not linked with another.")
@@ -335,6 +380,7 @@ func (s *Service) begin() (done func(), err error) {
 		return nil, report.Errorf(report.LinkExists, "%s is being linked with another core just now.", s.name()).
 			Then("Try again in a moment.")
 	}
+	s.lookAtLink()
 	s.joining = true
 	s.under.Add(1)
 	return func() {
@@ -502,6 +548,7 @@ func (s *Service) serveRoot(w http.ResponseWriter) {
 // no such link here. While this core can't know that, as a link is being made
 // or its file can't be read, it says so instead, and nothing else.
 func (s *Service) serveUnlink(w http.ResponseWriter, r *http.Request) {
+	defer s.tellOfLink() // once s.mu is free
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, ok, err := s.accepts(r)
@@ -521,6 +568,7 @@ func (s *Service) serveUnlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := s.usedFor
+	s.lookAtLink()
 	if err := s.forget(); err != nil {
 		s.refuse(w, report.Errorf(report.LinkFile, "Nearhost could not delete the link, which the other core has ended.").Because("%s", err).Wrap(err))
 		return
@@ -652,6 +700,7 @@ func (s *Service) take(in joinRequest, client string) (code *codeState, done fun
 // keep saves p as the core that joined this one with code, unless ctx has
 // ended: then nobody waits for the answer.
 func (s *Service) keep(ctx context.Context, code *codeState, p Peer) error {
+	defer s.tellOfLink() // once s.mu is free
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
