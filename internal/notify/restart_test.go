@@ -347,7 +347,7 @@ func TestOwnGoesOnAfterARestart(t *testing.T) {
 			must(w.t, w.ApplyOwn(nil, map[string]int{"a": 2}, map[string][]string{"a": {"tablet"}}))
 		}, all[:2], 2},
 		"the other core says how many": {func(w *world) { must(w.t, w.ApplyOwn(nil, map[string]int{"a": 2}, nil)) }, all, 2},
-		"the other core made it too":   {func(w *world) { must(w.t, w.ApplyPeerRecord(other, twin(2))) }, all[:2], 2},
+		"the other core made it too":   {func(w *world) { must(w.t, w.ApplyPeerRecord(other, twin(2))) }, all, 2},
 		"and says to which":            {func(w *world) { must(w.t, w.ApplyPeerRecord(other, twin(1, "tablet"))) }, all[:2], 2},
 		"and not to the one left":      {func(w *world) { must(w.t, w.ApplyPeerRecord(other, twin(1, "phone"))) }, all, 2},
 		"its twin reached nobody":      {func(w *world) { must(w.t, w.ApplyPeerRecord(other, twin(0))) }, all, 2},

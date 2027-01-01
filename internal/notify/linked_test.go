@@ -678,6 +678,60 @@ func TestPushedBeforeItsRecordCame(t *testing.T) {
 	})
 }
 
+// What becomes of a record that a newer one has replaced is no news for the open
+// apps, which hide it.
+func TestReplacedIsNotPublishedLate(t *testing.T) {
+	for name, play := range map[string]func(w *world){
+		"pushed for the other core": func(w *world) {
+			down, up := pendingCopy("down"), pendingCopy("up")
+			down.Key, up.Key, up.Priority, up.Created = "disk", "disk", Low, down.Created.Add(time.Second)
+			w.fromPeer(down)
+			w.pusher.answer = taking(7 * time.Second)
+			go w.pushFor("phone", down)
+			time.Sleep(time.Second)
+			w.fromPeer(up, down)
+		},
+		"taken up too late": func(w *world) {
+			w.pusher.answer = retrying(-1)
+			w.sendAside(Input{ID: "down", Title: "x", Key: "disk"})
+			time.Sleep(time.Second)
+			w.restart(&fakeLinked{})
+			w.send(Input{ID: "up", Key: "disk"})
+			w.TakeUp()
+		},
+		"settled": func(w *world) {
+			w.pusher.answer = retrying(-1)
+			w.sendAside(Input{ID: "down", Title: "x", Key: "disk"})
+			time.Sleep(time.Second)
+			w.restart(&fakeLinked{})
+			w.send(Input{ID: "up", Key: "disk"})
+			w.Settle()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t, "phone")
+				w.linkTo(&fakeLinked{})
+				play(w)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				late := false
+				for _, n := range w.published {
+					if n.ID == "down" && late {
+						t.Errorf("down is published after up: %+v", n)
+					}
+					late = late || n.ID == "up"
+				}
+				if !late {
+					t.Error("up was never published")
+				}
+			})
+		})
+	}
+}
+
 // Whatever happens to two cores while an alert is under way, each device that
 // wants it gets it once both are well again, no core pushes it to one more than
 // twice, and no record says that more have it than do.

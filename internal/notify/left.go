@@ -499,7 +499,8 @@ func (s *Store) takeUp(id string) (n Notification, until time.Time, ok bool) {
 			s.records = slices.Clone(s.records)
 			s.reachedBy(&s.records[i], twin.Reached)
 			s.records[i].Delivered, s.records[i].Reason = max(s.records[i].Delivered, count), ReasonDelivered
-			pushed = len(twin.Reached) == 0 || !s.stranded[id] // an older core doesn't say to which
+			// An older core doesn't say which they were, so none is left out.
+			pushed = !s.stranded[id]
 		}
 	}
 	n = s.records[i]

@@ -56,10 +56,10 @@ type Options struct {
 	// once for each new record, when it is in the history and before any push,
 	// so that a visible app can show it and call Shown. It is called once more
 	// for a record that was pending then: when the first device has it, or when
-	// the delivery ends without one, but not when Close ends it. A reader must take an ID it has seen as an update, not as a new
-	// notification. A record that a newer one with its key has replaced is not
-	// published again, as lists hide it, so an update always comes before the
-	// newer record.
+	// the delivery ends without one, but not when Close ends it. A reader must
+	// take an ID it has seen as an update, not as a new notification. A record
+	// that a newer one with its key has replaced is not published again, as lists
+	// hide it, so an update always comes before the newer record.
 	//
 	// Every send waits for an update to be published, so Publish must not
 	// block, nor call Send, SendTest or Close. It may call Shown and
@@ -646,6 +646,16 @@ func (s *Service) publishListed(n Notification) {
 	if id, ok := s.o.Store.listedAs(n); ok {
 		n.ID = id
 		s.o.Publish(n)
+	}
+}
+
+// publishShown is publishListed for a change to n that no delivery made, so that
+// a newer record may have replaced it: then nothing is published. The caller
+// holds s.accepting.
+func (s *Service) publishShown(n Notification) {
+	at := keptAt{n.Core, n.ID}
+	if slices.ContainsFunc(s.o.Store.asListed(), func(l listed) bool { return l.kept == at }) {
+		s.publishListed(n)
 	}
 }
 

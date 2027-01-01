@@ -95,7 +95,7 @@ func (s *Service) takeUp(id string) {
 	n, until, ok := s.o.Store.takeUp(id)
 	if !ok {
 		if n.ID != "" {
-			s.publishListed(n)
+			s.publishShown(n)
 		}
 		return
 	}
@@ -110,7 +110,7 @@ func (s *Service) Settle() {
 	s.accepting.Lock()
 	defer s.accepting.Unlock()
 	for _, n := range s.o.Store.settle() {
-		s.publishListed(n)
+		s.publishShown(n)
 	}
 }
 
@@ -139,7 +139,7 @@ func (s *Service) adopt(id string, within time.Duration) *delivery {
 	}
 	n, until, gaveUp, ok := s.o.Store.adopt(id)
 	if gaveUp && held.seen().Reason == ReasonPending {
-		s.publishListed(n)
+		s.publishShown(n)
 	}
 	if !ok {
 		return nil
@@ -288,7 +288,7 @@ func (s *Service) reachedFor(n Notification, device string) {
 	}
 	s.mu.Unlock()
 	if first {
-		s.publishListed(now)
+		s.publishShown(now)
 	}
 }
 
