@@ -94,6 +94,7 @@ type world struct {
 	pairedErr error
 	lookUp    time.Duration // how long Paired takes
 	published []Notification
+	read      []string // what Read was given
 	onPublish func(Notification)
 }
 
@@ -135,6 +136,11 @@ func (w *world) open() {
 			if f != nil {
 				f(n)
 			}
+		},
+		Read: func(ids []string) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.read = append(w.read, ids...)
 		},
 	})
 }

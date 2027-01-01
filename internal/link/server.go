@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nearhost/nearhost/internal/devices"
@@ -26,12 +27,16 @@ import (
 //	GET  /root    this core's root certificate, for anyone
 //	POST /join    links the core that has a code from NewCode
 //	POST /unlink  the other core has unlinked
+//	POST /hello   tells the other core's digest, and answers this one's
+//	GET  /state   this core's State, which the digest is of
+//	POST /record  one record of the other core, new or changed
 //
 // Every other one needs the link token. A field that a body has and this core
 // doesn't know is ignored, as the other core may be of another release.
 const Prefix = "/api/link/v1"
 
-// maxSmall is the most that is read of a body that holds no state.
+// maxSmall is the most that is read of a body that holds no State. A record
+// with the longest fields there can be takes some 40 KiB.
 const maxSmall = 64 << 10
 
 // Self is this core, as the other one is told of it.
@@ -46,7 +51,14 @@ type Options struct {
 	File *File
 	Core string // this core's config.InstallID
 	Push *notify.PushStore
-	Now  func() time.Time
+	// Notes, Store and Tokens are what the two cores share besides Push, and
+	// Paired gives the IDs of this core's paired devices. New has the stores
+	// tell of their changes.
+	Notes  *notify.Service
+	Store  *notify.Store
+	Tokens *notify.Tokens
+	Paired func() ([]string, error)
+	Now    func() time.Time
 	// Self returns this core, or why it can't be linked now: it isn't
 	// reachable on the network.
 	Self func() (Self, error)
@@ -54,16 +66,17 @@ type Options struct {
 	Log func(*report.Message)
 }
 
-// Service is a core's link: it makes and ends it, and answers the other core.
+// Service is a core's link: it makes and ends it, answers the other core, and
+// keeps what the two share in step.
 // Its methods are safe for concurrent use.
 type Service struct {
 	o     Options
 	tries *devices.Tries // wrong codes
-	// running ends when Close is called, and joins counts what Close waits
-	// for.
+	// running ends when Close is called, and under counts what Close waits
+	// for: a join, and the loop.
 	running context.Context
 	stop    context.CancelFunc
-	joins   sync.WaitGroup
+	under   sync.WaitGroup
 
 	// mu is held while the link, or what depends on it, is changed. No call
 	// to another core is made with it held.
@@ -72,6 +85,23 @@ type Service struct {
 	codes   map[string]*codeState
 	seen    time.Time  // when the other core last called or answered
 	usedFor *codeState // the code that the link was made with, if this core gave it
+
+	// What the loop goes by (see sync.go).
+	machines func(context.Context) ([]Machine, error) // from Start; nil before it
+	came     int                                      // how many records the other core has sent singly
+	applied  int                                      // what came was when its State last applied was asked for
+	failedOn string                                   // the digest it gave last, if what it then sent wasn't that or could not be applied
+	refused  string                                   // the same, if it never can be applied: it isn't valid
+
+	listing sync.Mutex                // held while machines is called; never with mu held
+	own     atomic.Pointer[[]Machine] // what it returned last
+	stale   atomic.Bool               // that may have changed since
+
+	workMu    sync.Mutex // may be taken with mu or a store's lock held, and takes none
+	waiting   work
+	woken     chan struct{}      // of one: there is something in waiting
+	stopLoop  context.CancelFunc // nil while no loop runs
+	loopEnded chan struct{}      // closed once the last loop started has ended
 
 	logMu    sync.Mutex // may be taken with mu held
 	logged   string     // what log logged last
@@ -99,17 +129,21 @@ type codeState struct {
 
 // New returns the service. Nothing is read until it is used.
 func New(o Options) *Service {
-	s := &Service{o: o, tries: devices.NewTries(o.Now), codes: map[string]*codeState{}}
+	s := &Service{o: o, tries: devices.NewTries(o.Now), codes: map[string]*codeState{}, woken: make(chan struct{}, 1)}
 	s.running, s.stop = context.WithCancel(context.Background())
+	o.Store.OnChange(s.recordsChanged)
+	o.Push.OnChange(s.changed)
+	o.Tokens.OnChange(s.changed)
 	return s
 }
 
-// Close ends a join under way and waits for it. Nothing is changed after.
+// Close ends a join under way and the loop, and waits for them. Nothing is
+// changed after.
 func (s *Service) Close() {
 	s.mu.Lock()
 	s.stop()
 	s.mu.Unlock()
-	s.joins.Wait()
+	s.under.Wait()
 }
 
 // stopping is the error once Close has been called. The caller holds s.mu.
@@ -232,13 +266,21 @@ func (s *Service) tell(p Peer) bool {
 }
 
 // forget drops the link and everything kept of the other core, when either
-// core unlinks. What else a core comes to hold of the other must go here. The
-// caller holds s.mu.
+// core unlinks: the copies of its records, its devices and its tokens. What
+// else a core comes to hold of the other must go here. The link goes last, so
+// that when something fails there is still one to end. The caller holds s.mu.
 func (s *Service) forget() error {
-	if err := s.o.File.Clear(); err != nil {
+	err := errors.Join(s.o.Notes.ApplyPeer("", nil), s.o.Push.SetPeer(nil), s.o.Tokens.SetPeer(nil))
+	if err == nil {
+		err = s.o.File.Clear()
+	}
+	if err != nil {
+		s.came++ // what went is to be taken again if the link stays
 		return err
 	}
+	s.halt()
 	s.seen, s.usedFor = time.Time{}, nil
+	s.failedOn, s.refused = "", ""
 	return nil
 }
 
@@ -260,12 +302,12 @@ func (s *Service) begin() (done func(), err error) {
 			Then("Try again in a moment.")
 	}
 	s.joining = true
-	s.joins.Add(1)
+	s.under.Add(1)
 	return func() {
 		s.mu.Lock()
 		s.joining = false
 		s.mu.Unlock()
-		s.joins.Done()
+		s.under.Done()
 	}, nil
 }
 
@@ -308,8 +350,20 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveUnlink(w, r)
 		return
 	}
-	if !s.called(r) {
+	p, ok := s.called(r)
+	if !ok {
 		s.refuse(w, notLinked())
+		return
+	}
+	switch route {
+	case "POST /hello":
+		s.serveHello(w, r, p)
+		return
+	case "GET /state":
+		s.serveState(w)
+		return
+	case "POST /record":
+		s.serveRecord(w, r, p)
 		return
 	}
 	s.refuse(w, report.Errorf(report.ControlNoRoute, "no such route: %s", r.URL.Path))
@@ -320,28 +374,30 @@ func notLinked() error {
 	return report.Errorf(report.ProxyAPISignIn, "Only the core linked with this one can ask for this.")
 }
 
-// called reports whether r has the token the other core calls with, and notes
+// called returns the other core if r has the token it calls with, and notes
 // that it called.
-func (s *Service) called(r *http.Request) bool {
+func (s *Service) called(r *http.Request) (Peer, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ok, _ := s.accepts(r); !ok {
-		return false
+	p, ok, _ := s.accepts(r)
+	if !ok {
+		return Peer{}, false
 	}
 	s.seen = s.o.Now()
-	return true
+	s.run(0) // in case the link file couldn't be read when this core started
+	return p, true
 }
 
-// accepts reports whether r has the token the other core calls with. A link
-// file that can't be used accepts none, and is the error. The caller holds
+// accepts returns the other core, and whether r has the token it calls with. A
+// link file that can't be used accepts none, and is the error. The caller holds
 // s.mu.
-func (s *Service) accepts(r *http.Request) (bool, error) {
+func (s *Service) accepts(r *http.Request) (Peer, bool, error) {
 	token := bearer(r)
 	if token == "" {
-		return false, nil
+		return Peer{}, false, nil
 	}
 	p, linked, err := s.o.File.Peer()
-	return err == nil && linked && subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(p.Accepts)) == 1, err
+	return p, err == nil && linked && subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(p.Accepts)) == 1, err
 }
 
 // bearer is the token in r's one Authorization header, or "".
@@ -388,7 +444,7 @@ func (s *Service) serveRoot(w http.ResponseWriter) {
 func (s *Service) serveUnlink(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ok, err := s.accepts(r)
+	_, ok, err := s.accepts(r)
 	switch {
 	case err != nil:
 		s.refuse(w, err)
@@ -549,6 +605,8 @@ func (s *Service) keep(ctx context.Context, code *codeState, p Peer) error {
 			Because("%s", err).Wrap(err)
 	}
 	code.linked, code.machine, s.usedFor, s.seen = true, p.Machine, code, p.Linked
+	// That core has yet to save its half. It calls once it has.
+	s.run(syncEvery)
 	return nil
 }
 
@@ -613,6 +671,8 @@ func (s *Service) refuse(w http.ResponseWriter, err error) {
 		says = "The other core can't use the file that holds its link."
 	case report.NotifyPushFile:
 		says = "The other core can't use the file that holds its push keys."
+	case report.NotifyTokenFile:
+		says = "The other core can't use the file that holds its senders' tokens."
 	case report.Unexpected:
 		if ok {
 			says = m.Title // one that this package's caller or keep wrote

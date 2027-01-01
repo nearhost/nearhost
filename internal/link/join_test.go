@@ -40,6 +40,10 @@ type testCore struct {
 	linkPath string
 	pushPath string
 	push     *notify.PushStore
+	dir      string
+	store    *notify.Store
+	tokens   *notify.Tokens
+	notes    *notify.Service
 
 	mu   sync.Mutex
 	self Self
@@ -50,6 +54,7 @@ type testCore struct {
 	// before, when set, is given each request first, and returns true when
 	// it has answered it.
 	before func(w http.ResponseWriter, r *http.Request) bool
+	shared sharedFakes
 }
 
 // testCores are the cores of one test, which share a clock. The page hosts of
@@ -58,6 +63,7 @@ type testCore struct {
 type testCores struct {
 	t       *testing.T
 	ahead   atomic.Int64 // of the clock, in nanoseconds
+	cut     atomic.Bool  // no core reaches another
 	trusted *x509.CertPool
 
 	mu   sync.Mutex
@@ -72,9 +78,9 @@ func newCores(t *testing.T) *testCores {
 	proxy.SetAPI(http.NotFoundHandler())
 	proxy.SetLink(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
-		to := c.byAt[r.Host]
+		to := c.byAt[r.Host].s
 		c.mu.Unlock()
-		to.s.ServeHTTP(w, r)
+		to.ServeHTTP(w, r)
 	}))
 	t.Cleanup(func() {
 		proxy.SetLink(nil)
@@ -92,8 +98,7 @@ func (c *testCores) add(machine, certs string) *testCore {
 	t.Helper()
 	dir := t.TempDir()
 	root := newTestRoot(t)
-	k := &testCore{t: t, linkPath: filepath.Join(dir, "link.json"), pushPath: filepath.Join(dir, "push.json")}
-	k.push = notify.OpenPushStore(k.pushPath, c.now)
+	k := &testCore{t: t, dir: dir, linkPath: filepath.Join(dir, "link.json"), pushPath: filepath.Join(dir, "push.json")}
 	home := &proxy.Home{NetworkHost: "127.0.0.1"}
 	srv := serve(t, root, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -102,6 +107,9 @@ func (c *testCores) add(machine, certs string) *testCore {
 		k.got = append(k.got, r.Method+" "+r.URL.Path+" "+string(body))
 		before := k.before
 		k.mu.Unlock()
+		if c.cut.Load() {
+			panic(http.ErrAbortHandler)
+		}
 		if before != nil && before(w, r) {
 			return
 		}
@@ -116,8 +124,20 @@ func (c *testCores) add(machine, certs string) *testCore {
 	} else {
 		c.trusted.AppendCertsFromPEM([]byte(root.pem))
 	}
-	k.s = New(Options{
+	k.open(c, machine)
+	t.Cleanup(k.close)
+	c.mu.Lock()
+	c.byAt[strings.TrimPrefix(srv.URL, "https://")] = k
+	c.mu.Unlock()
+	return k
+}
+
+// open makes k's services over its files, as a core does when it starts.
+func (k *testCore) open(c *testCores, machine string) {
+	k.openShared(c, "core-"+machine)
+	s := New(Options{
 		File: OpenFile(k.linkPath), Core: "core-" + machine, Push: k.push, Now: c.now,
+		Notes: k.notes, Store: k.store, Tokens: k.tokens, Paired: k.pairedIDs,
 		Self: func() (Self, error) {
 			k.mu.Lock()
 			defer k.mu.Unlock()
@@ -129,11 +149,14 @@ func (c *testCores) add(machine, certs string) *testCore {
 			k.logged = append(k.logged, m)
 		},
 	})
-	t.Cleanup(k.s.Close)
-	c.mu.Lock()
-	c.byAt[strings.TrimPrefix(srv.URL, "https://")] = k
+	c.mu.Lock() // a request may come in
+	k.s = s
 	c.mu.Unlock()
-	return k
+}
+
+func (k *testCore) close() {
+	k.s.Close()
+	k.notes.Close()
 }
 
 func (k *testCore) setBefore(f func(http.ResponseWriter, *http.Request) bool) {
@@ -849,7 +872,7 @@ func TestLinkTokenAlone(t *testing.T) {
 		"nothing": "", "a device's token": device, "a sender's token": sender,
 		"the other way's token": leto.peer().Token, "the token's hash": leto.peer().Accepts,
 	} {
-		for _, route := range []string{"POST /unlink", "GET /state", "POST /root", "GET /join", "GET /"} {
+		for _, route := range []string{"POST /unlink", "POST /hello", "GET /state", "POST /record", "POST /root", "GET /join", "GET /"} {
 			method, path, _ := strings.Cut(route, " ")
 			if status, body := ask(method, Prefix+path, token, false); status != http.StatusUnauthorized {
 				t.Errorf("%s with %s = %d %s, want 401", route, what, status, body)
@@ -867,8 +890,17 @@ func TestLinkTokenAlone(t *testing.T) {
 			t.Errorf("%s with the link token = %d %s, want what no credential gets: %d %s", route, status, body, bareStatus, bare)
 		}
 	}
-	if status, body := ask(http.MethodGet, Prefix+"/state?x", good, false); status != http.StatusNotFound {
-		t.Errorf("an unknown route with the link token = %d %s, want 404", status, body)
+	for _, route := range []string{"GET /other", "POST /state", "GET /hello", "GET /record", "GET /unlink"} {
+		method, path, _ := strings.Cut(route, " ")
+		if status, body := ask(method, Prefix+path, good, false); status != http.StatusNotFound {
+			t.Errorf("%s with the link token = %d %s, want 404", route, status, body)
+		}
+	}
+	for route, want := range map[string]int{"GET /state": http.StatusOK, "POST /hello": http.StatusBadRequest, "POST /record": http.StatusBadRequest} {
+		method, path, _ := strings.Cut(route, " ")
+		if status, body := ask(method, Prefix+path, good, false); status != want {
+			t.Errorf("%s with the link token = %d %s, want %d", route, status, body, want)
+		}
 	}
 	leto.peer() // still linked, after all of it
 	if status, body := ask(http.MethodPost, Prefix+"/unlink", good, false); status != http.StatusNoContent {

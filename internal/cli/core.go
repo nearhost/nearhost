@@ -33,6 +33,13 @@ var webAppFS = pwa.FS
 // interface does. Tests shorten it.
 var coreWatchInterval = time.Second
 
+// setAPI and setLink give the page's server what answers /api, and under it
+// what answers a linked core. Tests replace them to see their order.
+var (
+	setAPI  = proxy.SetAPI
+	setLink = proxy.SetLink
+)
+
 // coreMode is what sets one way of running the core apart from another:
 // `nearhost up` in a terminal, or the core in the background.
 type coreMode struct {
@@ -281,7 +288,7 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 			defer proxy.SetDevices(nil)
 		}
 		ops.devicesErr = err
-		closePage = sync.OnceFunc(func() { proxy.SetAPI(nil) })
+		closePage = sync.OnceFunc(func() { setAPI(nil) })
 	}
 	defer closePage()
 	notes.forgetUnpaired()
@@ -345,11 +352,13 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 		return err
 	}
 	// The API is cleared before the control server closes, so no /api
-	// request reaches a closed server.
+	// request reaches a closed server. The link goes after it: to the API
+	// alone the other core's token is no credential, and that core would take
+	// the refusal for a link that has ended.
 	closeControl := sync.OnceFunc(func() {
 		proxy.SetSender(nil)
-		proxy.SetLink(nil)
-		proxy.SetAPI(nil)
+		setAPI(nil)
+		setLink(nil)
 		ctl.Close()
 	})
 	defer closeControl()
@@ -358,12 +367,14 @@ func runCore(cmd *cobra.Command, b upBackend, flags serveFlags, args []string, m
 	// with the control server and again with the page, and closing the
 	// control server ends its event streams, which run on the page's server
 	// rather than the socket's.
+	notes.link.Start(ops.linkMachines)
 	if eng.WebPort() != 0 {
-		proxy.SetAPI(ctl.NetworkHandler())
-		// Scripts and apps on the network send there too, with a token.
+		// Another core, linked with this one or about to be, calls there too.
+		// Its handler comes first, as it goes last: see closeControl.
+		setLink(notes.link)
+		setAPI(ctl.NetworkHandler())
+		// So do scripts and apps on the network, to send with a token.
 		proxy.SetSender(notes)
-		// So does another core, linked with this one or about to be.
-		proxy.SetLink(notes.link)
 	}
 
 	// The watcher has a context of its own: a core that stops because it

@@ -136,10 +136,6 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 		}
 		return ids, nil
 	}
-	linked, err := openLink(core, eng, push)
-	if err != nil {
-		return nil, nil, err
-	}
 	svc := notify.New(notify.Options{
 		Store:     history,
 		Push:      push,
@@ -153,14 +149,19 @@ func openNotifications(onAtStart bool, eng *atomic.Pointer[engine.Engine], paire
 		Publish: func(n notify.Notification) {
 			hub.Publish(control.Envelope{Kind: control.KindNotification, Notification: &n})
 		},
-		Now: time.Now,
+		Read: func(ids []string) { hub.Publish(control.Envelope{Kind: control.KindRead, IDs: ids}) },
+		Now:  time.Now,
 	})
-	return &notifications{
+	notes = &notifications{
 		Service: svc, history: history, push: push, tokens: notify.OpenTokens(tokensPath, time.Now),
-		link:      linked,
 		networked: networked, paired: pairedIDs,
 		offline: sync.OnceValues(offlineDevices),
-	}, problem, nil
+	}
+	if notes.link, err = openLink(core, eng, notes); err != nil {
+		svc.Close()
+		return nil, nil, err
+	}
+	return notes, problem, nil
 }
 
 // Notifications is the history, newest first.
@@ -260,7 +261,7 @@ func (o *coreOps) NotifyTokens() ([]control.NotifyToken, error) {
 func (o *coreOps) AddNotifyToken(name string) (string, error) { return o.notes.tokens.Add(name) }
 
 // RemoveNotifyToken ends the token called name.
-func (o *coreOps) RemoveNotifyToken(name string) error { return o.notes.tokens.Remove(name) }
+func (o *coreOps) RemoveNotifyToken(name string) error { return removeToken(o.notes.tokens, name) }
 
 // devicePush is how pushes to the device with id go; nil when it never
 // subscribed. It is nil too when the push file can't be read, which must not

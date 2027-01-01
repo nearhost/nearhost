@@ -126,6 +126,9 @@ func (o *coreOps) applyLocked(ctx context.Context, cfg *config.Config) error {
 	if err := o.eng.Apply(ctx, cfg); err != nil {
 		return err
 	}
+	if o.notes != nil {
+		o.notes.link.ConfigChanged()
+	}
 	// A missing file loads as no projects, and when it is back they are not
 	// new.
 	if statErr == nil {

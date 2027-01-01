@@ -233,6 +233,7 @@ func (s *Service) adopt(p Peer, out joinAnswer) error {
 	}
 	if err == nil {
 		s.seen = p.Linked
+		s.run(0)
 		s.mu.Unlock()
 		return nil
 	}

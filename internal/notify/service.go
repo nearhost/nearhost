@@ -69,7 +69,10 @@ type Options struct {
 	// block, nor call Send, SendTest or Close. It may call Shown and
 	// SetVisible.
 	Publish func(Notification)
-	Now     func() time.Time
+	// Read tells the open apps which notifications were read on the other
+	// core. It is called as Publish is.
+	Read func(ids []string)
+	Now  func() time.Time
 }
 
 // Service sends notifications: it keeps each in the history, publishes it to
@@ -330,7 +333,7 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 	// get. The clients have had its update.
 	if n.Key != "" {
 		for _, other := range s.active {
-			if other.group == d.group && (n.Reason != ReasonLow || other.kept.Priority != Low) {
+			if other.endedBy(n) {
 				other.replaced = true
 				other.endPushes()
 			}
@@ -338,6 +341,12 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 	}
 	s.active[n.ID] = d
 	return d, false, nil
+}
+
+// endedBy reports whether n, which is newer, ends the pushes of d: it is of
+// d's group, and not a low one that isn't pushed when d's is low too.
+func (d *delivery) endedBy(n Notification) bool {
+	return d.group == group{n.Source, n.App, n.Key} && (n.Reason != ReasonLow || d.kept.Priority != Low)
 }
 
 // identify returns the delivery of the record that n repeats, or, if it
@@ -349,7 +358,7 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 func (s *Service) identify(n Notification) (string, *delivery) {
 	free := ""
 	for id, i := n.ID, 0; i < 2 || free == ""; i++ {
-		d := s.known(id)
+		d := s.known(id, n.Source)
 		if d != nil && d.group.source == n.Source {
 			return id, d
 		}
@@ -368,15 +377,25 @@ func derivedID(src Source, id string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// known is the delivery of the record with id, or nil if id is new. The caller holds s.accepting.
-func (s *Service) known(id string) *delivery {
+// known is the delivery of the record with id, or nil if id is new. Each core
+// may have made one, in which case it is the one from src, if either is. The
+// caller holds s.accepting.
+func (s *Service) known(id string, src Source) *delivery {
 	s.mu.Lock()
 	d := s.active[id]
 	s.mu.Unlock()
-	if d != nil && !isClosed(d.answered) {
+	if d != nil && !isClosed(d.answered) && d.group.source == src {
 		return d
 	}
-	if n, ok := s.o.Store.Get(id); ok {
+	held := s.o.Store.withID(id)
+	if len(held) > 0 {
+		n := held[0]
+		if i := slices.IndexFunc(held, func(n Notification) bool { return n.Source == src }); i > 0 {
+			n = held[i]
+		}
+		if d != nil && !isClosed(d.answered) && n.Source != src {
+			return d
+		}
 		d = &delivery{n: n, kept: n, group: group{n.Source, n.App, n.Key}, answered: make(chan struct{})}
 		d.answer(nil)
 	}
@@ -440,8 +459,13 @@ func (s *Service) record(d *delivery, delivered int, reason Reason) {
 		return
 	}
 	d.n.Delivered, d.n.Reason = delivered, reason
-	// An error means it was not saved, as in accept.
-	_ = s.o.Store.Update(d.n.ID, func(n *Notification) { n.Delivered, n.Reason = delivered, reason })
+	// An error means it was not saved, as in accept. The other core may have
+	// said meanwhile that it went to more devices.
+	_ = s.o.Store.Update(d.n.ID, func(n *Notification) {
+		if n.Delivered <= delivered {
+			n.Delivered, n.Reason = delivered, reason
+		}
+	})
 }
 
 // took notes that one more device has d. The first to have it is news for the
@@ -478,7 +502,11 @@ func (s *Service) publish(d *delivery) []target {
 	if d.n.Reason != ReasonLow {
 		devices, reason := s.devicesFor(d.n)
 		for _, device := range devices {
-			targets = append(targets, target{device, s.expectShown(device.DeviceID, d.n.ID)})
+			t := target{device: device}
+			if !device.Peer { // whose app says to its own core that it is visible
+				t.shown = s.expectShown(device.DeviceID, d.n.ID)
+			}
+			targets = append(targets, t)
 		}
 		s.record(d, 0, reason)
 	}
@@ -505,7 +533,7 @@ func (s *Service) devicesFor(n Notification) ([]PushDevice, Reason) {
 	return devices, ReasonPending
 }
 
-// subscribed is the paired devices that take pushes.
+// subscribed is the paired devices that take pushes, and the other core's.
 func (s *Service) subscribed() ([]PushDevice, error) {
 	paired, err := s.o.Paired()
 	if err != nil {
@@ -616,7 +644,7 @@ func (s *Service) pushTo(n Notification, ended <-chan struct{}, t target, steps 
 		if again {
 			// It may have been revoked, muted or subscribed anew.
 			var reason Reason
-			device, reason, err = s.lookAgain(device.DeviceID, n)
+			device, reason, err = s.lookAgain(device, n)
 			if reason != ReasonPending || err == nil && device.Sub.Endpoint == dead {
 				end.muted = reason == ReasonMuted
 				return
@@ -672,17 +700,18 @@ func (s *Service) pushTo(n Notification, ended <-chan struct{}, t target, steps 
 	}
 }
 
-// lookAgain is the device with id as it is now, with ReasonPending if n may
+// lookAgain is the device that was as it is now, with ReasonPending if n may
 // still be pushed to it, or else why not. An error means that isn't known.
-func (s *Service) lookAgain(id string, n Notification) (PushDevice, Reason, error) {
+func (s *Service) lookAgain(was PushDevice, n Notification) (PushDevice, Reason, error) {
+	gone := PushDevice{DeviceID: was.DeviceID, Peer: was.Peer}
 	devices, err := s.subscribed()
 	if err != nil {
-		return PushDevice{DeviceID: id}, ReasonPending, err
+		return gone, ReasonPending, err
 	}
-	i := slices.IndexFunc(devices, func(d PushDevice) bool { return d.DeviceID == id })
+	i := slices.IndexFunc(devices, func(d PushDevice) bool { return d.DeviceID == was.DeviceID && d.Peer == was.Peer })
 	switch {
 	case i < 0:
-		return PushDevice{DeviceID: id}, ReasonNoDevices, nil
+		return gone, ReasonNoDevices, nil
 	case !devices[i].Settings.allow(n):
 		return devices[i], ReasonMuted, nil
 	}
@@ -693,6 +722,14 @@ func (s *Service) lookAgain(id string, n Notification) (PushDevice, Reason, erro
 // push that ctx ended says nothing about the device, so it is not kept.
 func (s *Service) pushOnce(ctx context.Context, device PushDevice, n Notification) (Outcome, error) {
 	outcome, err := s.o.Pusher.Push(ctx, *device.Sub, n)
+	if device.Peer {
+		// Its own core keeps how its pushes go, and is told only that the
+		// subscription has ended.
+		if outcome == Gone && ctx.Err() == nil {
+			_ = s.o.Push.peerGone(device.DeviceID, device.Sub.Endpoint)
+		}
+		return outcome, err
+	}
 	// What can't be kept is only news for nearhost doctor, or a subscription
 	// the next push finds gone again.
 	switch {
@@ -708,7 +745,7 @@ func (s *Service) pushOnce(ctx context.Context, device PushDevice, n Notificatio
 }
 
 // CanPush reports whether a push could reach a device now: this core is
-// networked and a paired device takes pushes.
+// networked and a paired device, or one of the other core's, takes pushes.
 func (s *Service) CanPush() bool {
 	if !s.o.Networked() {
 		return false
@@ -737,7 +774,7 @@ func (s *Service) SendTest(ctx context.Context, deviceID string) (Result, error)
 	if err != nil {
 		return Result{ID: n.ID, Reason: ReasonPushFailed}, err
 	}
-	i := slices.IndexFunc(devices, func(d PushDevice) bool { return d.DeviceID == deviceID })
+	i := slices.IndexFunc(devices, func(d PushDevice) bool { return d.DeviceID == deviceID && !d.Peer })
 	if i < 0 {
 		return Result{ID: n.ID, Reason: ReasonNoDevices}, nil
 	}

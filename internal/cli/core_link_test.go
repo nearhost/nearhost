@@ -8,14 +8,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -319,5 +323,156 @@ func TestCoreLinks(t *testing.T) {
 		t.Error(err)
 	} else if _, err := os.Stat(path); err != nil {
 		t.Errorf("the link is not kept: %v", err)
+	}
+}
+
+// This machine comes first, as its own notifications name it, and the servers
+// after it in the config's order, whatever ssh says of them.
+func TestLinkMachines(t *testing.T) {
+	servers := []config.Server{{Name: "studio", SSHHost: "ecs@mini"}, {Name: "away", SSHHost: "away"}, {Name: "hera", SSHHost: "hera"}}
+	keys := func(_ context.Context, host string) ([]string, error) {
+		if host == "away" {
+			return nil, errors.New("ssh -G failed")
+		}
+		return []string{"ssh-ed25519 " + host}, nil
+	}
+	got, err := linkMachines(t.Context(), "leto", servers, keys)
+	if err == nil {
+		t.Error("nothing says that a server's keys are missing")
+	}
+	if len(got) != 4 || got[0].Name != "leto" || got[1].Name != "studio" || got[2].Name != "away" || got[3].Name != "hera" ||
+		!slices.Equal(got[1].Keys, []string{"ssh-ed25519 ecs@mini"}) || got[2].Keys != nil || !slices.Equal(got[3].Keys, []string{"ssh-ed25519 hera"}) {
+		t.Errorf("the machines are %+v", got)
+	}
+	if got, err := linkMachines(t.Context(), "", nil, keys); err != nil || len(got) != 1 || got[0].Name != "this machine" {
+		t.Errorf("with no name = %+v, %v, want what its notifications say", got, err)
+	}
+}
+
+// linkedNotes is the service of a core whose link.json is p.
+func linkedNotes(t *testing.T, p link.Peer, hub *control.Hub) *notifications {
+	t.Helper()
+	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	t.Setenv("XDG_CONFIG_HOME", testutil.TempDir(t, "nh"))
+	path, err := config.LinkPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := link.OpenFile(path).Save(p); err != nil {
+		t.Fatal(err)
+	}
+	notes, _, err := openNotifications(true, new(atomic.Pointer[engine.Engine]), new(atomic.Pointer[devices.Store]), hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(notes.Close)
+	return notes
+}
+
+func TestLinkInfoSaysThatTheKeysDiffer(t *testing.T) {
+	p := link.Peer{Core: "c", Machine: "mini", URL: "https://nearhost.lab.example.dev", Token: "s3cret", PushKey: "another"}
+	o := &coreOps{notes: linkedNotes(t, p, control.NewHub())}
+	info, err := o.LinkInfo()
+	if err != nil || !info.Linked || info.Machine != "mini" || !strings.Contains(info.Problem, "different push keys") || !strings.Contains(info.Problem, "nearhost unlink") || strings.Contains(info.Problem, "s3cret") {
+		t.Errorf("LinkInfo = %+v, %v", info, err)
+	}
+	if p.PushKey, err = o.notes.push.PublicKey(); err != nil {
+		t.Fatal(err)
+	}
+	path, err := config.LinkPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := link.OpenFile(path).Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := o.LinkInfo(); err != nil || info.Problem != "" {
+		t.Errorf("once they agree LinkInfo = %+v, %v", info, err)
+	}
+}
+
+// A token made on the other core is listed there, and removing it says so,
+// with this core running or not.
+func TestRemovingTheOtherCoresToken(t *testing.T) {
+	notes := linkedNotes(t, link.Peer{Core: "c", Machine: "mini", URL: "https://nearhost.lab.example.dev", Token: "s3cret"}, control.NewHub())
+	if err := notes.tokens.SetPeer([]notify.TokenHash{{Name: "backup", Hash: strings.Repeat("ab", 32)}}); err != nil {
+		t.Fatal(err)
+	}
+	o := &coreOps{notes: notes}
+	if list, err := o.NotifyTokens(); err != nil || len(list) != 0 {
+		t.Errorf("NotifyTokens = %v, %v, want none", list, err)
+	}
+	for what, err := range map[string]error{
+		"running": o.RemoveNotifyToken("backup"),
+		"stopped": fileTokens{notes.tokens}.RemoveNotifyToken(t.Context(), "backup"),
+	} {
+		m, ok := report.As(err)
+		if !ok || m.Code != report.LinkOtherToken || !strings.Contains(m.Title, "mini") || len(m.Fix) != 1 || m.Fix[0].Command != "nearhost notify token remove backup" {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// What the other core says is read reaches the open apps as what is read here
+// does.
+func TestReadOnTheOtherCoreIsPublished(t *testing.T) {
+	hub := control.NewHub()
+	p := link.Peer{Core: "c", Machine: "mini", URL: "https://nearhost.lab.example.dev", Token: "s3cret"}
+	notes := linkedNotes(t, p, hub)
+	r, err := notes.Send(t.Context(), notify.Source{Kind: notify.FromMachine, Name: "leto"}, notify.Input{Title: "Disk full"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDir := testutil.TempDir(t, "nh")
+	srv, err := control.Listen(control.SocketPath(runDir), infoCore{}, hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Close() })
+	client, err := control.Dial(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, _, err := client.Events(t.Context(), hub.Seq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := notes.ApplyOwn([]string{r.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-stream:
+		if e.Kind != control.KindRead || !slices.Equal(e.IDs, []string{r.ID}) {
+			t.Errorf("published %+v", e)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("nothing was published")
+	}
+}
+
+// The link answers before the API does and until after it. Between the two the
+// API refuses what it takes for no credential, which the other core would take
+// for a link that has ended.
+func TestTheLinkIsServedWheneverTheAPIIs(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	note := func(what string, set bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		order = append(order, fmt.Sprint(what, " ", set))
+	}
+	wasAPI, wasLink := setAPI, setLink
+	t.Cleanup(func() { setAPI, setLink = wasAPI, wasLink })
+	setAPI = func(h http.Handler) { note("api", h != nil); wasAPI(h) }
+	setLink = func(h http.Handler) { note("link", h != nil); wasLink(h) }
+	u := newUpRun(t, &config.Config{Projects: []config.Project{localProject("web", testutil.Upstream(t, "web"), true)}})
+	u.noHosts = true
+	u.start()
+	u.waitFor("Serving until interrupted")
+	u.stop()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) < 4 || order[0] != "link true" || order[1] != "api true" || order[2] != "api false" || slices.Index(order, "link false") < 3 {
+		t.Errorf("the order was %v", order)
 	}
 }

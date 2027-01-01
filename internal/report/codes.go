@@ -277,6 +277,7 @@ const (
 	LinkRefused                Code = "link.refused"
 	LinkSameCore               Code = "link.same-core"
 	LinkFile                   Code = "link.file"
+	LinkOtherToken             Code = "link.other-token"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -584,6 +585,7 @@ var catalogRows = []catalogRow{
 	{LinkRefused, Error, 502, "The other core refused a call, or answered something Nearhost could not use."},
 	{LinkSameCore, Error, 409, "The two cores to link are one and the same."},
 	{LinkFile, Error, 500, "Nearhost could not read or understand link.json, which holds the link to another core, so it left the file as it is."},
+	{LinkOtherToken, Error, 409, "A token that sends notifications was made on the other core, which alone can remove it."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is a different release from this copy."},
