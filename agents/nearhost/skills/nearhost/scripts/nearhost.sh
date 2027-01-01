@@ -1458,6 +1458,20 @@ file_kind() {
 	esac
 }
 
+# folder_of FILE prints the absolute folder of FILE with its symlinks
+# resolved. cd -P goes up from where a symlink leads, as opening FILE does:
+# without it, cd drops link/.. as text, and the folder may be another.
+folder_of() {
+	# A relative folder starts ./, so cd takes no option from it, and
+	# doesn't look for it in CDPATH.
+	case $1 in
+	/*) fo_dir=${1%/*}/ ;;
+	*/*) fo_dir=./${1%/*} ;;
+	*) fo_dir=. ;;
+	esac
+	cd -P "$fo_dir" 2>/dev/null && pwd -P
+}
+
 # add_file NAME adds the file NAME to SHOW_FILES, the members of the request's
 # files but for the last one's closing brace, which a caption may come
 # before, and to SHOW_PATHS. Nothing holds the names as a list: each may
@@ -1469,18 +1483,11 @@ add_file() {
 	case $1 in
 	*"$af_nl"* | *"$af_cr"*) line_break "$1" ;;
 	esac
-	[ -f "$1" ] || die 1 "$1 is not a file here."
+	[ -f "$1" ] || die 1 "$1 is not a file here, or can't be read."
 	[ "$(file_kind "${1##*/}")" != document ] || die 1 "$1 is a document. Use open for it, and show for images, video and audio."
-	# A relative folder starts ./, so cd takes no option from it, and
-	# doesn't look for it in CDPATH.
-	case $1 in
-	/*) af_dir=${1%/*}/ ;;
-	*/*) af_dir=./${1%/*} ;;
-	*) af_dir=. ;;
-	esac
-	# The folder is resolved, as open does. The . keeps a line break that
-	# ends its name, which $() would drop.
-	af_dir=$(cd "$af_dir" 2>/dev/null && pwd -P && printf .) || die 1 "$1 is not a file here."
+	# The . keeps a line break that ends the folder's name, which $() would
+	# drop.
+	af_dir=$(folder_of "$1" && printf .) || die 1 "$1 is not a file here, or can't be read."
 	af_dir=${af_dir%"$af_nl".}
 	case $af_dir in
 	*"$af_nl"* | *"$af_cr"*) line_break "$af_dir" ;;
@@ -1894,8 +1901,8 @@ open)
 	[ -f "$file" ] || die 1 "$file is not a file here."
 	[ "$(file_kind "${file##*/}")" != media ] || die 1 "$file is not a document. Use show for images, video and audio."
 	# The folder is resolved, as git reports the root that way.
-	fdir=$(cd "$(dirname "$file")" && pwd -P) || die 1 "$file is not a file here."
-	DOC="$(native "$fdir")/$(basename "$file")"
+	fdir=$(folder_of "$file") || die 1 "$file is not a file here."
+	DOC="$(native "$fdir")/${file##*/}"
 	DOCUMENT=$DOC
 	ROOT=$(git -C "$fdir" rev-parse --show-toplevel 2>/dev/null) || ROOT=""
 	[ -n "$ROOT" ] || ROOT=$fdir

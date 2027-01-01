@@ -1690,18 +1690,33 @@ function Get-FileKind([string]$Name) {
 	return ''
 }
 
+# Get-FileItem gives the file at Path, or $null when there is none the agent
+# can reach. A variable such as Env:PATH, which Test-Path calls a leaf too, is
+# no file. A path through a link and .. is the file Windows opens by it:
+# link\.. is dropped as text here as it is there.
+function Get-FileItem([string]$Path) {
+	if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction SilentlyContinue)) {
+		return $null
+	}
+	$item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+	if ($item -is [IO.FileInfo]) {
+		return $item
+	}
+	return $null
+}
+
 # Get-ShowPath gives the absolute path of the file Name for show, its folder
 # resolved as open does, or exits 1 for one that show can't take.
 function Get-ShowPath([string]$Name) {
 	$path = $Name
 	if ($Name -notmatch "[`r`n]") {
-		if (-not $Name -or -not (Test-Path -LiteralPath $Name -PathType Leaf)) {
-			Exit-Script 1 "$Name is not a file here."
+		$item = Get-FileItem $Name
+		if ($null -eq $item) {
+			Exit-Script 1 "$Name is not a file here, or can't be read."
 		}
 		if ((Get-FileKind $Name) -eq 'document') {
 			Exit-Script 1 "$Name is a document. Use open for it, and show for images, video and audio."
 		}
-		$item = Get-Item -LiteralPath $Name -Force
 		$path = Join-Path (Get-ResolvedDirectory $item.DirectoryName) $item.Name
 	}
 	# It could not be told from two paths where the script lists them.
@@ -2233,14 +2248,14 @@ switch -CaseSensitive ($cmd) {
 		if (-not $file) {
 			Exit-Script 1 "open needs the document's path, such as: open docs/plan.md"
 		}
-		if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+		$item = Get-FileItem $file
+		if ($null -eq $item) {
 			Exit-Script 1 "$file is not a file here."
 		}
 		if ((Get-FileKind $file) -eq 'media') {
 			Exit-Script 1 "$file is not a document. Use show for images, video and audio."
 		}
 		# The folder is resolved, as git reports the root that way.
-		$item = Get-Item -LiteralPath $file -Force
 		$fdir = Get-ResolvedDirectory $item.DirectoryName
 		$doc = Join-Path $fdir $item.Name
 		$script:Document = $doc

@@ -5268,14 +5268,14 @@ func TestScriptShowSendsTheFilesInOrder(t *testing.T) {
 		e := mediaScript(t, home, shell.origin(), true)
 		dir := realDir(t, home)
 		a, b := docFile(t, dir, "art/a.png"), docFile(t, dir, "b.mp4")
-		r := shell.run(t, home, claudeEnv, "show", "art/a.png", "--caption", "Linen", "b.mp4", "--title", "Hero options")
+		r := shell.run(t, home, claudeEnv, "show", "art/a.png", "--caption", "Linen", "b.mp4", "--caption", "Walk", "--title", "Hero options")
 		id := proposalID.FindStringSubmatch(r.stdout)
 		if r.code != 0 || id == nil || r.stderr != "Answer in Nearhost on dev@k3f9q2, or open "+mediaPage+"/approve/"+id[1]+"\n" {
 			t.Fatalf("%+v", r)
 		}
 		got := e.rv.mediaPrompts()
 		if len(got) != 1 || got[0].Title != "Hero options" || got[0].Requester != "claude-code" || got[0].Session != "s1" || len(got[0].Files) != 2 ||
-			got[0].Files[0].Path != a || got[0].Files[0].Caption != "Linen" || got[0].Files[1].Path != b || got[0].Files[1].Caption != "" {
+			got[0].Files[0].Path != a || got[0].Files[0].Caption != "Linen" || got[0].Files[1].Path != b || got[0].Files[1].Caption != "Walk" {
 			t.Fatalf("prompts %+v", got)
 		}
 		// The same files again, once shown, need no answer.
@@ -5299,7 +5299,11 @@ func TestScriptShowSendsHostileNames(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			names[1] = "it's $HOME.png"
 		} else {
-			names = append(names, `it's "é".png`, `C:\new\table.png`, "*.png", "tab\there\x01\x1b.png", `end\`)
+			names = append(names, `it's "é".png`, "*.png", "tab\there\x01\x1b.png")
+			// PowerShell takes \ as a separator on every system.
+			if !shell.powerShell() {
+				names = append(names, `C:\new\table.png`, `end\`)
+			}
 		}
 		// Those with no extension lead to a file that has one.
 		var args []string
@@ -5350,6 +5354,58 @@ func TestScriptShowSendsHostileNames(t *testing.T) {
 	})
 }
 
+// linkTo makes link lead to the folder dir: a junction on Windows, which
+// anyone may make there.
+func linkTo(t *testing.T, dir, link string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(dir, link); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, dir).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v %s", err, out)
+	}
+}
+
+// A path through a link and .. names the file the system opens by it, and
+// that is the one sent. Linux and macOS go up from where the link leads.
+// Windows, and PowerShell on every system, drop link/.. as text first.
+func TestScriptShowAndOpenTakeALinkThenUp(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		dir := realDir(t, home)
+		for _, ext := range []string{".png", ".md"} {
+			docFile(t, dir, "here/a"+ext)
+			docFile(t, dir, "there/a"+ext)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "there", "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkTo(t, filepath.Join(dir, "there", "sub"), filepath.Join(dir, "here", "link"))
+		want := "there"
+		if shell.powerShell() {
+			want = "here"
+		}
+		r := shell.run(t, home, claudeEnv, "show", "here/link/../a.png")
+		if got := e.rv.mediaPrompts(); r.code != 0 || len(got) != 1 || got[0].Files[0].Path != filepath.Join(dir, want, "a.png") {
+			t.Errorf("show: %+v, prompts %+v", r, got)
+		}
+		r = shell.run(t, home, append([]string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)}, claudeEnv...), "open", "here/link/../a.md")
+		if got := e.rv.docPrompts(); r.code != 0 || len(got) != 1 || got[0].Root != filepath.Join(dir, want) || got[0].Doc != "a.md" {
+			t.Errorf("open: %+v, prompts %+v", r, got)
+		}
+		// A file only one of the two has: it is there, or it is not.
+		docFile(t, dir, "there/only.png")
+		r = shell.run(t, home, claudeEnv, "show", "here/link/../only.png")
+		if got := e.rv.mediaPrompts(); shell.powerShell() && (r.code != 1 || len(got) != 1) || !shell.powerShell() && (r.code != 0 || len(got) != 2) {
+			t.Errorf("show a file of one: %+v, prompts %+v", r, got)
+		}
+	})
+}
+
 // A relative folder is the one here, wherever CDPATH looks for it.
 func TestScriptShowIgnoresCDPATH(t *testing.T) {
 	home := shortDir(t)
@@ -5364,6 +5420,72 @@ func TestScriptShowIgnoresCDPATH(t *testing.T) {
 	if got := e.rv.mediaPrompts(); r.code != 0 || len(got) != 1 || got[0].Files[0].Path != want {
 		t.Fatalf("%+v, prompts %+v", r, got)
 	}
+	docFile(t, dir, "other/art/p.md")
+	docFile(t, dir, "art/p.md")
+	r = shScript.run(t, home, []string{"CDPATH=" + filepath.Join(dir, "other"), "GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)}, "open", "art/p.md")
+	if got := e.rv.docPrompts(); r.code != 0 || len(got) != 1 || got[0].Root != filepath.Join(dir, "art") {
+		t.Fatalf("open: %+v, prompts %+v", r, got)
+	}
+}
+
+// What PowerShell finds outside the file system, such as a variable, is no
+// file, though Test-Path calls it one.
+func TestPowerShellScriptShowsOnlyFiles(t *testing.T) {
+	shells := powerShells(t)
+	if len(shells) == 0 {
+		t.Skip("no PowerShell to run nearhost.ps1 with")
+	}
+	eachAtOnce(t, shells, func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		r := runCalls(t, shell, home, [][]string{{"show", "Env:PATH"}, {"show", "Function:prompt"}, {"open", "Env:PATH"}})
+		for i, want := range []string{"Env:PATH is not a file here, or can't be read.\n", "Function:prompt is not a file here, or can't be read.\n", "Env:PATH is not a file here.\n"} {
+			if r[i].code != 1 || r[i].stdout != "" || r[i].stderr != want {
+				t.Errorf("%+v, want %q", r[i], want)
+			}
+		}
+		if !e.untouched() {
+			t.Error("Nearhost was asked")
+		}
+	})
+}
+
+// A file in a folder the agent can't enter looks like no file at all.
+func TestScriptShowSaysAFileMayBeOutOfReach(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a folder its owner can't enter")
+	}
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		docFile(t, home, "locked/a.png")
+		locked := filepath.Join(home, "locked")
+		if err := os.Chmod(locked, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(locked, 0o700) })
+		if r := shell.run(t, home, nil, "show", "locked/a.png"); r.code != 1 || r.stdout != "" || r.stderr != "locked/a.png is not a file here, or can't be read.\n" {
+			t.Errorf("%+v", r)
+		}
+	})
+}
+
+// A stored token that can't be one, as a damaged file holds, is not sent: it
+// would only be refused.
+func TestScriptShowSendsNoMalformedToken(t *testing.T) {
+	eachAtOnce(t, scriptShells(t), func(t *testing.T, shell scriptShell) {
+		home := shortDir(t)
+		e := mediaScript(t, home, shell.origin(), true)
+		storeToken(t, home, "claude-code", "pass-tok")
+		if err := os.WriteFile(mediaToken(home, "claude-code"), []byte("not a token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		docFile(t, home, "a.png")
+		posts, front := countPosts(t, home, "/v1/media")
+		r := shell.run(t, home, append([]string{"NEARHOST_SOCKET=" + front}, claudeEnv...), "show", "a.png")
+		if r.code != 0 || posts() != 1 || len(e.rv.mediaPrompts()) != 1 {
+			t.Fatalf("in %d requests: %+v", posts(), r)
+		}
+	})
 }
 
 // What the script can tell is wrong it says before it asks Nearhost.
@@ -5381,9 +5503,9 @@ func TestScriptShowUsage(t *testing.T) {
 		{[]string{"show", "a.png", "--caption"}, "--caption needs the text"},
 		{[]string{"show", "a.png", "--title"}, "--title needs the text"},
 		{[]string{"show", "a.png", "--label", "x"}, "show has no option --label. If it is a file, put ./ before its name."},
-		{[]string{"show", "a.png", "shots"}, "shots is not a file here."},
-		{[]string{"show", "a.png", "none/*.png"}, "none/*.png is not a file here."},
-		{[]string{"show", ""}, " is not a file here."},
+		{[]string{"show", "a.png", "shots"}, "shots is not a file here, or can't be read."},
+		{[]string{"show", "a.png", "none/*.png"}, "none/*.png is not a file here, or can't be read."},
+		{[]string{"show", ""}, " is not a file here, or can't be read."},
 		{[]string{"show", "a.png", "plan.md"}, "plan.md is a document. Use open for it, and show for images, video and audio."},
 		{[]string{"show-wait"}, "show-wait needs the id show printed"},
 		{[]string{"show-wait", "../x"}, "show-wait needs the id show printed"},
@@ -5775,7 +5897,7 @@ func TestScriptShowIsInTheSkill(t *testing.T) {
 		t.Fatal("SKILL.md has no show section")
 	}
 	for _, want := range []string{"<script> show <file>... ", "--caption", "--title", "<script> show-wait <id>", "Never write an HTML page", "`opened` is `false`", "MP4 (H.264)", "`.media`",
-		"Exit status 1", "exit status 2 and 5", "exit status 3", "Exit status 6", "Exit status 7"} {
+		"without quotation marks", "Exit status 1", "exit status 2 and 5", "exit status 3", "Exit status 6", "Exit status 7"} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the section lacks %q", want)
 		}
