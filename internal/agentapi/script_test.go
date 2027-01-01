@@ -3535,7 +3535,8 @@ func TestScriptOpenSendsRoot(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell scriptShell) {
 		home := shortDir(t)
 		_, sh, g, rv := docScript(t, home, shell.origin(), true)
-		repo := filepath.Join(realDir(t, home), "repo")
+		// The API has every path of this machine in slash form.
+		repo := filepath.ToSlash(filepath.Join(realDir(t, home), "repo"))
 		docFile(t, repo, "docs/p.md")
 		if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
 			t.Skipf("git: %v %s", err, out)
@@ -3573,7 +3574,8 @@ func TestScriptOpenWithoutGit(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell scriptShell) {
 		home := shortDir(t)
 		_, _, _, rv := docScript(t, home, shell.origin(), true)
-		dir := filepath.Join(realDir(t, home), "notes")
+		// The API has every path of this machine in slash form.
+		dir := filepath.ToSlash(filepath.Join(realDir(t, home), "notes"))
 		docFile(t, dir, "p.html")
 		// Git stops above the temp directory, so a TMPDIR inside a
 		// repository does not give the script that repository's root.
