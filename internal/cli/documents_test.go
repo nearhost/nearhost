@@ -660,3 +660,12 @@ func TestOpenNewestOnACoreThatOpensNothing(t *testing.T) {
 		t.Errorf("opened %v", *opened)
 	}
 }
+
+// What the agent is told of a document that can't be read hides nothing in its
+// name.
+func TestUnservableShowsHiddenCharacters(t *testing.T) {
+	err := unservable("/srv/pl\u200ban.md", &fs.PathError{Op: "open", Path: "/srv/pl\u200ban.md", Err: fs.ErrPermission})
+	if want := "Nearhost isn't allowed to read /srv/pl<U+200B>an.md"; err.Error() != want {
+		t.Errorf("got %q, want %q", err, want)
+	}
+}

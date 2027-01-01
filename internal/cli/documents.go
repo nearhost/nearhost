@@ -99,9 +99,9 @@ func unservable(p string, err error) error {
 	case errors.Is(err, documents.ErrUnconfirmed):
 		return unconfirmed{err}
 	case errors.Is(err, fs.ErrPermission):
-		return badDocument("Nearhost isn't allowed to read " + p)
+		return badDocument("Nearhost isn't allowed to read " + safetext.Visible(p))
 	case oserr.InUse(err):
-		return badDocument(p + " is in use by another program. Close it there, or ask again later")
+		return badDocument(safetext.Visible(p) + " is in use by another program. Close it there, or ask again later")
 	}
 	return err
 }
