@@ -129,7 +129,7 @@ type fakeCore struct {
 func (f *fakeCore) Info() control.Info     { return f.info }
 func (f *fakeCore) Status() control.Status { return control.Status{} }
 func (f *fakeCore) State() control.State   { return control.State{Info: f.info} }
-func (f *fakeCore) Stop()                  {}
+func (f *fakeCore) Stop(bool)              {}
 func (f *fakeCore) HostsChanged(context.Context) {
 	f.mu.Lock()
 	f.changed++

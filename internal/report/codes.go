@@ -279,6 +279,7 @@ const (
 	LinkFile                   Code = "link.file"
 	LinkOtherToken             Code = "link.other-token"
 	LinkNoDevice               Code = "link.no-device"
+	LinkNotLinked              Code = "link.not-linked"
 )
 
 // Codes of nearhost doctor's checks that predict no error of their own.
@@ -588,6 +589,7 @@ var catalogRows = []catalogRow{
 	{LinkFile, Error, 500, "Nearhost could not read or understand link.json, which holds the link to another core, so it left the file as it is."},
 	{LinkOtherToken, Error, 409, "A token that sends notifications was made on the other core, which alone can remove it."},
 	{LinkNoDevice, Error, 404, "The other core asked this one to push to an address that no device here takes pushes at, so it was not called."},
+	{LinkNotLinked, Error, 401, "A core that calls another for the link between them is not the one that is linked with it, as the link was ended there."},
 
 	{DoctorNotChecked, Info, 0, "nearhost doctor could not run a check, and says what it did not check."},
 	{CoreOtherVersion, Warning, 0, "The running Nearhost is a different release from this copy."},

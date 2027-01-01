@@ -1417,6 +1417,12 @@
       "summary": "The other core asked this one to push to an address that no device here takes pushes at, so it was not called."
     },
     {
+      "code": "link.not-linked",
+      "level": "error",
+      "status": 401,
+      "summary": "A core that calls another for the link between them is not the one that is linked with it, as the link was ended there."
+    },
+    {
       "code": "doctor.not-checked",
       "level": "info",
       "summary": "nearhost doctor could not run a check, and says what it did not check."

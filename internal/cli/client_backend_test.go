@@ -44,6 +44,8 @@ type mirrorCore struct {
 	// onStop, when set, is run on a goroutine of its own when Stop is
 	// asked for, as a core begins its shutdown.
 	onStop func()
+	// forGood is whether the last Stop was.
+	forGood bool
 	// onHosts, when set, changes the state when HostsChanged is asked for,
 	// as a core starts the projects that waited on the hosts file.
 	onHosts func(st *control.State)
@@ -58,7 +60,10 @@ func (f *mirrorCore) Info() control.Info {
 	return control.Info{API: control.APIVersion, Version: "test"}
 }
 func (f *mirrorCore) Status() control.Status { return control.Status{} }
-func (f *mirrorCore) Stop() {
+func (f *mirrorCore) Stop(forGood bool) {
+	f.mu.Lock()
+	f.forGood = forGood
+	f.mu.Unlock()
 	f.hit("Stop")
 	if f.onStop != nil {
 		go f.onStop()

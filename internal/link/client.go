@@ -35,6 +35,7 @@ type Client struct {
 	machine string // what messages call the other core
 	// timeout bounds each call; 0 is callTimeout.
 	timeout time.Duration
+	run     string // what runHeader says; "" for none
 }
 
 // NewClient returns a client for p, which makes no call yet. Calls are made
@@ -122,6 +123,9 @@ func (c *Client) ask(ctx context.Context, method, path string, in any) (status i
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.run != "" {
+		req.Header.Set(runHeader, c.run)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

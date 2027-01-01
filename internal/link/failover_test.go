@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,6 +123,103 @@ func TestAdoptAfterTwoMissedChecks(t *testing.T) {
 			t.Errorf("the pushes are %v, want one", got)
 		}
 	})
+}
+
+// refuse has k answer every link call with a 401 of this code, and call nobody
+// itself any more. It returns how many checks were refused.
+func (k *testCore) refuse(code report.Code) *atomic.Int64 {
+	refused := new(atomic.Int64)
+	k.setBefore(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == Prefix+"/hello" {
+			refused.Add(1)
+		}
+		report.WriteProblemStatus(w, report.Errorf(code, "No."), http.StatusUnauthorized, nil)
+		return true
+	})
+	k.close()
+	return refused
+}
+
+// A core that refuses this one, as it was reset or doesn't know the link any
+// more, can't say what it pushed. So it is as good as dead, whatever turns the
+// calls away: the link, or the gate of its API.
+func TestAdoptFromACoreThatRefuses(t *testing.T) {
+	for _, code := range []report.Code{report.LinkNotLinked, report.ProxyAPISignIn} {
+		pending := func(t *testing.T, often time.Duration) (leto, mini *testCore) {
+			t.Helper()
+			_, leto, mini = linkedCores(t, often)
+			leto.pair("phone")
+			inStep(t, leto, mini)
+			leto.setOnPush(hangs)
+			leto.sendAside("build-mac", notify.Input{ID: "a"})
+			eventually(t, "mini has a copy", func() bool { return mini.has("a", notify.ReasonPending) })
+			return leto, mini
+		}
+		t.Run("two checks, "+string(code), func(t *testing.T) {
+			leto, mini := pending(t, 20*time.Millisecond)
+			var refused atomic.Pointer[atomic.Int64]
+			at := make(chan int64, 1)
+			mini.setOnPush(func(context.Context, string) (notify.Outcome, bool) {
+				if n := refused.Load(); n != nil {
+					at <- n.Load()
+				} else {
+					at <- 0
+				}
+				return 0, false
+			})
+			refused.Store(leto.refuse(code))
+			eventually(t, "mini has pushed it", func() bool { return mini.has("a", notify.ReasonDelivered) })
+			if n := <-at; n < 2 {
+				t.Errorf("pushed after %d refused checks", n)
+			}
+			if got := allPushes(leto, mini); !slices.Equal(got, []string{"phone a"}) {
+				t.Errorf("the pushes are %v, want one", got)
+			}
+			if mini.s.Relay() != nil {
+				t.Error("leto is asked to push")
+			}
+		})
+		t.Run("a retry, "+string(code), func(t *testing.T) {
+			leto, mini := pending(t, time.Hour)
+			leto.refuse(code)
+			if r := mini.send("mini", notify.Input{ID: "a"}); r != (notify.Result{ID: "a", Delivered: 1}) {
+				t.Errorf("the retry = %+v, want it pushed", r)
+			}
+			if got := allPushes(leto, mini); !slices.Equal(got, []string{"phone a"}) {
+				t.Errorf("the pushes are %v, want one", got)
+			}
+		})
+		t.Run("last seen, "+string(code), func(t *testing.T) {
+			c, leto, mini := watched(t)
+			leto.refuse(code)
+			c.checks(leto)
+			_, before, _, err := mini.s.Other()
+			if err != nil || before.IsZero() {
+				t.Fatalf("leto was last seen at %v, %v", before, err)
+			}
+			c.pass(2*time.Minute, leto)
+			if _, seen, _, err := mini.s.Other(); err != nil || !seen.Equal(before) {
+				t.Errorf("leto was last seen %v later, %v", seen.Sub(before), err)
+			}
+		})
+	}
+}
+
+// A core that knows the link and says why it can't do what it is asked is there.
+func TestAdoptLeavesACoreWithAnError(t *testing.T) {
+	_, leto, mini := linkedCores(t, time.Hour)
+	inStep(t, leto, mini)
+	for code, want := range map[report.Code]bool{
+		report.NotifyPushFile: true, report.ControlNoRoute: true, report.CoreNotRunning: true, report.LinkFile: false,
+	} {
+		leto.setBefore(func(w http.ResponseWriter, _ *http.Request) bool {
+			report.WriteProblem(w, report.Errorf(code, "No."), nil)
+			return true
+		})
+		if got := mini.s.Answers(t.Context()); got != want {
+			t.Errorf("%s: Answers = %v", code, got)
+		}
+	}
 }
 
 // A core that is only slow, and misses a check now and then, keeps its alert.

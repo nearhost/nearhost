@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ type fakeLink struct {
 	info    control.LinkInfo
 	joined  []string // the links joined
 	told    bool
+	watch   []bool // what the watch was set to
 	err     error
 }
 
@@ -35,7 +37,11 @@ func (f *fakeLink) JoinLink(_ context.Context, url string) (control.LinkInfo, er
 	return f.info, f.err
 }
 func (f *fakeLink) LinkInfo(context.Context) (control.LinkInfo, error) { return f.info, nil }
-func (f *fakeLink) Unlink(context.Context) (bool, error)               { return f.told, f.err }
+func (f *fakeLink) SetLinkWatch(_ context.Context, on bool) (control.LinkInfo, error) {
+	f.watch = append(f.watch, on)
+	return f.info, f.err
+}
+func (f *fakeLink) Unlink(context.Context) (bool, error) { return f.told, f.err }
 func (f *fakeLink) Devices(context.Context) ([]control.DeviceInfo, error) {
 	return f.devices, nil
 }
@@ -123,6 +129,40 @@ func TestLinkCommandJoins(t *testing.T) {
 				t.Errorf("output:\n%s\nwant:\n%s", out, want)
 			}
 		})
+	}
+}
+
+func TestLinkCommandWatch(t *testing.T) {
+	linked := control.LinkInfo{Linked: true, Machine: "leto"}
+	for flag, want := range map[string]struct {
+		on  bool
+		out string
+	}{
+		"--watch=false": {false, "You are no longer told when mini can't reach leto.\n"},
+		"--watch=true":  {true, "You are told when mini can't reach leto for 3 minutes.\n"},
+		"--watch":       {true, "You are told when mini can't reach leto for 3 minutes.\n"},
+	} {
+		f := &fakeLink{info: linked}
+		if out, err := runLink(t, f, "link", flag); err != nil || out != want.out || !slices.Equal(f.watch, []bool{want.on}) {
+			t.Errorf("%s: output %q, %v, set to %v", flag, out, err, f.watch)
+		}
+	}
+	// With a link, or what was meant for the flag, nothing is done.
+	for _, args := range [][]string{{"link", "--watch=false", testLink}, {"link", testLink, "--watch"}, {"link", "--watch", "false"}} {
+		f := &fakeLink{info: linked}
+		_, err := runLink(t, f, args...)
+		if m, ok := report.As(err); !ok || m.Code != report.CLIUsage || !strings.Contains(m.Title, "--watch=false") || len(f.watch)+len(f.joined) != 0 {
+			t.Errorf("%q: %v, set to %v, joined %v", args, err, f.watch, f.joined)
+		}
+	}
+	f := &fakeLink{err: report.Errorf(report.LinkNone, "Not linked.")}
+	_, err := runLink(t, f, "link", "--watch=false")
+	if m, ok := report.As(err); !ok || m.Code != report.LinkNone {
+		t.Errorf("with no link: %v", err)
+	}
+	help, err := runLink(t, f, "link", "--help")
+	if err != nil || !strings.Contains(help, "--watch=false") {
+		t.Errorf("the help: %v\n%s", err, help)
 	}
 }
 

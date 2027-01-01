@@ -178,6 +178,9 @@ type Actions interface {
 	JoinLink(ctx context.Context, url string) (LinkInfo, error)
 	// LinkInfo is the link there is, if any.
 	LinkInfo() (LinkInfo, error)
+	// SetLinkWatch sets whether the user is told when the other core can't be
+	// reached, and returns the link.
+	SetLinkWatch(on bool) (LinkInfo, error)
 	// Unlink ends the link. told is whether the other core ended it too.
 	Unlink() (told bool, err error)
 
@@ -319,7 +322,10 @@ func (UnimplementedActions) JoinLink(context.Context, string) (LinkInfo, error) 
 	return LinkInfo{}, ErrUnimplemented
 }
 func (UnimplementedActions) LinkInfo() (LinkInfo, error) { return LinkInfo{}, ErrUnimplemented }
-func (UnimplementedActions) Unlink() (bool, error)       { return false, ErrUnimplemented }
+func (UnimplementedActions) SetLinkWatch(bool) (LinkInfo, error) {
+	return LinkInfo{}, ErrUnimplemented
+}
+func (UnimplementedActions) Unlink() (bool, error) { return false, ErrUnimplemented }
 
 func (UnimplementedActions) SSHHosts(context.Context) ([]SSHHost, error) {
 	return nil, ErrUnimplemented

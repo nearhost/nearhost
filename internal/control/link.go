@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/nearhost/nearhost/internal/report"
 )
 
 // LinkCode is a link that has another core join this one.
@@ -29,6 +31,12 @@ type LinkBody struct {
 	URL string `json:"url"`
 }
 
+// LinkWatchBody is what of the link to another core can be changed.
+type LinkWatchBody struct {
+	// Watch is whether this core's user is told when the other can't be reached.
+	Watch bool `json:"watch"`
+}
+
 // LinkInfo is the link to another core, without its secrets.
 type LinkInfo struct {
 	Linked bool `json:"linked"`
@@ -40,6 +48,8 @@ type LinkInfo struct {
 	// LastSeen is when the other core last called or answered; zero when it
 	// hasn't since this one started.
 	LastSeen time.Time `json:"last_seen,omitzero"`
+	// Watch is whether this core's user is told when the other can't be reached.
+	Watch bool `json:"watch"`
 	// Problem is what is wrong with the link, or "".
 	Problem string `json:"problem,omitempty"`
 }
@@ -81,6 +91,21 @@ func (s *Server) registerLink(body func(http.ResponseWriter, *http.Request, any)
 		info, err := b.LinkInfo()
 		answer(w, http.StatusOK, info, err)
 	})
+	s.handle("PUT /v1/link", func(w http.ResponseWriter, r *http.Request) {
+		// LinkWatchBody, which must say which.
+		var in struct {
+			Watch *bool `json:"watch"`
+		}
+		if !body(w, r, &in) {
+			return
+		}
+		if in.Watch == nil {
+			fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the body lacks watch"))
+			return
+		}
+		info, err := b.SetLinkWatch(*in.Watch)
+		answer(w, http.StatusOK, info, err)
+	})
 	s.handle("DELETE /v1/link", func(w http.ResponseWriter, r *http.Request) {
 		told, err := b.Unlink()
 		answer(w, http.StatusOK, Unlinked{Told: told}, err)
@@ -113,6 +138,14 @@ func (c *Client) JoinLink(ctx context.Context, url string) (LinkInfo, error) {
 func (c *Client) LinkInfo(ctx context.Context) (LinkInfo, error) {
 	var out LinkInfo
 	err := c.actMethod(ctx, http.MethodGet, "/v1/link", nil, &out, false)
+	return out, err
+}
+
+// SetLinkWatch sets whether the user is told when the other core can't be
+// reached.
+func (c *Client) SetLinkWatch(ctx context.Context, on bool) (LinkInfo, error) {
+	var out LinkInfo
+	err := c.actMethod(ctx, http.MethodPut, "/v1/link", LinkWatchBody{Watch: on}, &out, false)
 	return out, err
 }
 

@@ -1150,7 +1150,14 @@ export interface paths {
         };
         /** The link to another core, if there is one. */
         get: operations["getLink"];
-        put?: never;
+        /**
+         * Set whether the user is told when the other core can't be reached.
+         * @description It is for this core alone, which tells its user unless this turns it
+         *     off: by a notification after 3 minutes, and another once it can reach
+         *     the other core again. Turned off, nothing more is sent about an outage
+         *     that was told. Answers 404 with `link.none` when there is no link.
+         */
+        put: operations["setLinkWatch"];
         /**
          * Link this core with the one that gave a link.
          * @description This core takes the other's push key, and its own devices' push
@@ -1621,6 +1628,15 @@ export interface components {
         Step: {
             text?: string;
             command?: string;
+        };
+        /** @description What a stop is for. */
+        StopBody: {
+            /**
+             * @description Whether the user stopped the core, rather than something that starts
+             *     it again. A core linked with this one then doesn't tell them that it
+             *     is gone. Taken for false when absent.
+             */
+            forGood?: boolean;
         };
         /** @description A running core. */
         Info: {
@@ -2268,6 +2284,11 @@ export interface components {
             /** @description The link, as `POST /v1/link/code` gave it on the other core. */
             url: string;
         };
+        /** @description What of the link to another core can be changed. */
+        LinkWatchBody: {
+            /** @description Whether this core's user is told when the other core can't be reached. */
+            watch: boolean;
+        };
         /** @description The link to another core. All but `linked` and `problem` is empty when there is none. */
         LinkInfo: {
             linked: boolean;
@@ -2282,7 +2303,9 @@ export interface components {
              * @description When the other core last called or answered this one; absent when it hasn't since this one started.
              */
             last_seen?: string;
-            /** @description What is wrong with the link, in words for the user; absent when nothing is known to be. It is set with `linked` false when the file that holds the link can't be read, and with `linked` true when the two cores hold different push keys. */
+            /** @description Whether this core's user is told when the other core can't be reached. False when there is no link. */
+            watch: boolean;
+            /** @description What is wrong with the link, in words for the user; absent when nothing is known to be. It is set with `linked` false when the file that holds the link can't be read, and with `linked` true when the two cores hold different push keys or the other core says that it has no link to this one. */
             problem?: string;
         };
         /** @description How a link ended. */
@@ -3172,7 +3195,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["StopBody"];
+            };
+        };
         responses: {
             /** @description The shutdown has started. The body is empty. */
             202: {
@@ -3181,6 +3208,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
         };
     };
     hostsChanged: {
@@ -4420,6 +4448,36 @@ export interface operations {
                     "application/json": components["schemas"]["LinkInfo"];
                 };
             };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["Unimplemented"];
+            default: components["responses"]["ActionFailed"];
+        };
+    };
+    setLinkWatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkWatchBody"];
+            };
+        };
+        responses: {
+            /** @description The link. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkInfo"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             500: components["responses"]["InternalError"];

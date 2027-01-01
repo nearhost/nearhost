@@ -108,6 +108,13 @@ const restartedLine = "Restarted Nearhost (pid 5151); it now runs 0.6.0.\n"
 // started, --no-capture kept, from the new binary.
 func TestUpdateRestartsADetachedCore(t *testing.T) {
 	rig := newRestartRig(t, control.StartedDetached)
+	t.Cleanup(func() {
+		rig.old.mirrorCore.mu.Lock()
+		defer rig.old.mirrorCore.mu.Unlock()
+		if rig.old.forGood {
+			t.Error("the core was stopped for good")
+		}
+	})
 	rig.old.st.NoCapture = true
 	rig.old.st.Passthroughs = nil
 	rig.old.serve()

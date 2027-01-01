@@ -28,6 +28,10 @@ type Peer struct {
 	Joined  bool      `json:"joined"`         // this core joined the other, and took its push key
 	Linked  time.Time `json:"linked"`
 	Digest  string    `json:"digest,omitempty"` // of its State last applied
+	// Unwatched is whether this core's user isn't told when the other can't be
+	// reached. Each core has its own.
+	Unwatched bool  `json:"unwatched,omitempty"`
+	Watch     Watch `json:"watch,omitzero"`
 
 	// The rest is from that State, and saved with its digest: names translate
 	// with the other core down too.
@@ -36,15 +40,25 @@ type Peer struct {
 	Named    string    `json:"named,omitempty"`    // what its names were translated to: see Service.namedBy
 }
 
+// Watch is what a core that starts again must still know of how the other one
+// went: see watch.go.
+type Watch struct {
+	Alert   string    `json:"alert,omitempty"`    // the ID of what told the user that it can't be reached, until they are told that it can again
+	Left    time.Time `json:"left,omitzero"`      // when it said that it was leaving; zero once it has come back
+	ForGood bool      `json:"for_good,omitempty"` // it was stopped, and not for a restart
+	Run     string    `json:"run,omitempty"`      // which of its runs said so
+}
+
 // File is link.json. Its methods are safe for concurrent use.
 type File struct {
-	path string
-	mu   sync.Mutex
+	path  string
+	mu    sync.Mutex
+	write func(path string, data []byte) error // config.WritePrivate; tests stand in one that fails
 }
 
 // OpenFile returns the link file at path. Nothing is read or made until it is
 // used.
-func OpenFile(path string) *File { return &File{path: path} }
+func OpenFile(path string) *File { return &File{path: path, write: config.WritePrivate} }
 
 // Peer returns the other core, and false when this core is linked to none. A
 // file that can't be read or understood is an error with the code link.file,
@@ -110,7 +124,7 @@ func (f *File) Save(p Peer) error {
 	if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
 		return err
 	}
-	return config.WritePrivate(f.path, append(data, '\n'))
+	return f.write(f.path, append(data, '\n'))
 }
 
 // removeFile is os.Remove; tests stand in one that fails.

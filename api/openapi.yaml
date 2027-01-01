@@ -248,9 +248,15 @@ paths:
       tags: [core]
       summary: Stop the core.
       description: Answers before the shutdown starts, as the shutdown closes the socket.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/StopBody"}
       responses:
         "202":
           description: The shutdown has started. The body is empty.
+        "400": {$ref: "#/components/responses/BadRequest"}
 
   /v1/hosts/changed:
     post:
@@ -1363,6 +1369,32 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "501": {$ref: "#/components/responses/Unimplemented"}
         default: {$ref: "#/components/responses/ActionFailed"}
+    put:
+      operationId: setLinkWatch
+      tags: [network]
+      summary: Set whether the user is told when the other core can't be reached.
+      description: |
+        It is for this core alone, which tells its user unless this turns it
+        off: by a notification after 3 minutes, and another once it can reach
+        the other core again. Turned off, nothing more is sent about an outage
+        that was told. Answers 404 with `link.none` when there is no link.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/LinkWatchBody"}
+      responses:
+        "200":
+          description: The link.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LinkInfo"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/Unimplemented"}
+        default: {$ref: "#/components/responses/ActionFailed"}
     delete:
       operationId: unlink
       tags: [network]
@@ -2189,6 +2221,18 @@ components:
         command: {type: string}
 
     # ---------------------------------------------------------- the core
+    StopBody:
+      description: What a stop is for.
+      type: object
+      additionalProperties: false
+      properties:
+        forGood:
+          type: boolean
+          description: |
+            Whether the user stopped the core, rather than something that starts
+            it again. A core linked with this one then doesn't tell them that it
+            is gone. Taken for false when absent.
+
     Info:
       description: A running core.
       type: object
@@ -3152,11 +3196,19 @@ components:
       properties:
         url: {type: string, description: "The link, as `POST /v1/link/code` gave it on the other core."}
 
+    LinkWatchBody:
+      description: What of the link to another core can be changed.
+      type: object
+      additionalProperties: false
+      required: [watch]
+      properties:
+        watch: {type: boolean, description: "Whether this core's user is told when the other core can't be reached."}
+
     LinkInfo:
       description: The link to another core. All but `linked` and `problem` is empty when there is none.
       type: object
       additionalProperties: false
-      required: [linked, machine, url, joined]
+      required: [linked, machine, url, joined, watch]
       properties:
         linked: {type: boolean}
         machine: {type: string, description: The other core's machine.}
@@ -3168,7 +3220,8 @@ components:
           type: string
           format: date-time
           description: When the other core last called or answered this one; absent when it hasn't since this one started.
-        problem: {type: string, description: "What is wrong with the link, in words for the user; absent when nothing is known to be. It is set with `linked` false when the file that holds the link can't be read, and with `linked` true when the two cores hold different push keys."}
+        watch: {type: boolean, description: "Whether this core's user is told when the other core can't be reached. False when there is no link."}
+        problem: {type: string, description: "What is wrong with the link, in words for the user; absent when nothing is known to be. It is set with `linked` false when the file that holds the link can't be read, and with `linked` true when the two cores hold different push keys or the other core says that it has no link to this one."}
 
     Unlinked:
       description: How a link ended.

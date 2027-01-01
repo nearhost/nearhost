@@ -25,7 +25,7 @@ type envCore struct {
 func (c envCore) Info() control.Info               { return c.info }
 func (c envCore) Status() control.Status           { return control.Status{Info: c.info} }
 func (c envCore) State() control.State             { return control.State{Info: c.info} }
-func (c envCore) Stop()                            {}
+func (c envCore) Stop(bool)                        {}
 func (c envCore) HostsChanged(ctx context.Context) {}
 func (c envCore) Environment(context.Context) ([]control.EnvCheck, error) {
 	*c.calls++

@@ -27,8 +27,9 @@ type Backend interface {
 	// the server sets. It must include every envelope published before it
 	// is called, and may include ones published while it runs.
 	State() State
-	// Stop starts the shutdown and returns at once.
-	Stop()
+	// Stop starts the shutdown and returns at once. forGood is whether the user
+	// stopped the core, rather than something that starts it again.
+	Stop(forGood bool)
 	// HostsChanged retries the projects that failed on the hosts file.
 	HostsChanged(ctx context.Context)
 	Actions
@@ -185,6 +186,12 @@ func (s *Server) routes() http.Handler {
 	})
 	s.handle("GET /v1/events", s.stream)
 	s.handle("POST /v1/stop", func(w http.ResponseWriter, r *http.Request) {
+		// An older client sends no body.
+		var in StopBody
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxActionBody)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			fail(w, http.StatusBadRequest, report.Errorf(report.ControlBadRequest, "the body is not the JSON this route takes: %s", err).Wrap(err))
+			return
+		}
 		// Answer before the shutdown starts: the shutdown closes this
 		// socket, and would cut the answer off, leaving the client an EOF.
 		// The length says the answer is whole once flushed.
@@ -193,7 +200,7 @@ func (s *Server) routes() http.Handler {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		s.b.Stop()
+		s.b.Stop(in.ForGood)
 	})
 	s.handle("POST /v1/hosts/changed", func(w http.ResponseWriter, r *http.Request) {
 		s.b.HostsChanged(r.Context())

@@ -139,8 +139,12 @@ func (o *coreOps) LinkInfo() (control.LinkInfo, error) {
 	if err != nil || !linked {
 		return control.LinkInfo{}, err
 	}
-	info := control.LinkInfo{Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen}
-	if o.notes.link.KeysDiffer(p) {
+	info := control.LinkInfo{Linked: true, Machine: p.Machine, URL: p.URL, Joined: p.Joined, LastSeen: seen, Watch: !p.Unwatched}
+	switch {
+	case o.notes.link.Disowned():
+		info.Problem = "The Nearhost on " + p.Machine + " says that it isn't linked with this one any more, so the two share nothing. " +
+			"Run `nearhost unlink`, then link the two again."
+	case o.notes.link.KeysDiffer(p):
 		info.Problem = "This Nearhost and the one on " + p.Machine + " hold different push keys, so neither can send notifications to the other's devices. " +
 			"Run `nearhost unlink`, then link the two again."
 	}
@@ -172,6 +176,15 @@ func removeToken(tokens *notify.Tokens, name string) error {
 func linkFileBad(err error) bool {
 	m, ok := report.As(err)
 	return ok && m.Code == report.LinkFile
+}
+
+// SetLinkWatch sets whether the user is told when the other core can't be
+// reached.
+func (o *coreOps) SetLinkWatch(on bool) (control.LinkInfo, error) {
+	if err := o.notes.link.SetWatch(on); err != nil {
+		return control.LinkInfo{}, err
+	}
+	return o.LinkInfo()
 }
 
 // Unlink ends the link, and says whether the other core ended it too.

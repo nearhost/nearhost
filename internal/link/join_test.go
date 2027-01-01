@@ -65,6 +65,7 @@ type testCore struct {
 type testCores struct {
 	t       *testing.T
 	ahead   atomic.Int64 // of the clock, in nanoseconds
+	frozen  atomic.Int64 // what the clock stands at but for ahead, in Unix nanoseconds; 0 when it runs
 	cut     atomic.Bool  // no core reaches another
 	trusted *x509.CertPool
 
@@ -97,7 +98,13 @@ func newCores(t *testing.T) *testCores {
 	return c
 }
 
-func (c *testCores) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+func (c *testCores) now() time.Time {
+	now := time.Now()
+	if at := c.frozen.Load(); at != 0 {
+		now = time.Unix(0, at)
+	}
+	return now.Add(time.Duration(c.ahead.Load()))
+}
 
 // add starts a core called machine, whose certificates are from "acme" or
 // "ca".
@@ -1201,6 +1208,23 @@ func (k *testCore) unlinkWith(token string) (int, string) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body)
+}
+
+// Only the link's own refusal says that the other core holds no link. Its API
+// turns every unknown caller away.
+func TestUnlinkTold(t *testing.T) {
+	for code, want := range map[report.Code]bool{report.LinkNotLinked: true, report.ProxyAPISignIn: false} {
+		t.Run(string(code), func(t *testing.T) {
+			_, leto, mini := watched(t)
+			leto.setBefore(func(w http.ResponseWriter, _ *http.Request) bool {
+				report.WriteProblemStatus(w, report.Errorf(code, "No."), http.StatusUnauthorized, nil)
+				return true
+			})
+			if told, err := mini.s.Unlink(); err != nil || told != want {
+				t.Errorf("Unlink = %v, %v, want told %v", told, err, want)
+			}
+		})
+	}
 }
 
 // While a core is being linked it can't say that it has no such link, as it

@@ -42,21 +42,47 @@ func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
 	case !s.still(p):
 	case there:
 		s.heard()
+		s.disowned = false
 	default:
 		s.lost = true
+		if isRefusal(err) {
+			s.disowned = isDisowned(err)
+		}
 	}
 }
 
 // isThere reports whether a call that gave err was answered by a core that
-// runs: it did what it was asked, or said why not in Nearhost's own words. What
-// stands before a dead one may answer too, but not with those. One that can't
-// read its link does nothing that is asked of it, so it is as good as none.
+// runs and knows the link: it did what it was asked, or said why not in
+// Nearhost's own words. What stands before a dead one may answer too, but not
+// with those. One that can't read its link, or refuses this core, can't say what
+// it pushed and does nothing that is asked of it, so it is as good as none. If it
+// was only unlinked it may push still, and a device then gets that twice.
 func isThere(err error) bool {
 	if err == nil {
 		return true
 	}
 	m, ok := report.As(err)
-	return ok && !slices.Contains([]report.Code{report.LinkUnreachable, report.LinkCertificate, report.LinkRefused, report.LinkFile}, m.Code)
+	return ok && !isRefusal(err) &&
+		!slices.Contains([]report.Code{report.LinkUnreachable, report.LinkCertificate, report.LinkRefused, report.LinkFile}, m.Code)
+}
+
+// isRefusal reports whether err is a 401 in Nearhost's own words: what answered
+// doesn't know this core. Any other 401 is a report.LinkRefused.
+func isRefusal(err error) bool {
+	m, ok := report.As(err)
+	if !ok {
+		return false
+	}
+	e, _ := report.Lookup(m.Code)
+	return e.Status == http.StatusUnauthorized
+}
+
+// isDisowned reports whether err is the other core saying that it isn't linked
+// with this one. A core that refuses for any other reason hasn't said that: its
+// API turns every caller away that it doesn't know, link or none.
+func isDisowned(err error) bool {
+	m, ok := report.As(err)
+	return ok && m.Code == report.LinkNotLinked
 }
 
 // checked counts a check of the other core that has just been made, and returns
@@ -72,13 +98,23 @@ func (s *Service) checked() int {
 
 // ping asks p, by c, whether it is there, and notes it.
 func (s *Service) ping(ctx context.Context, c *Client, p Peer) bool {
+	_, err := s.hello(ctx, c, p, "")
+	return isThere(err)
+}
+
+// hello tells p, by c, the digest of this core's State, and notes whether it
+// answered.
+func (s *Service) hello(ctx context.Context, c *Client, p Peer, digest string) (helloAnswer, error) {
 	var out helloAnswer
-	err := c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{}, &out)
+	err := c.Call(ctx, http.MethodPost, Prefix+"/hello", helloBody{Digest: digest}, &out)
 	if err == nil && out.Core != p.Core {
 		err = anotherCore(p)
 	}
 	s.noteCall(ctx, p, err)
-	return isThere(err)
+	if err == nil {
+		s.answered(p, out.Run)
+	}
+	return out, err
 }
 
 // anotherCore is the error when what answers at the address of p isn't p.
@@ -93,7 +129,7 @@ func (s *Service) Answers(ctx context.Context) bool {
 	if err != nil || !linked {
 		return true
 	}
-	c, err := NewClient(p)
+	c, err := s.client(p)
 	return err == nil && s.ping(ctx, c, p)
 }
 
@@ -128,7 +164,7 @@ func (s *Service) Relay() func(context.Context, notify.Subscription, notify.Noti
 // relay asks p to push n to sub. All that isn't the push service's word is
 // Retry, a core too old for the route included.
 func (s *Service) relay(ctx context.Context, p Peer, sub notify.Subscription, n notify.Notification) (notify.Outcome, error) {
-	c, err := NewClient(p)
+	c, err := s.client(p)
 	if err != nil {
 		return notify.Retry, err
 	}

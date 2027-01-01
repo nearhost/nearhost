@@ -22,6 +22,7 @@ type linkAPI interface {
 	LinkCodeState(ctx context.Context, code string) (control.LinkCodeState, error)
 	JoinLink(ctx context.Context, url string) (control.LinkInfo, error)
 	LinkInfo(ctx context.Context) (control.LinkInfo, error)
+	SetLinkWatch(ctx context.Context, on bool) (control.LinkInfo, error)
 	Unlink(ctx context.Context) (told bool, err error)
 	Devices(ctx context.Context) ([]control.DeviceInfo, error)
 }
@@ -36,7 +37,8 @@ func dialLink() (linkAPI, error) {
 }
 
 func newLinkCmd(dial func() (linkAPI, error)) *cobra.Command {
-	return &cobra.Command{
+	var watch bool
+	cmd := &cobra.Command{
 		Use:   "link [link]",
 		Short: "Link this Nearhost with the one on another machine",
 		Long: "Link the running Nearhost with one on another machine, so that either can send\n" +
@@ -46,13 +48,24 @@ func newLinkCmd(dial func() (linkAPI, error)) *cobra.Command {
 			"expires after 10 minutes, when link exits 1.\n\n" +
 			"Run it with that link, in quotes, on the other machine. Devices that got\n" +
 			"notifications from that machine's own app then get them from the first one's.\n\n" +
-			"A Nearhost links with one other. `nearhost unlink` ends the link.",
-		Example: "  nearhost link\n  nearhost link 'https://nearhost.lab.example.dev/link#K7Q2MFXD'",
+			"A Nearhost links with one other. `nearhost unlink` ends the link.\n\n" +
+			"Each of the two sends a notification when it can't reach the other for 3\n" +
+			"minutes, and when it can again. --watch=false turns that off on the machine\n" +
+			"it is run on, as when the other one is a laptop that sleeps. --watch=true\n" +
+			"turns it on again.",
+		Example: "  nearhost link\n  nearhost link 'https://nearhost.lab.example.dev/link#K7Q2MFXD'\n  nearhost link --watch=false",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			set := cmd.Flags().Changed("watch")
+			if set && len(args) > 0 {
+				return usageError(cmd, errors.New("--watch changes a link that is there, so it takes no link with it; to turn it off, write --watch=false"))
+			}
 			c, err := dial()
 			if err != nil {
 				return notRunningOr(err)
+			}
+			if set {
+				return notRunningOr(watchLink(cmd, c, watch))
 			}
 			if len(args) > 0 {
 				return notRunningOr(joinLink(cmd, c, args[0]))
@@ -60,6 +73,31 @@ func newLinkCmd(dial func() (linkAPI, error)) *cobra.Command {
 			return notRunningOr(waitLink(cmd, c))
 		},
 	}
+	cmd.Flags().BoolVar(&watch, "watch", true, "on a linked machine, whether it tells you when it can't reach the other; --watch=false turns that off")
+	return cmd
+}
+
+// watchLink sets whether this machine tells when it can't reach the other.
+func watchLink(cmd *cobra.Command, c linkAPI, on bool) error {
+	info, err := c.SetLinkWatch(orBackground(cmd.Context()), on)
+	if err != nil {
+		return err
+	}
+	here, other := thisMachine(), printable(info.Machine)
+	if on {
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "You are told when %s can't reach %s for 3 minutes.\n", here, other)
+	} else {
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "You are no longer told when %s can't reach %s.\n", here, other)
+	}
+	return err
+}
+
+// thisMachine is what the link commands call this machine.
+func thisMachine() string {
+	if name, err := osHostname(); err == nil {
+		return printable(cmp.Or(hostname.Short(name), "this machine"))
+	}
+	return "this machine"
 }
 
 // waitLink prints a link for the other machine and waits until it is used.
@@ -114,11 +152,7 @@ func joinLink(cmd *cobra.Command, c linkAPI, url string) error {
 	if err != nil {
 		return err
 	}
-	here := "this machine"
-	if name, err := osHostname(); err == nil {
-		here = cmp.Or(hostname.Short(name), here)
-	}
-	here, other := printable(here), printable(info.Machine)
+	here, other := thisMachine(), printable(info.Machine)
 	out := cmd.OutOrStdout()
 	if _, err := fmt.Fprintf(out, "Linked with %s. Devices that get notifications from %s now get them from %s too.\n", other, other, here); err != nil {
 		return err
