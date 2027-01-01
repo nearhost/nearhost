@@ -93,9 +93,10 @@ type Service struct {
 	failedOn string                                   // the digest it gave last, if what it then sent wasn't that or could not be applied
 	refused  string                                   // the same, if it never can be applied: it isn't valid
 
-	listing sync.Mutex                // held while machines is called; never with mu held
-	own     atomic.Pointer[[]Machine] // what it returned last
-	stale   atomic.Bool               // that may have changed since
+	listing  sync.Mutex                // held while machines is called; never taken with mu held
+	listedAt time.Time                 // when it was called last; under listing
+	own      atomic.Pointer[[]Machine] // what it returned last
+	stale    atomic.Bool               // the config has changed since
 
 	workMu    sync.Mutex // may be taken with mu or a store's lock held, and takes none
 	waiting   work
@@ -265,12 +266,18 @@ func (s *Service) tell(p Peer) bool {
 	return err == nil
 }
 
+// dropShared drops what the files hold of another core, and writes none that
+// holds nothing of one. The caller holds s.mu.
+func (s *Service) dropShared() error {
+	return errors.Join(s.o.Notes.ApplyPeer("", nil, ""), s.o.Push.SetPeer(nil, ""), s.o.Tokens.SetPeer(nil, ""))
+}
+
 // forget drops the link and everything kept of the other core, when either
 // core unlinks: the copies of its records, its devices and its tokens. What
 // else a core comes to hold of the other must go here. The link goes last, so
 // that when something fails there is still one to end. The caller holds s.mu.
 func (s *Service) forget() error {
-	err := errors.Join(s.o.Notes.ApplyPeer("", nil), s.o.Push.SetPeer(nil), s.o.Tokens.SetPeer(nil))
+	err := s.dropShared()
 	if err == nil {
 		err = s.o.File.Clear()
 	}

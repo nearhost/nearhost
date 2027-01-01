@@ -273,9 +273,10 @@ func (s *PushStore) save(d pushData) error {
 	if err := config.WritePrivate(s.path, append(data, '\n')); err != nil {
 		return err
 	}
+	was := s.data
 	s.data = &d
 	s.seen.Store(&pushSeen{devices: d.Devices})
-	if s.onChange != nil {
+	if s.onChange != nil && was.differs(&d) {
 		s.onChange()
 	}
 	return nil
@@ -541,10 +542,15 @@ func checkSettings(v Settings) error {
 		}
 		left = slices.Delete(left, i, i+1)
 	}
-	if len(v.Muted) > maxMutes {
+	return checkMutes(v.Muted)
+}
+
+// checkMutes is checkSettings for the mutes alone.
+func checkMutes(muted []Mute) error {
+	if len(muted) > maxMutes {
 		return report.Errorf(report.NotifyInvalid, "A device can mute at most %d senders.", maxMutes)
 	}
-	for _, m := range v.Muted {
+	for _, m := range muted {
 		switch m.Source.Kind {
 		case FromNearhost, FromMachine, FromToken:
 		default:

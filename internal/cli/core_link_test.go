@@ -395,7 +395,7 @@ func TestLinkInfoSaysThatTheKeysDiffer(t *testing.T) {
 // with this core running or not.
 func TestRemovingTheOtherCoresToken(t *testing.T) {
 	notes := linkedNotes(t, link.Peer{Core: "c", Machine: "mini", URL: "https://nearhost.lab.example.dev", Token: "s3cret"}, control.NewHub())
-	if err := notes.tokens.SetPeer([]notify.TokenHash{{Name: "backup", Hash: strings.Repeat("ab", 32)}}); err != nil {
+	if err := notes.tokens.SetPeer([]notify.TokenHash{{Name: "backup", Hash: strings.Repeat("ab", 32)}}, "digest"); err != nil {
 		t.Fatal(err)
 	}
 	o := &coreOps{notes: notes}

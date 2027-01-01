@@ -27,6 +27,8 @@ type fileData struct {
 	// Copies are the records of the core this one is linked with. They are
 	// apart, so that an earlier release leaves them out.
 	Copies []copied `json:"copies,omitempty"`
+	// Applied is the digest of the other core's State that they are from.
+	Applied string `json:"applied,omitempty"`
 }
 
 // Store is the history file at one path. Only the running core writes it, so
@@ -39,6 +41,7 @@ type Store struct {
 	mu      sync.Mutex
 	records []Notification // this core's own, newest first
 	copies  []copied       // the other core's, newest first; see ApplyPeer
+	applied string         // the digest of the State they are from; see PeerDigest
 	blocked error          // why the file must not be written, for now
 	unsaved bool           // records holds changes the file does not
 	aside   error          // where a file that was no history went
@@ -102,6 +105,13 @@ func (s *Store) load() {
 		if !slices.ContainsFunc(s.records, func(held Notification) bool { return held.ID == n.ID }) {
 			s.records = append(s.records, n)
 		}
+	}
+	// Read late, the file's copies may be older than those there are, so the
+	// two together are from no State.
+	if s.applied == "" && len(s.copies) == 0 {
+		s.applied = d.Applied
+	} else {
+		s.applied = ""
 	}
 	for _, c := range d.Copies {
 		if !slices.ContainsFunc(s.copies, func(held copied) bool { return held.ID == c.ID }) {
@@ -213,7 +223,7 @@ func (s *Store) commitAll(records []Notification, copies []copied) error {
 	if s.blocked != nil {
 		return s.blocked
 	}
-	data, err := json.Marshal(fileData{Notifications: s.records, Copies: s.copies})
+	data, err := json.Marshal(fileData{Notifications: s.records, Copies: s.copies, Applied: s.applied})
 	if err != nil {
 		return err
 	}
@@ -273,11 +283,18 @@ func (s *Store) Update(id string, f func(*Notification)) error {
 	return s.commit(records)
 }
 
-// Get returns the record with id, even one a newer record with its key has
-// replaced in the list. When each core has one, it is the one that is listed.
+// Get returns the record that List gives id, even one a newer record with its
+// key has replaced in the list.
 func (s *Store) Get(id string) (Notification, bool) {
-	if both := s.withID(id); len(both) > 0 {
-		return both[0], true
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prune()
+	twins := s.twins()
+	for _, n := range s.all() {
+		if as, ok := twins.listedAs(n); ok && as == id {
+			n.ID = as
+			return n, true
+		}
 	}
 	return Notification{}, false
 }
@@ -289,19 +306,34 @@ type group struct {
 }
 
 // shown is the list: newest first, with only the newest of each source, app
-// and key, and one of two cores' records with one ID. A record with no key is
-// never grouped. The caller holds s.mu, or has the only reference to s.
+// and key. A record with no key is never grouped. Of two cores' records with
+// one ID, one may be left out or have another ID: see twins. The caller holds
+// s.mu, or has the only reference to s.
 func (s *Store) shown() []Notification {
+	list := s.listed()
+	out := make([]Notification, len(list))
+	for i, l := range list {
+		out[i] = l.Notification
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// listed is shown, with where each is kept.
+func (s *Store) listed() []listed {
 	s.prune()
 	all := s.all()
-	hidden := s.hidden()
+	twins := s.twins()
 	seen := map[group]bool{}
-	var out []Notification
+	var out []listed
 	for _, n := range all {
 		if len(out) == MaxRecords {
 			break
 		}
-		if core, ok := hidden[n.ID]; ok && core == n.Core {
+		as, ok := twins.listedAs(n)
+		if !ok {
 			continue
 		}
 		if n.Key != "" {
@@ -311,7 +343,9 @@ func (s *Store) shown() []Notification {
 			}
 			seen[g] = true
 		}
-		out = append(out, n)
+		l := listed{Notification: n, kept: keptAt{n.Core, n.ID}}
+		l.ID = as
+		out = append(out, l)
 	}
 	return out
 }
@@ -353,7 +387,7 @@ func (s *Store) sharing(g group) []Notification {
 	return out
 }
 
-// MarkRead marks the records with ids as read, or every record when ids is
+// MarkRead marks the records that List gives ids as read, or every record when ids is
 // nil, and returns the IDs of those that were unread. The other core hears of
 // those of its own (see ReadAndPushed). An error means they are read for this
 // run but that was not saved, or that records held from earlier in this run
@@ -364,19 +398,28 @@ func (s *Store) MarkRead(ids []string) (changed []string, err error) {
 	s.retry()
 	s.prune()
 	records, copies := slices.Clone(s.records), slices.Clone(s.copies)
+	twins := s.twins()
+	// One that is left out of the list is read with the one that is in it.
+	named := func(n Notification) (string, bool) {
+		as, ok := twins.listedAs(n)
+		if !ok {
+			as = n.ID
+		}
+		return as, ids == nil || slices.Contains(ids, as)
+	}
+	var own []string // by the IDs they are kept by
 	for i, n := range records {
-		if !n.Read && (ids == nil || slices.Contains(ids, n.ID)) {
+		if as, ok := named(n); ok && !n.Read {
 			records[i].Read = true
-			changed = append(changed, n.ID)
+			own, changed = append(own, n.ID), append(changed, as)
 		}
 	}
-	own := len(changed)
 	theirs := false
 	for i, c := range copies {
-		if !c.seen().Read && (ids == nil || slices.Contains(ids, c.ID)) {
+		if as, ok := named(c.Notification); ok && !c.seen().Read {
 			copies[i].ReadHere, theirs = true, true
-			if !slices.Contains(changed[:own], c.ID) {
-				changed = append(changed, c.ID)
+			if len(twins) == 0 || !slices.Contains(changed, as) {
+				changed = append(changed, as)
 			}
 		}
 	}
@@ -384,8 +427,8 @@ func (s *Store) MarkRead(ids []string) (changed []string, err error) {
 		return nil, s.flush()
 	}
 	err = s.commitAll(records, copies)
-	if own > 0 {
-		s.tell(slices.Clone(changed[:own])...)
+	if len(own) > 0 {
+		s.tell(own...)
 	}
 	if theirs {
 		s.tell()

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nearhost/nearhost/internal/notify"
 	"github.com/nearhost/nearhost/internal/report"
@@ -39,6 +40,19 @@ const (
 	// stateTries is how many times in a row the State is taken anew because a
 	// record came meanwhile.
 	stateTries = 3
+	// machinesEvery is how often the machines are listed though the config
+	// hasn't changed: one's keys may have been missing, or be trusted by now.
+	machinesEvery = 10 * time.Minute
+)
+
+// The most that a State may list, far beyond what any core has. maxListed is
+// for the characters of a machine's name or key, or of a device's ID.
+const (
+	maxMachines = 1000
+	maxHostKeys = 32
+	maxDevices  = 1000
+	maxTokens   = 1000
+	maxListed   = 255
 )
 
 // State is what one core tells the other: all that is its own, and what it
@@ -109,10 +123,17 @@ func decodeState(p Peer, body []byte) (State, error) {
 	if st.PushKey == "" {
 		return State{}, errors.New("it has no push key")
 	}
+	if len(st.Machines) > maxMachines || len(st.Devices) > maxDevices || len(st.Tokens) > maxTokens {
+		return State{}, errors.New("it has too many machines, devices or tokens")
+	}
+	long := func(s string) bool { return utf8.RuneCountInString(s) > maxListed }
 	for i := range st.Machines {
 		m := &st.Machines[i]
-		if m.Name = safetext.Line(m.Name); m.Name == "" {
-			return State{}, errors.New("a machine has no name")
+		if m.Name = safetext.Line(m.Name); m.Name == "" || long(m.Name) {
+			return State{}, errors.New("a machine has no name, or one that is too long")
+		}
+		if len(m.Keys) > maxHostKeys || slices.ContainsFunc(m.Keys, long) {
+			return State{}, errors.New("a machine has too many host keys, or one that is too long")
 		}
 	}
 	st.Records = slices.DeleteFunc(st.Records, func(n notify.Notification) bool { return n.Core != p.Core })
@@ -124,8 +145,8 @@ func decodeState(p Peer, body []byte) (State, error) {
 		st.Records[i] = n
 	}
 	for id, d := range st.Devices {
-		if id == "" {
-			return State{}, errors.New("a device has no ID")
+		if id == "" || long(id) {
+			return State{}, errors.New("a device has no ID, or one that is too long")
 		}
 		if err := notify.CheckPeerDevice(d); err != nil {
 			return State{}, err
@@ -152,14 +173,22 @@ type work struct {
 // machines lists this machine, by the name that its notifications have, then
 // the servers in the config. An error says that what it returned may lack keys
 // that could be had later. Without a link it isn't called, and nothing runs.
+// What is still held of another core then goes, as when link.json was deleted
+// by hand.
 func (s *Service) Start(machines func(context.Context) ([]Machine, error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.machines = machines
 	// A file that can't be used is no link. Once it is repaired, the other
 	// core's next call starts the loop.
-	if _, linked, err := s.o.File.Peer(); err == nil && linked {
+	_, linked, err := s.o.File.Peer()
+	switch {
+	case err != nil:
+	case linked:
 		s.run(0)
+	default:
+		// A file that can't be changed is for what uses it to report.
+		_ = s.dropShared()
 	}
 }
 
@@ -276,8 +305,9 @@ func (s *Service) failed(err error) {
 	s.log(report.Warnf(m.Code, "Nearhost couldn't share notifications with the other core.").Because("%s", err).Wrap(err))
 }
 
-// round deals with w. told is the digest the other core was last told, and
-// what it returns is the one it is told now.
+// round deals with w. A record that the other core doesn't take keeps it from
+// nothing else, and is left to the State. told is the digest the other core was
+// last told, and what it returns is the one it is told now.
 func (s *Service) round(ctx context.Context, w work, told string) (string, error) {
 	p, linked, err := s.o.File.Peer()
 	if err != nil || !linked {
@@ -301,7 +331,12 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 				continue
 			}
 			if err := c.Call(ctx, http.MethodPost, Prefix+"/record", recordBody{Record: n}, nil); err != nil {
-				return told, err
+				if ctx.Err() != nil || report.From(err).Code == report.LinkUnreachable {
+					return told, err
+				}
+				s.failed(err)
+				w.changed = true
+				continue
 			}
 			s.answered(p)
 		}
@@ -309,9 +344,7 @@ func (s *Service) round(ctx context.Context, w work, told string) (string, error
 	if !w.ask && !w.changed {
 		return told, nil
 	}
-	if s.stale.Load() {
-		s.listMachines(ctx)
-	}
+	s.refreshMachines(ctx)
 	_, digest, err := s.state(ctx)
 	if err != nil {
 		return told, err
@@ -381,13 +414,20 @@ func (s *Service) catchUp(ctx context.Context, c *Client, p Peer, says helloAnsw
 
 // needs reports whether the State of p with digest is to be taken: it isn't the
 // one last applied, the names it was given have changed, or a record has come
-// since, which may have been older than that State. One that was refused stays
-// so. The caller holds s.mu.
+// since, which may have been older than that State. What is held of it is in
+// three files, each with the State's digest. One that has another, or none,
+// lost its part, or the State was applied or dropped only in part. One that was
+// refused stays so. The caller holds s.mu.
 func (s *Service) needs(p Peer, named, digest string) bool {
 	if digest == s.refused {
 		return false
 	}
-	return digest != p.Digest || named != p.Named || s.came != s.applied
+	// With a file that can't be read this core's own State can't be had
+	// either, which is said then.
+	push, pushErr := s.o.Push.PeerDigest()
+	tokens, tokensErr := s.o.Tokens.PeerDigest()
+	return digest != p.Digest || named != p.Named || s.came != s.applied ||
+		s.o.Store.PeerDigest() != digest || pushErr != nil || push != digest || tokensErr != nil || tokens != digest
 }
 
 // apply makes body, the State of p, all that is held of it. said is the digest
@@ -402,6 +442,14 @@ func (s *Service) apply(ctx context.Context, p Peer, body []byte, said string, c
 	st, err := decodeState(p, body)
 	p.Machines, p.PushKey = st.Machines, st.PushKey
 	names, named := s.names(ctx, p), s.namedBy(ctx, p)
+	for i := range st.Records {
+		st.Records[i].Source = names.ToOwn(st.Records[i].Source)
+	}
+	for _, d := range st.Devices {
+		for i := range d.Settings.Muted {
+			d.Settings.Muted[i].Source = names.ToOwn(d.Settings.Muted[i].Source)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running.Err() != nil || !s.still(p) {
@@ -417,19 +465,11 @@ func (s *Service) apply(ctx context.Context, p Peer, body []byte, said string, c
 	if s.came != came {
 		return false, nil
 	}
-	for i := range st.Records {
-		st.Records[i].Source = names.ToOwn(st.Records[i].Source)
-	}
-	for _, d := range st.Devices {
-		for i := range d.Settings.Muted {
-			d.Settings.Muted[i].Source = names.ToOwn(d.Settings.Muted[i].Source)
-		}
-	}
 	errs := []error{
-		s.o.Notes.ApplyPeer(p.Core, st.Records),
+		s.o.Notes.ApplyPeer(p.Core, st.Records, digest),
 		s.o.Notes.ApplyOwn(st.Read, st.Pushed),
-		s.o.Push.SetPeer(st.Devices),
-		s.o.Tokens.SetPeer(st.Tokens),
+		s.o.Push.SetPeer(st.Devices, digest),
+		s.o.Tokens.SetPeer(st.Tokens, digest),
 	}
 	for _, g := range st.Gone {
 		errs = append(errs, s.o.Push.Gone(g.Device, g.Endpoint))
@@ -437,7 +477,7 @@ func (s *Service) apply(ctx context.Context, p Peer, body []byte, said string, c
 	if err := errors.Join(errs...); err != nil {
 		return true, err
 	}
-	// The digest is kept last: without it all is taken again.
+	// The digest here is kept last: without it all is taken again.
 	p.Digest, p.Named = digest, named
 	held, _, err := s.o.File.Peer()
 	if err == nil && !reflect.DeepEqual(held, p) {
@@ -483,9 +523,21 @@ func (s *Service) ownMachines(ctx context.Context) []Machine {
 	return s.listMachines(ctx)
 }
 
+// refreshMachines lists the machines anew if the config has changed or the list
+// is old.
+func (s *Service) refreshMachines(ctx context.Context) {
+	s.listing.Lock()
+	age := s.o.Now().Sub(s.listedAt)
+	s.listing.Unlock()
+	if s.stale.Load() || age < 0 || age >= machinesEvery {
+		s.listMachines(ctx)
+	}
+}
+
 // listMachines lists the machines anew. It asks ssh about each server, which
-// takes a while, so it is done once for each change of the config, and again
-// while keys can't be had.
+// takes a while, so it is done for each change of the config, and otherwise
+// only every machinesEvery, also while some of the keys can't be had. An error
+// then leaves the list as it was: names would change for the while.
 func (s *Service) listMachines(ctx context.Context) []Machine {
 	s.listing.Lock()
 	defer s.listing.Unlock()
@@ -495,13 +547,15 @@ func (s *Service) listMachines(ctx context.Context) []Machine {
 	if machines == nil {
 		return nil
 	}
-	s.stale.Store(false) // before, so that a change meanwhile isn't missed
+	changed := s.stale.Swap(false) // before, so that a change meanwhile isn't missed
 	list, err := machines(ctx)
-	if err != nil {
-		s.stale.Store(true)
-	}
 	if ctx.Err() != nil {
+		s.stale.Store(true)
 		return list // cut short
+	}
+	s.listedAt = s.o.Now()
+	if old := s.own.Load(); err != nil && !changed && old != nil {
+		return *old
 	}
 	s.own.Store(&list)
 	return list

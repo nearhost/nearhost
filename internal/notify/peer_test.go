@@ -28,7 +28,7 @@ func theirs(id string, created time.Time) Notification {
 // changed.
 func apply(t *testing.T, s *Store, records ...Notification) []string {
 	t.Helper()
-	changed, err := s.ApplyPeer(other, records)
+	changed, err := s.ApplyPeer(other, records, "digest")
 	must(t, err)
 	return ids(changed)
 }
@@ -52,7 +52,7 @@ func TestApplyPeerReplacesTheCopies(t *testing.T) {
 			t.Errorf("%s the list is %v", what, got)
 		}
 	}
-	apply(t, s)
+	must(t, second(s.ApplyPeer("", nil, "")))
 	wantIDs(t, ids(OpenStore(path, c.now).List()), "own")
 }
 
@@ -62,7 +62,7 @@ func TestHistoryWithoutCopiesIsAsBefore(t *testing.T) {
 	add(t, s, c, Notification{ID: "own", Core: "core-1", Source: leto})
 	before, err := os.ReadFile(path)
 	must(t, err)
-	apply(t, s)
+	must(t, second(s.ApplyPeer("", nil, "")))
 	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) || strings.Contains(string(after), "copies") {
 		t.Errorf("the file is %s, %v, want %s", after, err, before)
 	}
@@ -90,7 +90,7 @@ func TestOneIDOnBothCores(t *testing.T) {
 					mine, copied = copied, mine
 				}
 				must(t, s.Add(mine))
-				_, err := s.ApplyPeer(copied.Core, []Notification{copied})
+				_, err := s.ApplyPeer(copied.Core, []Notification{copied}, "digest")
 				must(t, err)
 				list := s.List()
 				n, _ := s.Get("a")
@@ -115,9 +115,9 @@ func TestSameMomentSameOrder(t *testing.T) {
 		must(t, one.Add(Notification{ID: fmt.Sprint("one", i), Core: "core-1", Created: c.t}))
 		must(t, two.Add(Notification{ID: fmt.Sprint("two", i), Core: other, Created: c.t}))
 	}
-	_, err := one.ApplyPeer(other, two.Owned(other))
+	_, err := one.ApplyPeer(other, two.Owned(other), "digest")
 	must(t, err)
-	_, err = two.ApplyPeer("core-1", one.Owned("core-1"))
+	_, err = two.ApplyPeer("core-1", one.Owned("core-1"), "digest")
 	must(t, err)
 	wantIDs(t, ids(two.List()), ids(one.List())...)
 }
@@ -193,7 +193,7 @@ func TestLoadLeavesCopiesPending(t *testing.T) {
 func TestCopiesOfAnUnreadableFile(t *testing.T) {
 	c := newClock()
 	s, _, _ := unreadable(t, c)
-	if _, err := s.ApplyPeer(other, nil); err == nil {
+	if _, err := s.ApplyPeer("", nil, ""); err == nil {
 		t.Error("copies were dropped from a file that can't be read")
 	}
 }
@@ -214,11 +214,13 @@ func TestStoreTellsOfChanges(t *testing.T) {
 	must(t, s.Update("own", func(n *Notification) { n.Delivered = 1 }))
 	want("Update", "[own]")
 	apply(t, s, theirs("a", c.t))
-	want("ApplyPeer", "[]")
-	apply(t, s, theirs("a", c.t))
-	want("the same again")
+	want("ApplyPeer, of which the other core is told nothing")
 	must(t, second(s.MarkRead(nil)))
 	want("MarkRead", "[own]", "[]")
+	n := theirs("a", c.t)
+	n.Read = true
+	apply(t, s, n)
+	want("the other core having heard", "[]")
 	must(t, second(s.MarkRead(nil)))
 	want("MarkRead of nothing")
 }
@@ -256,7 +258,7 @@ func TestPeersDevices(t *testing.T) {
 	key, err := s.PublicKey()
 	must(t, err)
 	devices := subs(t, key, "phone", "b", "a") // each core may have a device with one ID
-	must(t, s.SetPeer(devices))
+	must(t, s.SetPeer(devices, "digest"))
 	want := []string{"phone", "their a", "their b", "their phone"}
 	wantIDs(t, deviceIDs(t, s, "phone"), want...)
 	wantIDs(t, deviceIDs(t, OpenPushStore(path, c.now), "phone"), want...)
@@ -276,9 +278,9 @@ func TestPeersDevices(t *testing.T) {
 
 	// One that is not there any more goes, and with no link all do.
 	delete(devices, "a")
-	must(t, s.SetPeer(devices))
+	must(t, s.SetPeer(devices, "digest"))
 	wantIDs(t, deviceIDs(t, s, "phone"), "phone", "their b", "their phone")
-	must(t, s.SetPeer(nil))
+	must(t, s.SetPeer(nil, ""))
 	wantIDs(t, deviceIDs(t, s, "phone"), "phone")
 	if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), "peer") {
 		t.Errorf("the file still has a part for the other core: %v", err)
@@ -290,7 +292,7 @@ func TestPeersDevicesOfAnotherKey(t *testing.T) {
 	s, _, _ := tempPush(t)
 	_, err := s.PublicKey()
 	must(t, err)
-	must(t, s.SetPeer(subs(t, "another", "a")))
+	must(t, s.SetPeer(subs(t, "another", "a"), "digest"))
 	wantIDs(t, deviceIDs(t, s))
 }
 
@@ -318,7 +320,7 @@ func TestPeersSubscriptionGone(t *testing.T) {
 	key, err := s.PublicKey()
 	must(t, err)
 	old := subs(t, key, "phone", "tablet")
-	must(t, s.SetPeer(old))
+	must(t, s.SetPeer(old, "digest"))
 	told := func(what string, want ...GoneSub) {
 		t.Helper()
 		if _, _, gone, err := s.Own(nil); err != nil || !slices.Equal(gone, want) {
@@ -331,14 +333,14 @@ func TestPeersSubscriptionGone(t *testing.T) {
 	must(t, s.peerGone("phone", ended.Endpoint))
 	told("ended", ended)
 	s = OpenPushStore(path, c.now)
-	must(t, s.SetPeer(old))
+	must(t, s.SetPeer(old, "digest"))
 	told("not heard yet", ended)
 	wantIDs(t, deviceIDs(t, s), "their tablet")
 
 	renewed := maps.Clone(old)
 	maps.Copy(renewed, subs(t, key, "phone"))
 	renewed["phone"].Sub.Endpoint += "-new"
-	must(t, s.SetPeer(renewed))
+	must(t, s.SetPeer(renewed, "digest"))
 	told("subscribed anew")
 	wantIDs(t, deviceIDs(t, s), "their phone", "their tablet")
 }
@@ -352,7 +354,7 @@ func TestPeersTokens(t *testing.T) {
 	if len(hashes) != 1 || hashes[0].Name != "backup" || strings.Contains(fmt.Sprint(hashes), theirs) {
 		t.Errorf("Hashes = %v", hashes)
 	}
-	must(t, s.SetPeer(hashes))
+	must(t, s.SetPeer(hashes, "digest"))
 	for what, s := range map[string]*Tokens{"now": s, "after a restart": OpenTokens(path, c.now)} {
 		for token, want := range map[string]string{own: "ci", theirs: "backup"} {
 			if name, ok := s.Check(token); !ok || name != want {
@@ -382,7 +384,7 @@ func TestPeersTokens(t *testing.T) {
 	if _, ok := s.Check(theirs); !ok {
 		t.Error("the other core's token went too")
 	}
-	must(t, s.SetPeer(nil))
+	must(t, s.SetPeer(nil, ""))
 	if _, ok := s.Check(theirs); ok {
 		t.Error("the other core's token passes with no link")
 	}
@@ -393,9 +395,9 @@ func TestNoPeerMakesNoFiles(t *testing.T) {
 	tokens, _, tokensPath := tempTokens(t)
 	push, _, pushPath := tempPush(t)
 	store, _, storePath := tempStore(t)
-	must(t, tokens.SetPeer(nil))
-	must(t, push.SetPeer(nil))
-	apply(t, store)
+	must(t, tokens.SetPeer(nil, ""))
+	must(t, push.SetPeer(nil, ""))
+	must(t, second(store.ApplyPeer("", nil, "")))
 	for _, path := range []string{tokensPath, pushPath, storePath} {
 		if _, err := os.Stat(path); err == nil {
 			t.Errorf("%s was made", path)
@@ -431,7 +433,7 @@ func TestCleanCopy(t *testing.T) {
 // fromPeer has w take the other core's records, as a State brings them.
 func (w *world) fromPeer(records ...Notification) {
 	w.t.Helper()
-	must(w.t, w.ApplyPeer(other, records))
+	must(w.t, w.ApplyPeer(other, records, "digest"))
 }
 
 func TestPushesGoToThePeersDevicesToo(t *testing.T) {
@@ -443,7 +445,7 @@ func TestPushesGoToThePeersDevicesToo(t *testing.T) {
 		muted := devices["muted"]
 		muted.Settings.Muted = []Mute{{Source: leto, All: true}}
 		devices["muted"] = muted
-		must(t, w.push.SetPeer(devices))
+		must(t, w.push.SetPeer(devices, "digest"))
 		w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Delivered: 2})
 		w.wantPushes("phone a", "tablet a")
 		// The other core tests its own devices, and is not told of the results.
@@ -477,7 +479,7 @@ func TestAPeersDeviceIsNotTakenForOnesOwn(t *testing.T) {
 		must(t, err)
 		devices := subs(t, key, "phone")
 		devices["phone"].Sub.Endpoint = endpointBase + "theirs"
-		must(t, w.push.SetPeer(devices))
+		must(t, w.push.SetPeer(devices, "digest"))
 		w.SetVisible("phone", true)
 		w.onPublish = func(n Notification) { w.Shown("phone", n.ID) }
 		w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Delivered: 2})
@@ -644,4 +646,269 @@ func TestPeerPartsAreApart(t *testing.T) {
 	}
 	must(t, json.Unmarshal(data, &old))
 	wantIDs(t, ids(old.Notifications), "own")
+}
+
+// What is held beside each part says which State it is of. A file that lost the
+// part has lost that too.
+func TestPeerDigests(t *testing.T) {
+	store, c, storePath := tempStore(t)
+	push, _, pushPath := tempPush(t)
+	tokens, _, tokensPath := tempTokens(t)
+	want := func(what, want string, store *Store, push *PushStore, tokens *Tokens) {
+		t.Helper()
+		p, pushErr := push.PeerDigest()
+		k, tokensErr := tokens.PeerDigest()
+		if s := store.PeerDigest(); pushErr != nil || tokensErr != nil || s != want || p != want || k != want {
+			t.Errorf("%s: the digests are %q, %q and %q, want %q", what, s, p, k, want)
+		}
+	}
+	want("at first", "", store, push, tokens)
+	// A State may hold nothing.
+	must(t, second(store.ApplyPeer(other, nil, "one")))
+	must(t, push.SetPeer(nil, "one"))
+	must(t, tokens.SetPeer(nil, "one"))
+	want("applied", "one", store, push, tokens)
+	want("after a restart", "one", OpenStore(storePath, c.now), OpenPushStore(pushPath, c.now), OpenTokens(tokensPath, c.now))
+	must(t, second(store.ApplyPeer("", nil, "")))
+	must(t, push.SetPeer(nil, ""))
+	must(t, tokens.SetPeer(nil, ""))
+	want("dropped", "", OpenStore(storePath, c.now), OpenPushStore(pushPath, c.now), OpenTokens(tokensPath, c.now))
+}
+
+// The other core's part of push.json and of the tokens is where an earlier
+// release takes nothing of it for its own.
+func TestPeerPartsOfTheOtherFiles(t *testing.T) {
+	push, _, pushPath := tempPush(t)
+	key, err := push.PublicKey()
+	must(t, err)
+	must(t, push.Subscribe("phone", browserSub(t, endpointBase+"phone")))
+	must(t, push.SetPeer(subs(t, key, "tablet"), "digest"))
+	tokens, _, tokensPath := tempTokens(t)
+	elsewhere, _, _ := tempTokens(t)
+	addToken(t, tokens, "ci")
+	addToken(t, elsewhere, "backup")
+	hashes, err := elsewhere.Hashes()
+	must(t, err)
+	must(t, tokens.SetPeer(hashes, "digest"))
+	var old struct {
+		Devices map[string]PushDevice `json:"devices"`
+		Tokens  []tokenRecord         `json:"tokens"`
+	}
+	for _, path := range []string{pushPath, tokensPath} {
+		data, err := os.ReadFile(path)
+		must(t, err)
+		must(t, json.Unmarshal(data, &old))
+	}
+	if len(old.Devices) != 1 || old.Devices["phone"].Sub == nil || len(old.Tokens) != 1 || old.Tokens[0].Name != "ci" {
+		t.Errorf("an earlier release finds %v and %v", slices.Collect(maps.Keys(old.Devices)), old.Tokens)
+	}
+}
+
+// How a push went is this core's alone, so the other one isn't told.
+func TestPushStoreTellsOfWhatIsShared(t *testing.T) {
+	s, _, _ := tempPush(t)
+	told := 0
+	s.OnChange(func() { told++ })
+	want := func(what string, want int) {
+		t.Helper()
+		if told != want {
+			t.Errorf("%s: told %d times, want %d", what, told, want)
+		}
+		told = 0
+	}
+	must(t, s.Subscribe("phone", browserSub(t, endpointBase+"phone")))
+	told = 0
+	must(t, s.Result("phone", endpointBase+"phone", ""))
+	must(t, s.Result("phone", endpointBase+"phone", "refused"))
+	must(t, s.SetSettings("no pushes", Settings{Off: []string{EventOpened}}))
+	want("what isn't shared", 0)
+	must(t, s.SetSettings("phone", Settings{Off: []string{EventOpened}}))
+	want("settings", 1)
+	key, err := s.PublicKey()
+	must(t, err)
+	must(t, s.SetPeer(subs(t, key, "tablet"), "digest"))
+	want("the other core's devices", 0)
+	must(t, s.peerGone("tablet", endpointBase+"tablet"))
+	want("one of them gone", 1)
+	must(t, s.Gone("phone", endpointBase+"phone"))
+	want("its own gone", 1)
+}
+
+// Two alerts of two senders may have one ID. Each core lists both, the later by
+// an ID of its own that is the same on both, and that is what it is read by.
+func TestOneIDOfTwoSenders(t *testing.T) {
+	now := newClock().t
+	record := func(core string, src Source, created time.Time) Notification {
+		return Notification{ID: "cron", Title: core, Core: core, Source: src, Created: created}
+	}
+	for what, later := range map[string]time.Duration{"core-2 is later": time.Second, "at once": 0} {
+		t.Run(what, func(t *testing.T) {
+			one, two := record("core-1", leto, now), record("core-2", mini, now.Add(later))
+			var derived string
+			for _, own := range []Notification{one, two} {
+				copied := two
+				if own.Core == "core-2" {
+					copied = one
+				}
+				s, _, _ := tempStore(t)
+				must(t, s.Add(own))
+				must(t, second(s.ApplyPeer(copied.Core, []Notification{copied}, "digest")))
+				byID := map[string]string{}
+				for _, n := range s.List() {
+					byID[n.ID] = n.Title
+					if got, ok := s.Get(n.ID); !ok || got.Title != n.Title {
+						t.Errorf("on %s Get(%s) = %+v", own.Core, n.ID, got)
+					}
+					if n.ID != "cron" {
+						if derived != "" && derived != n.ID {
+							t.Errorf("the other ID is %s on one core and %s on the other", derived, n.ID)
+						}
+						derived = n.ID
+					}
+				}
+				if len(byID) != 2 || byID["cron"] != "core-1" || byID[derived] != "core-2" || !idPattern.MatchString(derived) {
+					t.Fatalf("on %s the list is %v", own.Core, byID)
+				}
+				if s.Owned(own.Core)[0].ID != "cron" {
+					t.Error("the ID it is kept by has changed")
+				}
+				changed, err := s.MarkRead([]string{derived})
+				must(t, err)
+				first, _ := s.Get("cron")
+				second, _ := s.Get(derived)
+				if !slices.Equal(changed, []string{derived}) || first.Read || !second.Read || s.Unread() != 1 {
+					t.Errorf("on %s MarkRead = %v, and then %+v and %+v", own.Core, changed, first, second)
+				}
+				// The other core is told by the ID that it keeps.
+				if read, _ := s.ReadAndPushed(); own.Core == "core-1" && !slices.Equal(read, []string{"cron"}) || own.Core == "core-2" && read != nil {
+					t.Errorf("on %s the other core is told that %v are read", own.Core, read)
+				}
+			}
+		})
+	}
+}
+
+// The open apps hear of both by the IDs in the list, also when the other core's
+// is the earlier and so takes the ID.
+func TestPublishingOneIDOfTwoSenders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		earlier := theirs("cron", time.Now())
+		earlier.Source = mini
+		time.Sleep(time.Second)
+		w.send(Input{ID: "cron"})
+		w.mu.Lock()
+		w.published = nil
+		w.mu.Unlock()
+		w.fromPeer(earlier)
+		w.mu.Lock()
+		got := map[string]Source{}
+		for _, n := range w.published {
+			got[n.ID] = n.Source
+		}
+		count := len(w.published)
+		w.mu.Unlock()
+		list := w.store.List()
+		if count != 2 || len(list) != 2 || got["cron"] != mini || got[list[0].ID] != leto || list[0].ID == "cron" {
+			t.Errorf("published %v, and the list is %v", got, ids(list))
+		}
+		earlier.Read = true
+		w.fromPeer(earlier)
+		must(t, w.ApplyOwn([]string{"cron"}, nil))
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if !slices.Equal(w.read, []string{"cron", list[0].ID}) {
+			t.Errorf("read %v, want each by the ID it is listed by", w.read)
+		}
+	})
+}
+
+// An update of a pending record comes by the ID it is listed by.
+func TestUpdatingOneIDOfTwoSenders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		w.pusher.answer = retrying(1)
+		earlier := theirs("cron", time.Now())
+		earlier.Source = mini
+		time.Sleep(time.Second)
+		w.send(Input{ID: "cron"})
+		w.fromPeer(earlier)
+		id := w.store.List()[0].ID
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		w.mu.Lock()
+		last := w.published[len(w.published)-1]
+		w.mu.Unlock()
+		if last.ID != id || last.Delivered != 1 || last.Source != leto {
+			t.Errorf("the last that was published is %+v, want %s delivered", last, id)
+		}
+	})
+}
+
+// This core's clock is behind the other's: what it makes of a group is still
+// the newest of it.
+func TestRecoveryWithAClockBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		down := theirs("down", time.Now().Add(5*time.Minute))
+		down.Key, down.Delivered = "disk", 1
+		w.fromPeer(down)
+		w.wantResult(w.send(Input{ID: "up", Key: "disk", Priority: Low}), Result{ID: "up", Delivered: 1})
+		wantIDs(t, ids(w.store.List()), "up")
+		up := w.store.Owned("core-1")[0]
+		if !up.Created.After(down.Created) || up.Created.Sub(down.Created) > time.Second {
+			t.Errorf("up was made at %v, want just after %v", up.Created, down.Created)
+		}
+		// One with no key, and one of another group, have the time it is.
+		w.send(Input{ID: "other"})
+		w.send(Input{ID: "another", Key: "cpu"})
+		for _, n := range w.store.Owned("core-1") {
+			if n.ID != "up" && !n.Created.Equal(time.Now()) {
+				t.Errorf("%s was made at %v, want now", n.ID, n.Created)
+			}
+		}
+	})
+}
+
+// A clock that is a year ahead hides what is sent here for no longer than ten
+// minutes, also after a restart or another State.
+func TestCopyAYearAhead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		down := theirs("down", time.Now().AddDate(1, 0, 0))
+		down.Key = "disk"
+		w.fromPeer(down)
+		first := w.store.List()[0]
+		if ahead := first.Created.Sub(time.Now()); ahead != 10*time.Minute {
+			t.Errorf("the copy counts as made in %v, want 10m", ahead)
+		}
+		w.send(Input{ID: "up", Key: "disk"})
+		wantIDs(t, ids(w.store.List()), "up")
+		time.Sleep(11 * time.Minute)
+		w.send(Input{ID: "later"})
+		w.fromPeer(down)
+		want := []string{"later", "up"}
+		wantIDs(t, ids(w.store.List()), want...)
+		must(t, w.ApplyPeerRecord(other, down))
+		wantIDs(t, ids(w.store.List()), want...)
+		wantIDs(t, ids(OpenStore(w.store.path, time.Now).List()), want...)
+	})
+}
+
+func TestCleanCopyOfAnotherRelease(t *testing.T) {
+	n := theirs("a", newClock().t)
+	n.Reason, n.Event = "on-holiday", "holidays"
+	if got, err := CleanCopy(n); err != nil || got.Reason != ReasonPushFailed || got.Event != "" {
+		t.Errorf("CleanCopy = %+v, %v", got, err)
+	}
+	n.Delivered = 1
+	if got, err := CleanCopy(n); err != nil || got.Reason != ReasonDelivered {
+		t.Errorf("of one delivered = %+v, %v", got, err)
+	}
+	for _, reason := range []Reason{ReasonDelivered, ReasonLow, ReasonMuted, ReasonNoDevices, ReasonNotNetworked, ReasonPushFailed, ReasonPending} {
+		n.Reason, n.Delivered = reason, 0
+		if got, err := CleanCopy(n); err != nil || got.Reason != reason {
+			t.Errorf("CleanCopy of %q = %q, %v", reason, got.Reason, err)
+		}
+	}
 }

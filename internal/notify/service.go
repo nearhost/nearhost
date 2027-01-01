@@ -85,8 +85,8 @@ type Service struct {
 	work sync.WaitGroup // calls and goroutines that Close waits for
 
 	// accepting is held from looking an ID up to saving its record, so that
-	// one ID is sent once, and while an update is published, so that no newer
-	// record is accepted meanwhile. It covers limits. mu may be taken under
+	// one ID is sent once, and while a record is published, so that no newer
+	// one is accepted, nor its ID in the list changed, meanwhile. It covers limits. mu may be taken under
 	// it, never the reverse, and Shown and SetVisible, which Publish may call,
 	// never take it.
 	accepting sync.Mutex
@@ -305,9 +305,16 @@ func (s *Service) accept(n Notification, limited bool) (d *delivery, known bool,
 	if n.ID, d = s.identify(n); d != nil {
 		return d, true, nil
 	}
-	n.Core, n.Created = s.o.Core, s.o.Now()
+	now := s.o.Now()
+	n.Core, n.Created = s.o.Core, now
+	// What comes later in a group replaces the rest, whatever the clocks say:
+	// this one's may have been put back, or be behind the other core's. Clients
+	// go by whole milliseconds.
+	if group := s.o.Store.sharing(group{n.Source, n.App, n.Key}); len(group) > 0 && !group[0].Created.Before(now) {
+		n.Created = group[0].Created.Add(time.Millisecond)
+	}
 	if limited {
-		if left := s.limits.allow(n.Source, n.App, n.Created); left > 0 {
+		if left := s.limits.allow(n.Source, n.App, now); left > 0 {
 			seconds := int(math.Ceil(left.Seconds()))
 			return nil, false, report.Errorf(report.NotifyLimited, "Too many notifications in 5 minutes; try again in %d s.", seconds).
 				With("seconds", seconds)
@@ -489,8 +496,8 @@ func (s *Service) update(d *delivery, delivered int, reason Reason) {
 		return
 	}
 	// As it is now: it may have been read meanwhile.
-	if n, ok := s.o.Store.Get(d.n.ID); ok {
-		s.o.Publish(n)
+	if n, ok := s.o.Store.own(d.n.ID); ok {
+		s.publishListed(n)
 	}
 }
 
@@ -510,8 +517,20 @@ func (s *Service) publish(d *delivery) []target {
 		}
 		s.record(d, 0, reason)
 	}
-	s.o.Publish(d.n)
+	s.accepting.Lock()
+	defer s.accepting.Unlock()
+	s.publishListed(d.n)
 	return targets
+}
+
+// publishListed publishes n, a record of this core's, by the ID it has in the
+// list. One that is left out for the same alert on the other core is not
+// published. The caller holds s.accepting.
+func (s *Service) publishListed(n Notification) {
+	if id, ok := s.o.Store.listedAs(n); ok {
+		n.ID = id
+		s.o.Publish(n)
+	}
 }
 
 // devicesFor is the devices to push n to, or the reason there are none.

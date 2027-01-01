@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,19 +30,21 @@ type sharedFakes struct {
 	published []notify.Notification
 	read      []string
 	machines  []Machine
-	listed    int // how many times machines was asked for
+	missing   error // what listing them gives besides
+	listed    int   // how many times machines was asked for
 }
 
 const pushBase = "https://web.push.apple.com/"
 
 // openShared opens what k shares over its files, for the core with this ID.
 func (k *testCore) openShared(c *testCores, core string) {
-	k.push = notify.OpenPushStore(k.pushPath, c.now)
-	k.store = notify.OpenStore(filepath.Join(k.dir, "notifications.json"), c.now)
-	k.tokens = notify.OpenTokens(filepath.Join(k.dir, "notify-tokens.json"), c.now)
+	now := func() time.Time { return c.now().Add(time.Duration(k.skew.Load())) }
+	k.push = notify.OpenPushStore(k.pushPath, now)
+	k.store = notify.OpenStore(k.historyPath(), now)
+	k.tokens = notify.OpenTokens(k.tokensPath(), now)
 	k.notes = notify.New(notify.Options{
 		Store: k.store, Push: k.push, Pusher: fakePush{k}, Paired: k.pairedIDs, Networked: func() bool { return true },
-		Core: core, Now: c.now,
+		Core: core, Now: now,
 		Publish: func(n notify.Notification) {
 			k.mu.Lock()
 			defer k.mu.Unlock()
@@ -54,6 +57,9 @@ func (k *testCore) openShared(c *testCores, core string) {
 		},
 	})
 }
+
+func (k *testCore) historyPath() string { return filepath.Join(k.dir, "notifications.json") }
+func (k *testCore) tokensPath() string  { return filepath.Join(k.dir, "notify-tokens.json") }
 
 func (k *testCore) pairedIDs() ([]string, error) {
 	k.mu.Lock()
@@ -78,7 +84,7 @@ func (k *testCore) listMachines(context.Context) ([]Machine, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.shared.listed++
-	return slices.Clone(k.shared.machines), nil
+	return slices.Clone(k.shared.machines), k.shared.missing
 }
 
 // start begins the sync, as a core does once it serves its page.
@@ -609,6 +615,32 @@ func TestSyncStates(t *testing.T) {
 		"no subscription": func(st map[string]any) { delete(device(st), "sub") },
 		"no hash":         func(st map[string]any) { st["tokens"] = []any{map[string]any{"name": "x", "hash": "s3cret"}} },
 		"no machine":      func(st map[string]any) { st["machines"] = []any{map[string]any{"name": ""}} },
+		"too many machines": func(st map[string]any) {
+			st["machines"] = slices.Repeat([]any{map[string]any{"name": "hera"}}, maxMachines+1)
+		},
+		"a long machine name": func(st map[string]any) {
+			st["machines"] = []any{map[string]any{"name": strings.Repeat("m", maxListed+1)}}
+		},
+		"too many host keys": func(st map[string]any) {
+			st["machines"] = []any{map[string]any{"name": "hera", "keys": slices.Repeat([]any{"ssh-ed25519 H"}, maxHostKeys+1)}}
+		},
+		"a long host key": func(st map[string]any) {
+			st["machines"] = []any{map[string]any{"name": "hera", "keys": []any{strings.Repeat("k", maxListed+1)}}}
+		},
+		"too many devices": func(st map[string]any) {
+			for i := range maxDevices {
+				st["devices"].(map[string]any)[fmt.Sprint(i)] = device(st)
+			}
+		},
+		"a long device ID": func(st map[string]any) {
+			st["devices"].(map[string]any)[strings.Repeat("d", maxListed+1)] = device(st)
+		},
+		"too many mutes": func(st map[string]any) {
+			device(st)["settings"] = map[string]any{"muted": slices.Repeat([]any{map[string]any{"source": map[string]any{"kind": "machine", "name": "hera"}, "all": true}}, 101)}
+		},
+		"too many tokens": func(st map[string]any) {
+			st["tokens"] = slices.Repeat([]any{map[string]any{"name": "x", "hash": strings.Repeat("ab", 32)}}, maxTokens+1)
+		},
 	} {
 		err := give(func(st map[string]any) {
 			st["records"] = append(st["records"].([]any), map[string]any{"id": "new", "title": "New", "priority": "normal", "core": "core-leto",
@@ -943,5 +975,391 @@ func TestCloseEndsTheLoop(t *testing.T) {
 	case <-mini.s.loopEnded:
 	default:
 		t.Error("a closed core began to sync")
+	}
+}
+
+// dropPeer rewrites a file of k's without what an earlier release doesn't
+// know, as that one does.
+func dropPeer(t *testing.T, path string, keep ...string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		t.Fatal(err)
+	}
+	old := map[string]json.RawMessage{}
+	for _, name := range keep {
+		if v, ok := all[name]; ok {
+			old[name] = v
+		}
+	}
+	if data, err = json.Marshal(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What leto shares is held by mini in three files besides link.json. Any that
+// loses it gets it again, though leto has not changed.
+func TestSyncFetchesWhatWasLost(t *testing.T) {
+	for what, lose := range map[string]func(t *testing.T, mini *testCore){
+		"history set aside": func(t *testing.T, mini *testCore) {
+			if err := os.WriteFile(mini.historyPath(), []byte("{broken"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"history of an earlier release": func(t *testing.T, mini *testCore) { dropPeer(t, mini.historyPath(), "notifications") },
+		"push.json of an earlier release": func(t *testing.T, mini *testCore) {
+			dropPeer(t, mini.pushPath, "public", "private", "devices")
+		},
+		"tokens deleted": func(t *testing.T, mini *testCore) {
+			if err := os.Remove(mini.tokensPath()); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"tokens of an earlier release": func(t *testing.T, mini *testCore) { dropPeer(t, mini.tokensPath(), "tokens") },
+	} {
+		t.Run(what, func(t *testing.T) {
+			c, leto, mini := linkedCores(t, 20*time.Millisecond)
+			leto.pair("phone")
+			token, err := leto.tokens.Add("ci")
+			if err != nil {
+				t.Fatal(err)
+			}
+			leto.send("leto", notify.Input{ID: "a"})
+			inStep(t, leto, mini)
+			mini.close()
+			lose(t, mini)
+			mini.open(c, "mini")
+			mini.start()
+			eventually(t, "mini has all of it again", func() bool {
+				_, ok := mini.tokens.Check(token)
+				return ok && slices.Equal(mini.ids(), []string{"a"}) && mini.notes.CanPush()
+			})
+		})
+	}
+}
+
+// The tokens' file may be deleted while the core runs, as its own message says.
+func TestSyncTokensDeletedMeanwhile(t *testing.T) {
+	_, leto, mini := linkedCores(t, 20*time.Millisecond)
+	token, err := leto.tokens.Add("ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inStep(t, leto, mini)
+	if err := os.Remove(mini.tokensPath()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "leto's token passes again", func() bool { _, ok := mini.tokens.Check(token); return ok })
+}
+
+// A State that could be applied only in part is no reason to take the one that
+// was held before for complete.
+func TestSyncAfterAPartialApply(t *testing.T) {
+	c, leto, mini := linkedCores(t, 20*time.Millisecond)
+	leto.send("leto", notify.Input{ID: "a"})
+	if _, err := leto.tokens.Add("ci"); err != nil {
+		t.Fatal(err)
+	}
+	inStep(t, leto, mini)
+	c.cut.Store(true)
+	tokens, err := os.ReadFile(mini.tokensPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mini.tokensPath(), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Another State, without the record, which leto then takes back.
+	body, err := encodeState(State{PushKey: mini.peer().PushKey}, maxAnswer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mini.s.mu.Lock()
+	came := mini.s.came
+	mini.s.mu.Unlock()
+	if _, err := mini.s.apply(t.Context(), mini.peer(), body, digestOf(body), came); err == nil {
+		t.Fatal("the State was applied whole")
+	}
+	if len(mini.ids()) != 0 {
+		t.Fatal("nothing of the State was applied")
+	}
+	mini.close()
+	if err := os.WriteFile(mini.tokensPath(), tokens, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mini.open(c, "mini")
+	mini.start()
+	c.cut.Store(false)
+	eventually(t, "mini lists leto's record again", func() bool { return slices.Equal(mini.ids(), []string{"a"}) })
+}
+
+// An unlink that failed partway has dropped some of it, and the link stays.
+func TestSyncAfterAFailedUnlink(t *testing.T) {
+	c, leto, mini := linkedCores(t, 20*time.Millisecond)
+	leto.send("leto", notify.Input{ID: "a"})
+	if _, err := leto.tokens.Add("ci"); err != nil {
+		t.Fatal(err)
+	}
+	inStep(t, leto, mini)
+	c.cut.Store(true)
+	tokens, err := os.ReadFile(mini.tokensPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mini.tokensPath(), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mini.s.Unlink(); err == nil {
+		t.Fatal("mini unlinked")
+	}
+	mini.close()
+	if err := os.WriteFile(mini.tokensPath(), tokens, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mini.open(c, "mini")
+	mini.start()
+	c.cut.Store(false)
+	eventually(t, "mini lists leto's record again", func() bool { return slices.Equal(mini.ids(), []string{"a"}) })
+}
+
+// One script runs on leto and on mini, and gives its alerts the same ID. Each
+// is an alert of its own on both cores, by one ID on both, and is read by it.
+func TestSyncOneIDTwoAlerts(t *testing.T) {
+	c, leto, mini := linkedCores(t, 20*time.Millisecond)
+	inStep(t, leto, mini)
+	c.cut.Store(true)
+	leto.send("leto", notify.Input{ID: "cron"})
+	mini.send("mini", notify.Input{ID: "cron"})
+	c.cut.Store(false)
+	inStep(t, leto, mini)
+	both := leto.ids()
+	if len(both) != 2 || both[0] == both[1] || both[1] != "cron" || !slices.Equal(mini.ids(), both) {
+		t.Fatalf("leto lists %v and mini %v, want both alerts, the earlier as it was sent", both, mini.ids())
+	}
+	if s := leto.store.List(); s[0].Source.Name != "build-mac" || s[1].Source.Name != "leto" {
+		t.Errorf("leto lists %v", leto.list())
+	}
+	unread := func(k *testCore) string {
+		var out []string
+		for _, n := range k.store.List() {
+			if !n.Read {
+				out = append(out, n.ID)
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	// Each is read on the core that it isn't of.
+	for i, by := range []*testCore{leto, mini} {
+		if changed, err := by.store.MarkRead([]string{both[i]}); err != nil || !slices.Equal(changed, []string{both[i]}) {
+			t.Fatalf("MarkRead = %v, %v", changed, err)
+		}
+		want := strings.Join(both[i+1:], " ")
+		eventually(t, fmt.Sprintf("only %q is unread on both", want), func() bool { return unread(leto) == want && unread(mini) == want })
+	}
+	inStep(t, leto, mini)
+	if unread(leto)+unread(mini) != "" || leto.store.Unread()+mini.store.Unread() != 0 {
+		t.Error("one is unread again")
+	}
+}
+
+// Both are of one sender, so they are one alert, sent twice.
+func TestSyncOneIDOneAlert(t *testing.T) {
+	c, leto, mini := linkedCores(t, 20*time.Millisecond)
+	inStep(t, leto, mini)
+	c.cut.Store(true)
+	leto.send("build-mac", notify.Input{ID: "cron"})
+	mini.send("mini", notify.Input{ID: "cron"})
+	c.cut.Store(false)
+	inStep(t, leto, mini)
+	if a, b := leto.ids(), mini.ids(); !slices.Equal(a, []string{"cron"}) || !slices.Equal(b, a) {
+		t.Errorf("leto lists %v and mini %v, want one alert", a, b)
+	}
+}
+
+// A recovery on a core whose clock is behind still replaces the failure.
+func TestSyncWithAClockBehind(t *testing.T) {
+	_, leto, mini := linkedCores(t, 20*time.Millisecond)
+	mini.skew.Store(int64(-5 * time.Minute))
+	leto.pair("phone")
+	inStep(t, leto, mini)
+	leto.send("build-mac", notify.Input{ID: "down", Key: "disk"})
+	inStep(t, leto, mini)
+	mini.send("mini", notify.Input{ID: "recovered", Key: "disk", Priority: notify.Low})
+	inStep(t, leto, mini)
+	if a, b := leto.ids(), mini.ids(); !slices.Equal(a, []string{"recovered"}) || !slices.Equal(b, a) {
+		t.Errorf("leto lists %v and mini %v, want the recovery alone", a, b)
+	}
+}
+
+// Without link.json nothing of the other core may stay.
+func TestStartDropsWhatIsLeft(t *testing.T) {
+	c, leto, mini := linkedCores(t, 20*time.Millisecond)
+	leto.pair("phone")
+	token, err := leto.tokens.Add("ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leto.send("leto", notify.Input{ID: "a"})
+	inStep(t, leto, mini)
+	mini.close()
+	if err := os.Remove(mini.linkPath); err != nil {
+		t.Fatal(err)
+	}
+	mini.open(c, "mini")
+	mini.start()
+	if _, ok := mini.tokens.Check(token); ok || len(mini.ids()) != 0 || mini.notes.CanPush() {
+		t.Errorf("mini lists %v, leto's token passes: %v, and it can push: %v", mini.ids(), ok, mini.notes.CanPush())
+	}
+	// The next start finds nothing to write.
+	mini.close()
+	times := func() (out []time.Time) {
+		for _, path := range []string{mini.historyPath(), mini.pushPath, mini.tokensPath()} {
+			old := time.Now().Add(-time.Hour).Truncate(time.Second)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out = append(out, info.ModTime()); out[len(out)-1].After(old) {
+				if err := os.Chtimes(path, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return out
+	}
+	times()
+	mini.open(c, "mini")
+	mini.start()
+	for _, at := range times() {
+		if time.Since(at) < 30*time.Minute {
+			t.Error("a file was written again")
+		}
+	}
+}
+
+// A record that the other core doesn't take keeps it from nothing else.
+func TestSyncRecordRefused(t *testing.T) {
+	_, leto, mini := linkedCores(t, time.Hour)
+	leto.setBefore(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != Prefix+"/record" {
+			return false
+		}
+		http.Error(w, "no", http.StatusInternalServerError)
+		return true
+	})
+	mini.send("mini", notify.Input{ID: "a"})
+	eventually(t, "leto has it from the State", func() bool { return slices.Equal(leto.ids(), []string{"a"}) })
+}
+
+// Listing the machines asks ssh about each server, so it is rare, also while
+// one of them gives an error. A key that is trusted later is found by it.
+func TestSyncListsMachinesRarely(t *testing.T) {
+	c, leto, mini := linkedCores(t, 10*time.Millisecond)
+	listed := func() int {
+		leto.mu.Lock()
+		defer leto.mu.Unlock()
+		return leto.shared.listed
+	}
+	rounds := func() {
+		t.Helper()
+		n := mini.count("POST /hello")
+		eventually(t, "leto has asked a few times", func() bool { return mini.count("POST /hello") > n+5 })
+	}
+	leto.mu.Lock()
+	leto.shared.missing = errors.New("ssh -G hera failed")
+	leto.mu.Unlock()
+	leto.s.ConfigChanged()
+	rounds()
+	before := listed()
+	rounds()
+	if n := listed(); n != before {
+		t.Errorf("the machines were listed %d times more", n-before)
+	}
+	leto.mu.Lock()
+	leto.shared.missing = nil
+	leto.shared.machines[2].Keys = []string{"ssh-ed25519 H"}
+	leto.mu.Unlock()
+	c.ahead.Store(int64(11 * time.Minute))
+	eventually(t, "mini has the new key", func() bool {
+		m := mini.peer().Machines
+		return len(m) == 3 && len(m[2].Keys) == 1
+	})
+	rounds()
+	if n := listed(); n != before+1 {
+		t.Errorf("the machines were listed %d times more, want once", n-before)
+	}
+}
+
+// A record that was held up, and is older than the State that came since,
+// takes nothing back.
+func TestSyncLateRecord(t *testing.T) {
+	_, leto, mini := linkedCores(t, 20*time.Millisecond)
+	leto.pair("phone")
+	inStep(t, leto, mini)
+	leto.send("leto", notify.Input{ID: "a"})
+	inStep(t, leto, mini)
+	if _, err := leto.store.MarkRead(nil); err != nil {
+		t.Fatal(err)
+	}
+	inStep(t, leto, mini)
+	want := []string{"a from leto read true delivered 1"}
+	late := leto.store.Owned("core-leto")[0]
+	late.Read, late.Delivered, late.Reason = false, 0, notify.ReasonPending
+	body, err := json.Marshal(recordBody{Record: late})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, got := mini.call(leto, http.MethodPost, "/record", string(body)); status != http.StatusNoContent {
+		t.Fatalf("/record = %d %s", status, got)
+	}
+	if got := mini.list(); !slices.Equal(got, want) {
+		t.Errorf("mini lists %v, want %v", got, want)
+	}
+	inStep(t, leto, mini)
+	read, pushed := mini.store.ReadAndPushed()
+	if got := mini.list(); !slices.Equal(got, want) || len(read)+len(pushed) != 0 {
+		t.Errorf("mini lists %v and tells of %v and %v", got, read, pushed)
+	}
+}
+
+// A State or a record that was on its way when the link ended changes nothing.
+func TestSyncAfterTheLinkEnded(t *testing.T) {
+	c, leto, mini := linkedCores(t, 20*time.Millisecond)
+	leto.send("leto", notify.Input{ID: "a"})
+	inStep(t, leto, mini)
+	p := mini.peer()
+	body, _, err := leto.s.state(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := json.Marshal(recordBody{Record: leto.store.Owned("core-leto")[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.cut.Store(true)
+	if _, err := mini.s.Unlink(); err != nil {
+		t.Fatal(err)
+	}
+	mini.s.mu.Lock()
+	came := mini.s.came
+	mini.s.mu.Unlock()
+	if _, err := mini.s.apply(t.Context(), p, body, digestOf(body), came); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	mini.s.serveRecord(w, httptest.NewRequest(http.MethodPost, Prefix+"/record", bytes.NewReader(record)), p)
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("/record = %d, want 401", w.Code)
+	}
+	mini.wantUnlinked("mini")
+	if got := mini.ids(); len(got) != 0 {
+		t.Errorf("mini lists %v", got)
 	}
 }

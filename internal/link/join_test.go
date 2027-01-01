@@ -55,6 +55,7 @@ type testCore struct {
 	// it has answered it.
 	before func(w http.ResponseWriter, r *http.Request) bool
 	shared sharedFakes
+	skew   atomic.Int64 // of its clock against the others', in nanoseconds
 }
 
 // testCores are the cores of one test, which share a clock. The page hosts of

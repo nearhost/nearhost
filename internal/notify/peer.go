@@ -2,7 +2,10 @@ package notify
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -25,15 +28,28 @@ import (
 // read, and to how many devices it went. The other core is told of them until
 // its own record says as much, and they go with the copy when that core has
 // the record no more. So there are never more of them than copies.
+//
+// Counts is when it counts as made here, if not at Created: see maxAhead.
 type copied struct {
 	Notification
-	ReadHere   bool `json:"read_here,omitempty"`
-	PushedHere int  `json:"pushed_here,omitempty"`
+	Counts     time.Time `json:"counts,omitzero"`
+	ReadHere   bool      `json:"read_here,omitempty"`
+	PushedHere int       `json:"pushed_here,omitempty"`
 }
+
+// maxAhead is how far ahead of this core's clock a copy can count as made, when
+// it first comes. A newer record of its group hides an older one, and so does
+// one from a core whose clock is wrong: what is sent here would stay hidden for
+// as long as that is ahead. It goes by the time the copy came, as one that was
+// always so far ahead would hide it for good.
+const maxAhead = 10 * time.Minute
 
 // seen is c as this core has it.
 func (c copied) seen() Notification {
 	n := c.Notification
+	if !c.Counts.IsZero() {
+		n.Created = c.Counts
+	}
 	n.Read = n.Read || c.ReadHere
 	if c.PushedHere > n.Delivered {
 		n.Delivered, n.Reason = c.PushedHere, ReasonDelivered
@@ -41,11 +57,17 @@ func (c copied) seen() Notification {
 	return n
 }
 
-// copyOf is n as the other core gives it now, keeping what was known here of
+// copyOf is n as the other core gives it at now, keeping what was known here of
 // the copy there was, if any.
-func copyOf(n Notification, held []copied) copied {
+func copyOf(n Notification, held []copied, now time.Time) copied {
 	c := copied{Notification: n}
+	if latest := now.Round(0).Add(maxAhead); n.Created.After(latest) {
+		c.Counts = latest
+	}
 	if i := slices.IndexFunc(held, func(h copied) bool { return h.ID == n.ID }); i >= 0 {
+		if held[i].Created.Equal(n.Created) {
+			c.Counts = held[i].Counts
+		}
 		was := held[i].seen()
 		c.ReadHere = was.Read && !n.Read
 		if was.Delivered > n.Delivered {
@@ -72,12 +94,12 @@ func before(a, b Notification) bool {
 
 // sortCopies is sortNewestFirst for copies.
 func sortCopies(list []copied) {
-	slices.SortStableFunc(list, func(a, b copied) int { return b.Created.Compare(a.Created) })
+	slices.SortStableFunc(list, func(a, b copied) int { return b.seen().Created.Compare(a.seen().Created) })
 }
 
 // keptCopies is kept for copies.
 func (s *Store) keptCopies(copies []copied) []copied {
-	return copies[:s.keep(len(copies), func(i int) time.Time { return copies[i].Created })]
+	return copies[:s.keep(len(copies), func(i int) time.Time { return copies[i].seen().Created })]
 }
 
 // all is every record of both cores, newest first. The caller holds s.mu, or
@@ -96,10 +118,31 @@ func (s *Store) all() []Notification {
 	return out
 }
 
-// hidden is, for each ID that both cores have a record with, the core whose is
-// not listed: the later one. The caller holds s.mu, or has the only reference
-// to s.
-func (s *Store) hidden() map[string]string {
+// keptAt is where a record is kept: on both cores by its own core and the ID it
+// has there.
+type keptAt struct{ core, id string }
+
+// listed is a record as the list has it, with the ID that it has there.
+type listed struct {
+	Notification
+	kept keptAt
+}
+
+// twins are the IDs that each core has a record with, and for each the later
+// of the two. Two machines may run one script that makes the same ID, so the
+// two are one alert only when they are from one source. Then the later is left
+// out of the list. Otherwise it is listed by an ID made from its own and its
+// core. Which is the later goes by what the cores themselves say, so both give
+// each record the same ID.
+type twins map[string]twin
+
+type twin struct {
+	later string // the core whose record is the later
+	same  bool   // the two are one alert
+}
+
+// twins finds them. The caller holds s.mu, or has the only reference to s.
+func (s *Store) twins() twins {
 	if len(s.copies) == 0 {
 		return nil
 	}
@@ -107,20 +150,52 @@ func (s *Store) hidden() map[string]string {
 	for _, n := range s.records {
 		own[n.ID] = n
 	}
-	out := map[string]string{}
+	out := twins{}
 	for _, c := range s.copies {
 		if n, ok := own[c.ID]; ok {
-			out[c.ID] = c.Core
+			t := twin{later: c.Core, same: n.Source == c.Source}
 			if before(c.Notification, n) {
-				out[c.ID] = n.Core
+				t.later = n.Core
 			}
+			out[c.ID] = t
 		}
 	}
 	return out
 }
 
-// withID returns the record with id of each core that has one, the one that is
-// listed first.
+// listedAs is the ID that n, which has the one it is kept by, has in the list.
+// It is false when n is left out for its twin.
+func (t twins) listedAs(n Notification) (id string, ok bool) {
+	twin, found := t[n.ID]
+	switch {
+	case !found || twin.later != n.Core:
+		return n.ID, true
+	case twin.same:
+		return "", false
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q", n.ID, n.Core))
+	return hex.EncodeToString(sum[:16]), true
+}
+
+// listedAs is the ID that n, a record of this core's, has in the list, and
+// false when it is left out of it for one of the other core's.
+func (s *Store) listedAs(n Notification) (id string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.twins().listedAs(n)
+}
+
+// own returns this core's own record that is kept by id.
+func (s *Store) own(id string) (Notification, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := s.index(id); i >= 0 {
+		return s.records[i], true
+	}
+	return Notification{}, false
+}
+
+// withID returns the record of each core that is kept by id, this one's first.
 func (s *Store) withID(id string) []Notification {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -130,9 +205,6 @@ func (s *Store) withID(id string) []Notification {
 	}
 	if i := slices.IndexFunc(s.copies, func(c copied) bool { return c.ID == id }); i >= 0 {
 		out = append(out, s.copies[i].seen())
-	}
-	if len(out) == 2 && before(out[1], out[0]) {
-		slices.Reverse(out)
 	}
 	return out
 }
@@ -168,7 +240,11 @@ func (s *Store) ReadAndPushed() (read []string, pushed map[string]int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.prune()
-	for _, c := range s.copies {
+	return readAndPushed(s.copies)
+}
+
+func readAndPushed(copies []copied) (read []string, pushed map[string]int) {
+	for _, c := range copies {
 		if c.ReadHere {
 			read = append(read, c.ID)
 		}
@@ -183,20 +259,30 @@ func (s *Store) ReadAndPushed() (read []string, pushed map[string]int) {
 	return read, pushed
 }
 
+// PeerDigest is the digest that ApplyPeer was last given: that of the other
+// core's State that the copies are from. It is kept with them, so it is "" when
+// they are lost.
+func (s *Store) PeerDigest() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.applied
+}
+
 // ApplyPeer makes records, those of the other core as it gives them, newest
 // first, the only copies, and returns those that are new or not as they were.
-// Any that isn't of core is left out. With none it drops all copies, as when
-// the link ends. A copy that is missing from records goes.
+// digest is that of the State they are from. Any that isn't of core is left
+// out. With no digest and none it drops all copies, as when the link ends. A
+// copy that is missing from records goes.
 //
 // An error means that the copies hold for this run and were not saved.
-func (s *Store) ApplyPeer(core string, records []Notification) (changed []Notification, err error) {
-	return s.applyCopies(func(held []copied) []copied {
+func (s *Store) ApplyPeer(core string, records []Notification, digest string) (changed []Notification, err error) {
+	return s.applyCopies(&digest, func(held []copied) []copied {
 		var copies []copied
 		had := map[string]bool{}
 		for _, n := range records {
 			if n.Core == core && !had[n.ID] {
 				had[n.ID] = true
-				copies = append(copies, copyOf(n, held))
+				copies = append(copies, copyOf(n, held, s.now()))
 			}
 		}
 		return copies
@@ -206,11 +292,11 @@ func (s *Store) ApplyPeer(core string, records []Notification) (changed []Notifi
 // applyRecord is ApplyPeer for one record, new or changed, beside the copies
 // there are.
 func (s *Store) applyRecord(core string, n Notification) (changed []Notification, err error) {
-	return s.applyCopies(func(held []copied) []copied {
+	return s.applyCopies(nil, func(held []copied) []copied {
 		if n.Core != core {
 			return held
 		}
-		c, copies := copyOf(n, held), slices.Clone(held)
+		c, copies := copyOf(n, held, s.now()), slices.Clone(held)
 		if i := slices.IndexFunc(held, func(h copied) bool { return h.ID == n.ID }); i >= 0 {
 			copies[i] = c
 			return copies
@@ -220,8 +306,9 @@ func (s *Store) applyRecord(core string, n Notification) (changed []Notification
 }
 
 // applyCopies makes what next returns the copies, given those held, and
-// returns those that are new or not as they were.
-func (s *Store) applyCopies(next func(held []copied) []copied) (changed []Notification, err error) {
+// returns those that are new or not as they were. digest is the State's that
+// they are from, or nil when that stays.
+func (s *Store) applyCopies(digest *string, next func(held []copied) []copied) (changed []Notification, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.retry()
@@ -231,13 +318,17 @@ func (s *Store) applyCopies(next func(held []copied) []copied) (changed []Notifi
 		held[c.ID] = c
 	}
 	copies := next(s.copies)
-	differ := len(copies) != len(s.copies)
+	if digest == nil {
+		digest = &s.applied
+	}
+	differ := len(copies) != len(s.copies) || *digest != s.applied
 	for _, c := range copies {
 		was, ok := held[c.ID]
 		if !ok || !same(was.seen(), c.seen()) {
 			changed = append(changed, c.seen())
 		}
-		differ = differ || !ok || !same(was.Notification, c.Notification) || was.ReadHere != c.ReadHere || was.PushedHere != c.PushedHere
+		differ = differ || !ok || !same(was.Notification, c.Notification) || !was.Counts.Equal(c.Counts) ||
+			was.ReadHere != c.ReadHere || was.PushedHere != c.PushedHere
 	}
 	if !differ {
 		if s.blocked != nil {
@@ -245,8 +336,13 @@ func (s *Store) applyCopies(next func(held []copied) []copied) (changed []Notifi
 		}
 		return nil, s.flush()
 	}
-	defer s.tell()
-	return changed, s.commitAll(s.records, copies)
+	wasRead, wasPushed := readAndPushed(s.copies)
+	s.applied = *digest
+	err = s.commitAll(s.records, copies)
+	if read, pushed := readAndPushed(s.copies); !slices.Equal(read, wasRead) || !maps.Equal(pushed, wasPushed) {
+		s.tell()
+	}
+	return changed, err
 }
 
 // applyOwn takes what the other core says of this one's own records: those in
@@ -305,7 +401,18 @@ func CleanCopy(n Notification) (Notification, error) {
 	n.Title, n.Body = cut(safetext.Line(n.Title), maxTitle), cut(safetext.Lines(n.Body), maxBody)
 	n.App, n.Key = shorten(safetext.Line(n.App), maxName), shorten(safetext.Line(n.Key), maxName)
 	n.Source.Name = shorten(safetext.Line(n.Source.Name), maxSource)
-	n.Event, n.Approval = shorten(safetext.Line(n.Event), maxName), shorten(safetext.Line(n.Approval), maxName)
+	n.Approval = shorten(safetext.Line(n.Approval), maxName)
+	// A later release may have more of these, and clients know only those there
+	// are in this one.
+	if !slices.Contains(EventRows(), n.Event) {
+		n.Event = ""
+	}
+	if !slices.Contains(reasons, n.Reason) {
+		n.Reason = ReasonPushFailed
+	}
+	if n.Delivered > 0 {
+		n.Reason = ReasonDelivered
+	}
 	if !TakesLink(n.Link) {
 		n.Link = ""
 	}
@@ -315,8 +422,8 @@ func CleanCopy(n Notification) (Notification, error) {
 // ApplyPeer is the store's, and lets the open apps and the pushes under way
 // know: a new record ends those of an older one with its key, as one of this
 // core's own does.
-func (s *Service) ApplyPeer(core string, records []Notification) error {
-	return s.applyPeer(func() ([]Notification, error) { return s.o.Store.ApplyPeer(core, records) })
+func (s *Service) ApplyPeer(core string, records []Notification, digest string) error {
+	return s.applyPeer(func() ([]Notification, error) { return s.o.Store.ApplyPeer(core, records, digest) })
 }
 
 // ApplyPeerRecord is ApplyPeer for one record that is new or has changed,
@@ -328,12 +435,13 @@ func (s *Service) ApplyPeerRecord(core string, n Notification) error {
 func (s *Service) applyPeer(apply func() ([]Notification, error)) error {
 	s.accepting.Lock()
 	defer s.accepting.Unlock()
-	held := s.o.Store.copiesByID()
+	held := s.o.Store.copyIDs()
+	was := s.o.Store.asListed()
 	changed, err := apply()
 	s.mu.Lock()
 	for _, n := range changed {
 		// One that was held has ended what was older when it came.
-		if _, known := held[n.ID]; known || n.Key == "" {
+		if held[n.ID] || n.Key == "" {
 			continue
 		}
 		for _, d := range s.active {
@@ -344,7 +452,7 @@ func (s *Service) applyPeer(apply func() ([]Notification, error)) error {
 		}
 	}
 	s.mu.Unlock()
-	s.publishChanges(changed, held)
+	s.publishChanges(was, changed)
 	return err
 }
 
@@ -353,37 +461,42 @@ func (s *Service) applyPeer(apply func() ([]Notification, error)) error {
 func (s *Service) ApplyOwn(read []string, pushed map[string]int) error {
 	s.accepting.Lock()
 	defer s.accepting.Unlock()
-	was := map[string]Notification{}
-	for _, n := range s.o.Store.Owned(s.o.Core) {
-		was[n.ID] = n
-	}
+	was := s.o.Store.asListed()
 	changed, err := s.o.Store.applyOwn(read, pushed)
-	s.publishChanges(changed, was)
+	s.publishChanges(was, changed)
 	return err
 }
 
-// publishChanges tells the open apps of the records that changed from what was
-// had, oldest first: of those that were only read all at once. Those that the
-// list doesn't show are left out. The caller holds s.accepting.
-func (s *Service) publishChanges(changed []Notification, was map[string]Notification) {
+// publishChanges tells the open apps of changed, records that are new or not as
+// they were when the list was was, oldest first: of those that were only read
+// all at once. Those that the list doesn't show are left out. A record that has
+// another ID in the list than before is told of by the new one. One that is
+// only shown again, as what hid it has gone, is no news. The caller holds
+// s.accepting.
+func (s *Service) publishChanges(was []listed, changed []Notification) {
 	if len(changed) == 0 {
 		return
 	}
-	listed := map[string]string{} // the core of each, by ID
-	for _, n := range s.o.Store.List() {
-		listed[n.ID] = n.Core
+	news := map[keptAt]bool{}
+	for _, n := range changed {
+		news[keptAt{n.Core, n.ID}] = true
+	}
+	earlier := map[keptAt]listed{}
+	for _, l := range was {
+		earlier[l.kept] = l
 	}
 	var read []string
-	for _, n := range slices.Backward(changed) {
-		if core, ok := listed[n.ID]; !ok || core != n.Core {
+	for _, l := range slices.Backward(s.o.Store.asListed()) {
+		old, known := earlier[l.kept]
+		renamed := known && old.ID != l.ID
+		if !renamed && !news[l.kept] {
 			continue
 		}
-		earlier, known := was[n.ID]
-		if earlier.Read = true; known && n.Read && same(earlier, n) {
-			read = append(read, n.ID)
+		if old.Read = true; known && l.Read && same(old.Notification, l.Notification) {
+			read = append(read, l.ID)
 			continue
 		}
-		s.o.Publish(n)
+		s.o.Publish(l.Notification)
 	}
 	if len(read) > 0 {
 		slices.Reverse(read)
@@ -391,13 +504,20 @@ func (s *Service) publishChanges(changed []Notification, was map[string]Notifica
 	}
 }
 
-// copiesByID is the copies as this core has them.
-func (s *Store) copiesByID() map[string]Notification {
+// asListed is the list, with where each record is kept.
+func (s *Store) asListed() []listed {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make(map[string]Notification, len(s.copies))
+	return s.listed()
+}
+
+// copyIDs is the IDs of the copies there are.
+func (s *Store) copyIDs() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]bool, len(s.copies))
 	for _, c := range s.copies {
-		out[c.ID] = c.seen()
+		out[c.ID] = true
 	}
 	return out
 }
@@ -417,17 +537,46 @@ type peerData struct {
 	// and the subscription is not among it, so there are never more of them
 	// than it has devices.
 	Gone []GoneSub `json:"gone,omitempty"`
+	// Applied is the digest of that core's State that they are from.
+	Applied string `json:"applied,omitempty"`
 }
 
-// OnChange sets what is told of each change to the file. It is called with the
-// store locked, so it must not use the store, nor block. Set it before the
-// store is shared.
+// shared is what Own may tell the other core of d, for comparing.
+func (d *pushData) shared() (key string, devices map[string]PushDevice, gone []GoneSub) {
+	devices = map[string]PushDevice{}
+	for id, device := range d.Devices {
+		if device.Sub != nil {
+			devices[id] = device.told()
+		}
+	}
+	if d.Peer != nil {
+		gone = d.Peer.Gone
+	}
+	return d.Public, devices, gone
+}
+
+// differs reports whether o has another thing to tell the other core than d.
+func (d *pushData) differs(o *pushData) bool {
+	key, devices, gone := d.shared()
+	oKey, oDevices, oGone := o.shared()
+	return key != oKey || !slices.Equal(gone, oGone) || !reflect.DeepEqual(devices, oDevices)
+}
+
+// told is what the core that d isn't of is told of it: what pushing to it
+// takes. How its pushes went is its own core's alone.
+func (d PushDevice) told() PushDevice {
+	return PushDevice{Sub: d.Sub, Key: d.Key, Settings: d.Settings.clone()}
+}
+
+// OnChange sets what is told of each change to what Own returns, but for which
+// devices are paired. It is called with the store locked, so it must not use
+// the store, nor block. Set it before the store is shared.
 func (s *PushStore) OnChange(f func()) { s.onChange = f }
 
 // Own returns what the other core needs to push to this one's devices: the
 // public key they subscribed with and, of those in paired, each that takes
-// pushes, with its settings. How pushes to it went is this core's alone. gone
-// is what the other core is told of its own devices.
+// pushes, with its settings. gone is what the other core is told of its
+// own devices.
 func (s *PushStore) Own(paired []string) (key string, devices map[string]PushDevice, gone []GoneSub, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -437,7 +586,7 @@ func (s *PushStore) Own(paired []string) (key string, devices map[string]PushDev
 	devices = map[string]PushDevice{}
 	for _, id := range paired {
 		if d := s.device(id); d.Sub != nil {
-			devices[id] = PushDevice{Sub: d.Sub, Key: d.Key, Settings: d.Settings}
+			devices[id] = d.told()
 		}
 	}
 	if s.data.Peer != nil {
@@ -446,19 +595,31 @@ func (s *PushStore) Own(paired []string) (key string, devices map[string]PushDev
 	return key, devices, gone, nil
 }
 
+// PeerDigest is the digest that SetPeer was last given, kept with the devices:
+// it is "" when those are lost.
+func (s *PushStore) PeerDigest() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil || s.data.Peer == nil {
+		return "", err
+	}
+	return s.data.Peer.Applied, nil
+}
+
 // SetPeer makes devices, by ID, all those of the other core that are pushed to
-// from here; with none, it has none. A subscription found to have ended, which
+// from here; with none, it has none. digest is that of the State they are from,
+// and "" when the link ends. A subscription found to have ended, which
 // that core has yet to hear of, is left out.
-func (s *PushStore) SetPeer(devices map[string]PushDevice) error {
+func (s *PushStore) SetPeer(devices map[string]PushDevice, digest string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.load(); err != nil {
 		return err
 	}
-	next := peerData{Devices: map[string]PushDevice{}}
+	next := peerData{Devices: map[string]PushDevice{}, Applied: digest}
 	for id, d := range devices {
 		if d.Sub != nil {
-			next.Devices[id] = PushDevice{Sub: d.Sub, Key: d.Key, Settings: d.Settings.clone()}
+			next.Devices[id] = d.told()
 		}
 	}
 	if s.data.Peer != nil {
@@ -476,7 +637,7 @@ func (s *PushStore) SetPeer(devices map[string]PushDevice) error {
 // caller holds s.mu and has loaded the file.
 func (s *PushStore) savePeer(p peerData) error {
 	d := *s.data
-	if d.Peer = nil; len(p.Devices)+len(p.Gone) > 0 {
+	if d.Peer = nil; p.Applied != "" || len(p.Devices)+len(p.Gone) > 0 {
 		d.Peer = &p
 	}
 	if reflect.DeepEqual(d.Peer, s.data.Peer) {
@@ -496,7 +657,8 @@ func (s *PushStore) peerGone(deviceID, endpoint string) error {
 	if !ok || d.Sub.Endpoint != endpoint {
 		return nil
 	}
-	next := peerData{Devices: maps.Clone(s.data.Peer.Devices), Gone: append(slices.Clone(s.data.Peer.Gone), GoneSub{deviceID, endpoint})}
+	next := *s.data.Peer
+	next.Devices, next.Gone = maps.Clone(next.Devices), append(slices.Clone(next.Gone), GoneSub{deviceID, endpoint})
 	delete(next.Devices, deviceID)
 	slices.SortFunc(next.Gone, func(a, b GoneSub) int {
 		return cmp.Or(cmp.Compare(a.Device, b.Device), cmp.Compare(a.Endpoint, b.Endpoint))
@@ -531,7 +693,15 @@ func CheckPeerDevice(d PushDevice) error {
 	if d.Sub == nil {
 		return errors.New("a device has no push subscription")
 	}
-	return checkSubscription(*d.Sub)
+	if err := checkSubscription(*d.Sub); err != nil {
+		return err
+	}
+	// Event rows that aren't known turn off nothing here, and a later release
+	// may have more.
+	if len(d.Settings.Off) > maxMutes {
+		return errors.New("a device has too many events turned off")
+	}
+	return checkMutes(d.Settings.Muted)
 }
 
 // TokenHash is a sender's token as the other core is told of it: its name, and
@@ -566,18 +736,28 @@ func (t *Tokens) Hashes() ([]TokenHash, error) {
 	return out, nil
 }
 
+// PeerDigest is the digest that SetPeer was last given, kept with the tokens:
+// it is "" when those are lost.
+func (t *Tokens) PeerDigest() (string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	d, err := t.read()
+	return d.Applied, err
+}
+
 // SetPeer makes tokens all those of the other core that pass here too; with
-// none, none does.
-func (t *Tokens) SetPeer(tokens []TokenHash) error {
+// none, none does. digest is that of the State they are from, and "" when the
+// link ends.
+func (t *Tokens) SetPeer(tokens []TokenHash, digest string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	d, err := t.read()
 	if err != nil {
 		return err
 	}
-	if slices.Equal(d.Peer, tokens) {
+	if slices.Equal(d.Peer, tokens) && d.Applied == digest {
 		return nil
 	}
-	d.Peer = tokens
+	d.Peer, d.Applied = tokens, digest
 	return t.save(d)
 }

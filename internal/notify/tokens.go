@@ -59,7 +59,10 @@ func (r tokenRecord) usable() bool {
 
 type tokensData struct {
 	Tokens []tokenRecord `json:"tokens"`
-	Peer   []TokenHash   `json:"peer,omitempty"` // those of the core this one is linked with
+	// Peer are those of the core this one is linked with, and Applied is the
+	// digest of that core's State that they are from.
+	Peer    []TokenHash `json:"peer,omitempty"`
+	Applied string      `json:"applied,omitempty"`
 }
 
 // tokenUse is when a token was last used. Hash is the start of the token's own,
@@ -140,13 +143,17 @@ func (t *Tokens) save(d tokensData) error {
 	if err := os.MkdirAll(filepath.Dir(t.path), 0o700); err != nil {
 		return err
 	}
-	if err := writeJSON(t.path, d); err != nil {
-		return err
-	}
-	if t.onChange != nil {
+	return writeJSON(t.path, d)
+}
+
+// saveOwn is save for a change to this core's own, which OnChange's are told
+// of.
+func (t *Tokens) saveOwn(d tokensData) error {
+	err := t.save(d)
+	if err == nil && t.onChange != nil {
 		t.onChange()
 	}
-	return nil
+	return err
 }
 
 // writeJSON writes v to the file at path, for the user alone to read.
@@ -226,7 +233,7 @@ func (t *Tokens) Add(name string) (token string, err error) {
 	rand.Read(b) // never fails
 	token = tokenPrefix + base64.RawURLEncoding.EncodeToString(b)
 	d.Tokens = append(d.Tokens, tokenRecord{Name: name, Hash: hashToken(token), Created: t.now()})
-	if err := t.save(d); err != nil {
+	if err := t.saveOwn(d); err != nil {
 		return "", err
 	}
 	return token, nil
@@ -260,7 +267,7 @@ func (t *Tokens) Remove(name string) error {
 	switch {
 	case i >= 0:
 		d.Tokens = slices.Delete(d.Tokens, i, i+1)
-		return t.save(d)
+		return t.saveOwn(d)
 	case slices.ContainsFunc(d.Peer, func(h TokenHash) bool { return h.Name == name }):
 		return report.Errorf(report.LinkOtherToken, "That token was made on the machine this one is linked with, and only that one can remove it.").
 			Step("On that machine, run:", "nearhost notify token remove "+name)
