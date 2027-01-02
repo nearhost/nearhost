@@ -39,6 +39,9 @@ const (
 	checkTimeout = 15 * time.Second
 	// remoteOpenTimeout bounds connecting to a server and opening SFTP on it.
 	remoteOpenTimeout = 30 * time.Second
+	// sshWaitDelay bounds the wait for an ssh that was stopped. The command of a
+	// Match exec that hangs outlives it and holds its stderr.
+	sshWaitDelay = 5 * time.Second
 )
 
 func (c sshClient) session(srv config.Server, runDir string) transport.Transport {
@@ -70,6 +73,7 @@ func (c sshClient) version(ctx context.Context) (string, error) {
 // nothing.
 func (c sshClient) config(ctx context.Context, host string) (string, error) {
 	cmd := transport.SSHCommand(ctx, c.path, c.env, "-G", "--", host)
+	cmd.WaitDelay = sshWaitDelay
 	out, err := cmd.Output()
 	return string(out), err
 }
