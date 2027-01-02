@@ -78,7 +78,9 @@ func NewClient(p Peer) (*Client, error) {
 	return c, nil
 }
 
-// Call sends in as JSON and reads the answer into out; either may be nil.
+// Call sends in as JSON and reads the answer into out; either may be nil. With no
+// out it is for a route that answers 204, and no other success is one: a proxy
+// before a core that is off may say 200 to anything.
 //
 // An answer that is not a success is an error: the other core's own message
 // when it sent one with a code this core knows, and otherwise link.refused,
@@ -95,6 +97,9 @@ func (c *Client) Call(ctx context.Context, method, path string, in, out any) err
 		return c.problem(status, answer)
 	}
 	if out == nil {
+		if status != http.StatusNoContent {
+			return report.Errorf(report.LinkRefused, "Nearhost did not understand the answer from %s.", c.machine)
+		}
 		return nil
 	}
 	// Why it can't be decoded is left out: that may quote the answer, which
