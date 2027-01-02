@@ -138,7 +138,7 @@ func (s *Service) answered(p Peer, run string, ahead time.Duration) {
 		own, from := s.ownNames()
 		s.o.Notes.SendOwn(notify.Notification{
 			Event: notify.EventProblems, Title: fmt.Sprintf("%s can reach %s again", own, otherName(p)), Priority: notify.Low,
-			Link: "/", Key: watchKey(p), Source: notify.Source{Name: from},
+			Link: "/machine", Key: watchKey(p), Source: notify.Source{Name: from},
 		})
 		now.Alert = ""
 	}
@@ -170,7 +170,7 @@ func (s *Service) tellIfGone() {
 		w.Alert = rand.Text()
 		s.o.Notes.SendOwn(notify.Notification{
 			ID: w.Alert, Event: notify.EventProblems, Title: fmt.Sprintf("%s can't reach %s", own, other), Priority: notify.High,
-			Body: body, Link: "/", Key: watchKey(p), Source: notify.Source{Name: from},
+			Body: body, Link: "/machine", Key: watchKey(p), Source: notify.Source{Name: from},
 		})
 		s.keepWatch(p, w)
 	} else if s.unsaved {
