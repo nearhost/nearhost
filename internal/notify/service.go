@@ -259,7 +259,10 @@ func (s *Service) take(src Source, in Input) (d *delivery, known bool, err error
 		App: in.App, Key: in.Key, Source: src,
 	}, true)
 	if err == nil && !known {
-		s.work.Go(func() { s.deliver(d, s.publish(d)) })
+		s.work.Go(func() {
+			targets, known := s.publish(d)
+			s.carry(d, targets, known)
+		})
 	}
 	return d, known, err
 }
@@ -324,8 +327,8 @@ func (s *Service) drain() {
 
 		// Only a limit is an error, and none applies.
 		if d, known, _ := s.accept(step.n, false); !known {
-			targets := s.publish(d)
-			s.work.Go(func() { s.deliver(d, targets) })
+			targets, known := s.publish(d)
+			s.work.Go(func() { s.carry(d, targets, known) })
 		}
 	}
 }
@@ -583,10 +586,21 @@ func (s *Service) finish(d *delivery, reason Reason) {
 // publish works out which devices d goes to, and publishes it with the reason
 // if there are none. A visible app may answer from within Publish, so its wait
 // is set up first.
-func (s *Service) publish(d *delivery) []target {
-	var targets []target
+//
+// known is false when the devices can't be read and there is another core. Then d
+// stays pending and nothing is said of where it goes, so that the other core
+// takes it over if this one dies: see carry.
+func (s *Service) publish(d *delivery) (targets []target, known bool) {
+	known = true
 	if d.n.Reason != ReasonLow {
-		devices, reason, _ := s.devicesFor(d.n)
+		devices, reason, err := s.devicesFor(d.n)
+		known = err == nil || !s.isLinked()
+		if !known {
+			s.accepting.Lock()
+			defer s.accepting.Unlock()
+			s.publishListed(d.n)
+			return nil, false
+		}
 		targets = s.targets(d, devices)
 		for i, t := range targets {
 			if !t.device.Peer { // whose app says to its own core that it is visible
@@ -606,7 +620,18 @@ func (s *Service) publish(d *delivery) []target {
 	s.accepting.Lock()
 	defer s.accepting.Unlock()
 	s.publishListed(d.n)
-	return targets
+	return targets, true
+}
+
+// carry delivers d once it is published: to targets, or when publish couldn't know
+// them, to those that goOn finds.
+func (s *Service) carry(d *delivery, targets []target, known bool) {
+	if known {
+		s.deliver(d, targets)
+		return
+	}
+	d.until = s.o.Now().Add(retryFor)
+	s.goOn(d)
 }
 
 // targets is those of devices that d goes to: all, or those that are left of
@@ -637,11 +662,21 @@ func (s *Service) targets(d *delivery, devices []PushDevice) []target {
 // lookUpEvery is how often goOn tries to read the devices.
 const lookUpEvery = 15 * time.Second
 
-// goOn delivers d, which an earlier run or the other core began, to the devices
-// left. While those can't be read it tries again, for as long as it may push.
+// goOn delivers d, which an earlier run or the other core began, or whose devices
+// couldn't be read at first, to the devices left. While those can't be read it
+// tries again, for as long as it may push.
+//
+// When only this core's own can't be, a new alert waits for them once, and then
+// goes to the other core's alone: it is late by then, and whatever is wrong may
+// last. One that was begun before waits for all that it has left.
 func (s *Service) goOn(d *delivery) {
 	devices, reason, err := s.devicesFor(d.n)
+	begun, waited := d.resumed || d.adopted, false
 	for ; err != nil && s.o.Now().Add(lookUpEvery).Before(d.until); devices, reason, err = s.devicesFor(d.n) {
+		if !begun && waited && len(devices) > 0 {
+			break
+		}
+		waited = true
 		d.answer(nil)
 		select {
 		case <-time.After(lookUpEvery):
@@ -692,14 +727,18 @@ func (s *Service) publishShown(n Notification) {
 }
 
 // devicesFor is the devices to push n to, or the reason there are none. An error
-// means that they can't be known now, for which the reason is ReasonPushFailed.
+// means that they can't all be known now, for which the reason is
+// ReasonPushFailed: then the devices are those that are.
 func (s *Service) devicesFor(n Notification) ([]PushDevice, Reason, error) {
 	if !s.o.Networked() {
 		return nil, ReasonNotNetworked, nil
 	}
 	devices, err := s.subscribed()
-	if err != nil || n.expiredAt(s.o.Now()) {
+	if n.expiredAt(s.o.Now()) {
 		return nil, ReasonPushFailed, err
+	}
+	if err != nil {
+		return slices.DeleteFunc(devices, func(d PushDevice) bool { return !d.Settings.allow(n) }), ReasonPushFailed, err
 	}
 	if len(devices) == 0 {
 		return nil, ReasonNoDevices, nil
@@ -713,13 +752,17 @@ func (s *Service) devicesFor(n Notification) ([]PushDevice, Reason, error) {
 
 // subscribed is the paired devices that take pushes, and the other core's. The
 // cores name each by its ID. A device of each may have one ID, as when a core's
-// files were copied: those two are named by where they take pushes too.
+// files were copied: those two are named by where they take pushes too. When only
+// the paired ones can't be known, that is the error and the other core's are there.
 func (s *Service) subscribed() ([]PushDevice, error) {
-	paired, err := s.o.Paired()
-	if err != nil {
-		return nil, err
+	paired, unknown := s.o.Paired()
+	if unknown != nil {
+		paired = nil
 	}
 	devices, err := s.o.Push.Subscribed(paired)
+	if err == nil {
+		err = unknown
+	}
 	times := map[string]int{}
 	for _, d := range devices {
 		times[d.DeviceID]++
@@ -906,11 +949,10 @@ func (s *Service) pushTo(n Notification, d *delivery, t target, steps chan<- ste
 func (s *Service) lookAgain(was PushDevice, n Notification) (PushDevice, Reason, error) {
 	gone := PushDevice{DeviceID: was.DeviceID, Peer: was.Peer}
 	devices, err := s.subscribed()
-	if err != nil {
-		return gone, ReasonPending, err
-	}
 	i := slices.IndexFunc(devices, func(d PushDevice) bool { return d.DeviceID == was.DeviceID && d.Peer == was.Peer })
 	switch {
+	case i < 0 && err != nil:
+		return gone, ReasonPending, err
 	case i < 0:
 		return gone, ReasonNoDevices, nil
 	case !devices[i].Settings.allow(n):
