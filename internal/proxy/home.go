@@ -53,7 +53,8 @@ type Home struct {
 	Certificates string `json:"certificates,omitempty"`
 	// StorageRoot is Caddy's storage directory, which holds the local CA.
 	StorageRoot string `json:"storage_root,omitempty"`
-	// Machine is this machine's name, shown on the pair page.
+	// Machine is this machine's name, shown on the pair page and in the
+	// profile's name.
 	Machine string `json:"machine,omitempty"`
 	// KeepsLinks is set on a networked core that does not open links on its
 	// own machine. It is a negative so a core that is not networked, whose

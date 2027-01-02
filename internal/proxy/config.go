@@ -660,16 +660,16 @@ func profileRoute(opts Options) map[string]any {
 	if n == nil || n.Certificates != "ca" || !opts.networkListens() {
 		return nil
 	}
+	home := map[string]any{"handler": homeModule, "profile_only": true, "storage_root": opts.StorageRoot}
+	if n.Machine != "" {
+		home["machine"] = n.Machine
+	}
 	return map[string]any{
 		"match": []any{map[string]any{
 			"path":      []string{"/profile.mobileconfig"},
 			"remote_ip": map[string]any{"ranges": pageRanges(opts)},
 		}},
-		"handle": []any{map[string]any{
-			"handler":      homeModule,
-			"profile_only": true,
-			"storage_root": opts.StorageRoot,
-		}},
+		"handle":   []any{home},
 		"terminal": true,
 	}
 }

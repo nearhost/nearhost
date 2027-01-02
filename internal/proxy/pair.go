@@ -327,7 +327,7 @@ func (h *Home) serveProfile(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = "Nearhost Local CA"
 	}
-	body := mobileconfig(root.Raw, name)
+	body := mobileconfig(root.Raw, name, h.Machine)
 	hdr := w.Header()
 	hdr.Set("Content-Type", "application/x-apple-aspen-config")
 	hdr.Set("Content-Disposition", `attachment; filename="nearhost.mobileconfig"`)
