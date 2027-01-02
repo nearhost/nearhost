@@ -782,10 +782,10 @@ func TestSyncStates(t *testing.T) {
 		"another form": func(st map[string]any) { st["records"] = "none" },
 		"no title":     func(st map[string]any) { record(st)["title"] = "" },
 		"any address": func(st map[string]any) {
-			device(st)["sub"].(map[string]any)["endpoint"] = "https://mini.example.dev/secret"
+			device(st)["sub"].(map[string]any)["endpoint"] = "http://mini.example.dev/secret"
 		},
 		"no subscription": func(st map[string]any) { delete(device(st), "sub") },
-		"no hash":         func(st map[string]any) { st["tokens"] = []any{map[string]any{"name": "x", "hash": "s3cret"}} },
+		"no hash":         func(st map[string]any) { st["tokens"] = []any{map[string]any{"name": "x"}} },
 		"no machine":      func(st map[string]any) { st["machines"] = []any{map[string]any{"name": ""}} },
 		"too many machines": func(st map[string]any) {
 			st["machines"] = slices.Repeat([]any{map[string]any{"name": "hera"}}, maxMachines+1)
@@ -842,6 +842,87 @@ func TestSyncStates(t *testing.T) {
 	}
 	if n, _ := mini.store.Get("own"); n.Title != "Title of own" {
 		t.Errorf("leto changed mini's own record: %+v", n)
+	}
+}
+
+// What a later release has and this one doesn't know is left out alone, or taken
+// as what is nearest. The rest is held, by the digest of the State as it was sent,
+// so that it isn't asked for again and again.
+func TestSyncStateOfALaterRelease(t *testing.T) {
+	c, leto, mini := linkedCores(t, 20*time.Millisecond)
+	leto.pair("phone", "watch")
+	known, err := leto.tokens.Add("ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leto.tokens.Add("later"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "urgent", "satellite"} {
+		leto.send("leto", notify.Input{ID: id})
+	}
+	inStep(t, leto, mini)
+	c.cutOff(leto, mini) // only this test speaks for leto
+	body, _, err := leto.s.state(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]any
+	if err := json.Unmarshal(body, &st); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range st["records"].([]any) {
+		switch r := r.(map[string]any); r["id"] {
+		case "urgent":
+			r["priority"] = "urgent"
+		case "satellite":
+			r["source"].(map[string]any)["kind"] = "satellite"
+		}
+	}
+	devices := st["devices"].(map[string]any)
+	devices["watch"].(map[string]any)["sub"].(map[string]any)["endpoint"] = "https://push.example.dev/s3cret"
+	devices["phone"].(map[string]any)["settings"] = map[string]any{"muted": []any{
+		map[string]any{"source": map[string]any{"kind": "satellite", "name": "x"}, "all": true},
+		map[string]any{"source": map[string]any{"kind": "machine", "name": "hera"}, "all": true},
+	}}
+	for _, h := range st["tokens"].([]any) {
+		if h := h.(map[string]any); h["name"] == "later" {
+			h["hash"] = "argon2:s3cret"
+		}
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mini.s.mu.Lock()
+	came := mini.s.came
+	mini.s.mu.Unlock()
+	if done, err := mini.s.apply(t.Context(), mini.peer(), data, offer{digest: digestOf(data)}, came); !done || err != nil {
+		t.Fatalf("apply = %v, %v", done, err)
+	}
+	if got := slices.Sorted(slices.Values(mini.ids())); !slices.Equal(got, []string{"a", "urgent"}) {
+		t.Errorf("mini lists %q", got)
+	}
+	if n, _ := mini.store.Get("urgent"); n.Priority != notify.Normal {
+		t.Errorf("the urgent one is %+v, want it normal", n)
+	}
+	held, err := mini.push.Subscribed(nil)
+	if err != nil || len(held) != 1 || held[0].DeviceID != "phone" || len(held[0].Settings.Muted) != 1 || held[0].Settings.Muted[0].Source.Name != "hera" {
+		t.Errorf("mini pushes to %+v, %v, want the phone, with one mute", held, err)
+	}
+	if _, ok := mini.tokens.Check(known); !ok {
+		t.Error("the token that is known doesn't pass")
+	}
+	p := mini.peer()
+	named := mini.s.namedBy(t.Context(), p)
+	mini.s.mu.Lock()
+	holds := mini.s.holds(p, named, digestOf(data))
+	mini.s.mu.Unlock()
+	if !holds {
+		t.Error("mini would ask for the same State again")
+	}
+	if strings.Contains(mini.logs(), "s3cret") {
+		t.Error("the log holds a secret")
 	}
 }
 
@@ -1059,6 +1140,26 @@ func TestRecordRoute(t *testing.T) {
 	}
 	if got := leto.list(); len(got) != 1 || !strings.HasPrefix(got[0], "r from build-mac") {
 		t.Errorf("leto lists %v", got)
+	}
+}
+
+// A record with a priority that only a later release knows comes in by /record as a
+// normal one, so that this core can still see to it if the other one goes.
+func TestRecordRouteOfALaterRelease(t *testing.T) {
+	_, leto, mini := linkedCores(t, time.Hour)
+	body := func(id, priority, kind string) string {
+		return fmt.Sprintf(`{"record":{"id":%q,"title":"T","priority":%q,"core":"core-mini","created":%q,"reason":"pending","source":{"kind":%q,"name":"mini"}}}`,
+			id, priority, time.Now().UTC().Format(time.RFC3339Nano), kind)
+	}
+	if status, got := leto.call(mini, http.MethodPost, "/record", body("a", "urgent", "machine")); status != http.StatusNoContent {
+		t.Errorf("an urgent one = %d %s", status, got)
+	}
+	if n, ok := leto.store.Get("a"); !ok || n.Priority != notify.Normal {
+		t.Errorf("leto holds %+v, %v, want it normal", n, ok)
+	}
+	// It can't say whom a sender of another kind is.
+	if status, got := leto.call(mini, http.MethodPost, "/record", body("b", "normal", "satellite")); status != http.StatusBadRequest {
+		t.Errorf("one of another sender = %d %s", status, got)
 	}
 }
 
