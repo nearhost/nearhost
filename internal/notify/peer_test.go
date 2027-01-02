@@ -599,6 +599,37 @@ func TestPublishingWhatThePeerSays(t *testing.T) {
 	})
 }
 
+// A record that shares its ID with one of the other core's is listed by another.
+// Once that one has gone it has its own again, which the apps are told.
+func TestPublishingAnIDThatIsHadAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "phone")
+		earlier := theirs("a", time.Now())
+		time.Sleep(time.Second)
+		w.sendFrom(mini, Input{ID: "a"}) // while the two can't speak
+		w.fromPeer(earlier)
+		was := w.store.List()
+		if len(was) != 2 || was[0].ID == "a" {
+			t.Fatalf("the list is %+v, want this core's by another ID", was)
+		}
+		w.mu.Lock()
+		w.published = nil
+		w.mu.Unlock()
+		w.fromPeer()
+		w.wantPublished("a 1 ")
+		// One that was hidden for the same alert, and is shown again, is no news.
+		twin := theirs("b", time.Now())
+		time.Sleep(time.Second)
+		w.send(Input{ID: "b"})
+		w.fromPeer(twin)
+		w.mu.Lock()
+		w.published = nil
+		w.mu.Unlock()
+		w.fromPeer()
+		w.wantPublished()
+	})
+}
+
 // A push here that fails doesn't undo one that the other core says it made.
 func TestDeliveredByThePeerMeanwhile(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

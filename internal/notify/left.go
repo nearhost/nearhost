@@ -474,6 +474,17 @@ func (s *Store) endOwn(id string, reason Reason) (Notification, bool) {
 	return n, true
 }
 
+// endLost ends the record with id, if it is one of Nearhost's own among those of
+// lost, and returns it as it is then.
+func (s *Store) endLost(id string) (Notification, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := s.index(id); i < 0 || !s.stranded[id] || s.records[i].Source.Kind != FromNearhost {
+		return Notification{}, false
+	}
+	return s.endOwn(id, ReasonPushFailed)
+}
+
 // lost is the IDs of this core's own records that an earlier run was pushing,
 // oldest first.
 func (s *Store) lost() []string {

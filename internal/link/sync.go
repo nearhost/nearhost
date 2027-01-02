@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -116,6 +118,52 @@ func encodeState(st State, limit int) ([]byte, error) {
 	}
 }
 
+// withinLimits is st without what decodeState would refuse it for, so that a core
+// that has too much of something still shares the rest. What is left out is the
+// same each time, or the digest would change. st stays as it was, as this core
+// goes by it too.
+func withinLimits(st State) State {
+	var machines []Machine
+	for i, m := range st.Machines {
+		if m.Name = listedName(m.Name); m.Name == "" && i == 0 {
+			m.Name = unnamed // the first is always this machine
+		}
+		if m.Name == "" || len(machines) == maxMachines {
+			continue
+		}
+		m.Keys = slices.DeleteFunc(slices.Clone(m.Keys), tooLong)
+		m.Keys = m.Keys[:min(len(m.Keys), maxHostKeys)]
+		machines = append(machines, m)
+	}
+	devices := make(map[string]notify.PushDevice, len(st.Devices))
+	for _, id := range slices.Sorted(maps.Keys(st.Devices)) {
+		if d := st.Devices[id]; id != "" && !tooLong(id) && len(devices) < maxDevices && notify.CheckPeerDevice(d) == nil {
+			devices[id] = d
+		}
+	}
+	tokens := slices.DeleteFunc(slices.Clone(st.Tokens), func(h notify.TokenHash) bool { return !h.Usable() })
+	records := slices.DeleteFunc(slices.Clone(st.Records), func(n notify.Shared) bool {
+		_, err := notify.CleanShared(n)
+		return err != nil
+	})
+	st.Machines, st.Devices, st.Records = machines, devices, records
+	st.Tokens = tokens[:min(len(tokens), maxTokens)]
+	return st
+}
+
+// tooLong reports whether s is over maxListed.
+func tooLong(s string) bool { return utf8.RuneCountInString(s) > maxListed }
+
+// listedName is the name of a machine as the other core takes it, cut as the
+// source of a record is, so that the two are one name.
+func listedName(name string) string {
+	name = safetext.Line(name)
+	if tooLong(name) {
+		name = strings.TrimSpace(string([]rune(name)[:maxListed]))
+	}
+	return name
+}
+
 // decodeState reads a State of the core p. One that isn't valid is refused
 // whole, with an error that quotes nothing of it. A field that isn't known is
 // ignored, and so is a record that isn't p's own.
@@ -129,13 +177,12 @@ func decodeState(p Peer, body []byte) (st State, err error) {
 	if len(st.Machines) > maxMachines || len(st.Devices) > maxDevices || len(st.Tokens) > maxTokens {
 		return State{}, errors.New("it has too many machines, devices or tokens")
 	}
-	long := func(s string) bool { return utf8.RuneCountInString(s) > maxListed }
 	for i := range st.Machines {
 		m := &st.Machines[i]
-		if m.Name = safetext.Line(m.Name); m.Name == "" || long(m.Name) {
+		if m.Name = safetext.Line(m.Name); m.Name == "" || tooLong(m.Name) {
 			return State{}, errors.New("a machine has no name, or one that is too long")
 		}
-		if len(m.Keys) > maxHostKeys || slices.ContainsFunc(m.Keys, long) {
+		if len(m.Keys) > maxHostKeys || slices.ContainsFunc(m.Keys, tooLong) {
 			return State{}, errors.New("a machine has too many host keys, or one that is too long")
 		}
 	}
@@ -146,7 +193,7 @@ func decodeState(p Peer, body []byte) (st State, err error) {
 		}
 	}
 	for id, d := range st.Devices {
-		if id == "" || long(id) {
+		if id == "" || tooLong(id) {
 			return State{}, errors.New("a device has no ID, or one that is too long")
 		}
 		if err := notify.CheckPeerDevice(d); err != nil {
@@ -172,9 +219,9 @@ type work struct {
 // are linked, and now if they are. It is called once the core has begun.
 // machines lists this machine, by the name that its notifications have, then
 // the servers in the config. An error says that what it returned may lack keys
-// that could be had later. Without a link it isn't called, and nothing runs.
-// What is still held of another core then goes, as when link.json was deleted
-// by hand.
+// that could be had later, of those with KeysUnknown. Without a link it isn't
+// called, and nothing runs. What is still held of another core then goes, as when
+// link.json was deleted by hand.
 //
 // What this core was pushing when it last stopped goes on once the other one has
 // been asked what it pushed meanwhile. With a link that can't be read it goes on
@@ -372,6 +419,9 @@ func (s *Service) loop(ctx context.Context, delay time.Duration) {
 		w.ask = w.ask || due
 		s.mu.Lock()
 		s.look() // a call may end a sleep before a check is due
+		if p, linked, err := s.o.File.Peer(); due && err == nil && linked && s.running.Err() == nil {
+			s.tellJoined(p)
+		}
 		s.mu.Unlock()
 		s.tellOfLink() // someone may have changed the file
 		var err error
@@ -461,6 +511,9 @@ func (s *Service) catchUp(ctx context.Context, c *Client, p Peer, says helloAnsw
 	named := s.namedBy(ctx, p)
 	s.mu.Lock()
 	held, refused := s.holds(p, named, says.Digest), says.Digest == s.refused
+	if held && s.still(p) {
+		s.failedOn = offer{} // whatever p offers next is news
+	}
 	s.mu.Unlock()
 	switch {
 	case held:
@@ -599,7 +652,7 @@ func (s *Service) state(ctx context.Context) (body []byte, digest string, err er
 	}
 	st.Read, st.Pushed = s.o.Store.ReadAndPushed()
 	st.Reached = s.o.Store.Reached()
-	if body, err = encodeState(st, maxAnswer); err != nil {
+	if body, err = encodeState(withinLimits(st), maxAnswer); err != nil {
 		return nil, "", err
 	}
 	return body, digestOf(body), nil
@@ -677,9 +730,9 @@ func (s *Service) refreshMachines(ctx context.Context) {
 
 // listMachines lists the machines anew. It asks ssh about each server, which
 // takes a while, so it is done for each change of the config, and otherwise
-// only every machinesEvery, also while some of the keys can't be had. An error
-// then leaves the list as it was: names would change for the while. The caller
-// holds s.listing.
+// only every machinesEvery, also while some of the keys can't be had. A server
+// whose keys can't then keeps those it had: names would change for the while. The
+// caller holds s.listing.
 func (s *Service) listMachines(ctx context.Context) []Machine {
 	s.mu.Lock()
 	machines := s.machines
@@ -688,14 +741,22 @@ func (s *Service) listMachines(ctx context.Context) []Machine {
 		return nil
 	}
 	changed := s.stale.Swap(false) // before, so that a change meanwhile isn't missed
-	list, err := machines(ctx)
+	list, _ := machines(ctx)
 	if ctx.Err() != nil {
 		s.stale.Store(true)
 		return list // cut short
 	}
 	s.listedAt = s.o.Now()
-	if old := s.own.Load(); err != nil && !changed && old != nil {
-		return *old
+	if old := s.own.Load(); old != nil && !changed {
+		for i := range list {
+			from := *old
+			if i > 0 && len(from) > 0 {
+				from = from[1:] // a server may have this machine's name, and not its keys
+			}
+			if had, ok := named(from, list[i].Name); ok && list[i].KeysUnknown {
+				list[i].Keys = had.Keys
+			}
+		}
 	}
 	s.own.Store(&list)
 	return list
@@ -706,8 +767,8 @@ func (s *Service) names(ctx context.Context, p Peer) Names {
 	return s.namesOf(s.ownMachines(ctx), p)
 }
 
-// namesSoon is names for a push, and false while this core's machines aren't
-// known: see machinesSoon.
+// namesSoon is names for a push or for a caller that waits, and false while this
+// core's machines aren't known: see machinesSoon.
 func (s *Service) namesSoon(ctx context.Context, p Peer) (names Names, ok bool) {
 	own, ok := s.machinesSoon(ctx)
 	if !ok {
@@ -829,7 +890,8 @@ func (s *Service) serveHello(w http.ResponseWriter, r *http.Request, p Peer) {
 		// each time the other core says so: two that can't have it, or whose
 		// answers are lost, would never rest.
 		said := offer{run: runOf(r), digest: in.Digest}
-		ask := !said.again(s.failedOn) && in.Digest != s.refused && !s.holds(p, named, in.Digest)
+		// Nor is it asked for if the link has ended meanwhile.
+		ask := s.still(p) && !said.again(s.failedOn) && in.Digest != s.refused && !s.holds(p, named, in.Digest)
 		if ask {
 			s.failedOn = said // until all of it is had
 		}
@@ -868,7 +930,10 @@ func (s *Service) serveRecord(w http.ResponseWriter, r *http.Request, p Peer) {
 		s.refuse(w, report.Errorf(report.ControlBadRequest, "the record can't be used: %s", err))
 		return
 	}
-	n.Source = s.names(s.running, p).ToOwn(n.Source)
+	// Otherwise it has the name that p has until p's State is next taken.
+	if names, ok := s.namesSoon(r.Context(), p); ok {
+		n.Source = names.ToOwn(n.Source)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.stopping(); err != nil {

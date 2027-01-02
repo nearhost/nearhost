@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/nearhost/nearhost/internal/report"
@@ -164,6 +165,9 @@ func (c *Client) failed(caller, ctx context.Context, limit time.Duration, err er
 // unreachable is the error for a call to machine, bounded by limit in ctx,
 // that failed with err.
 func unreachable(ctx context.Context, machine string, limit time.Duration, err error) error {
+	if !quotesNothing(err) {
+		err = errNotHTTP
+	}
 	why := reason(err)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		why = fmt.Sprintf("It did not answer within %v.", limit)
@@ -178,6 +182,26 @@ func reason(err error) string {
 		err = u.Err
 	}
 	return err.Error()
+}
+
+// errNotHTTP stands for what net/http says of an answer that it can't parse, which
+// quotes it.
+var errNotHTTP = errors.New("the answer was not whole, or not HTTP that Nearhost understands")
+
+// quotesNothing reports whether err, why there was no whole answer, is of a kind
+// that holds nothing of what the other side sent: of the network, of TLS, or that
+// the answer ended too soon.
+func quotesNothing(err error) bool {
+	if u, ok := errors.AsType[*url.Error](err); ok {
+		err = u.Err
+	}
+	var timeout interface{ Timeout() bool }
+	_, network := errors.AsType[*net.OpError](err)
+	_, name := errors.AsType[*net.DNSError](err)
+	_, record := errors.AsType[tls.RecordHeaderError](err)
+	return network || name || record || errors.As(err, &timeout) && timeout.Timeout() ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled) ||
+		strings.HasPrefix(err.Error(), "tls: ") || err.Error() == "http: server gave HTTP response to HTTPS client"
 }
 
 // answerStatus is the cause of a link.refused for an answer with that status.
@@ -197,16 +221,20 @@ var errTooLong = errors.New("the answer is too long")
 // problem is the error for an answer with the status code code: the message
 // in its problem body, or one that says the status when the body holds none.
 // The other core may run another release, so a message whose code is missing
-// or unknown here, or whose level is, keeps its words under link.refused.
+// or unknown here keeps its words under link.refused, and one whose level is
+// unknown is an error as any other.
 func (c *Client) problem(code int, body []byte) error {
 	var m report.Message
 	if json.Unmarshal(body, &m) != nil {
-		var words struct {
-			Title string `json:"title"`
+		// The level alone may be why. It makes no difference below.
+		fields := map[string]json.RawMessage{}
+		_ = json.Unmarshal(body, &fields)
+		delete(fields, "level")
+		rest, err := json.Marshal(fields)
+		if err != nil || json.Unmarshal(rest, &m) != nil {
+			m = report.Message{}
+			_ = json.Unmarshal(fields["title"], &m.Title)
 		}
-		// A body that is not JSON leaves the title empty.
-		_ = json.Unmarshal(body, &words)
-		m = report.Message{Title: words.Title}
 	}
 	if m.Title == "" {
 		return report.Errorf(report.LinkRefused, "Nearhost's call was refused: %s answered %d.", c.machine, code).Wrap(answerStatus(code))

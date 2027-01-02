@@ -170,9 +170,10 @@ func newUnlinkCmd(dial func() (linkAPI, error)) *cobra.Command {
 	return &cobra.Command{
 		Use:   "unlink",
 		Short: "End the link with the Nearhost on another machine",
-		Long: "End the link that `nearhost link` made, on both machines. This machine's\n" +
-			"devices get notifications again once its app is next opened on them. When the\n" +
-			"other machine can't be reached, run it there too.",
+		Long: "End the link that `nearhost link` made, on both machines. Each then\n" +
+			"sends notifications only to the devices that use its own app. Those of the\n" +
+			"machine you run this on get them again once its app is next opened on them.\n" +
+			"When the other machine can't be reached, run it there too.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := orBackground(cmd.Context())
@@ -191,7 +192,13 @@ func newUnlinkCmd(dial func() (linkAPI, error)) *cobra.Command {
 			if err != nil {
 				return notRunningOr(err)
 			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Unlinked from %s. This machine's devices get notifications again once its app is next opened on them.\n", other); err != nil {
+			// This core has a new push key, so its own devices must subscribe
+			// again. On the one that joined, most use the other's app, which goes on.
+			then := "This machine's devices get notifications again once its app is next opened on them."
+			if here := thisMachine(); info.Joined {
+				then = fmt.Sprintf("Devices that use %s's app get only %s's notifications now. For %s's too, open %s's own app on the device, and turn on notifications there if they are off.", other, other, here, here)
+			}
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Unlinked from %s. %s\n", other, then); err != nil {
 				return err
 			}
 			if !told {

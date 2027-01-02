@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 
 	"howett.net/plist"
@@ -22,13 +24,21 @@ type profilePayload struct {
 
 // mobileconfig is a configuration profile that installs rootDER, the local
 // CA's root certificate, as a trusted root: one com.apple.security.root
-// payload, with fresh UUIDs, in a profile identified as dev.nearhost.ca so
-// a new one replaces the old.
-func mobileconfig(rootDER []byte, caName string) []byte {
+// payload, with fresh UUIDs. iOS replaces a profile by a new one with the same
+// identifier, so that is the root's own: the same CA installed again replaces
+// itself, and that of another machine stays. In Settings the profile has the
+// name of machine, this one, or caName when that is "".
+func mobileconfig(rootDER []byte, caName, machine string) []byte {
+	sum := sha256.Sum256(rootDER)
+	id := "dev.nearhost.ca." + hex.EncodeToString(sum[:8])
+	name := "Nearhost: " + caName
+	if machine != "" {
+		name = "Nearhost on " + machine
+	}
 	root := profilePayload{
 		PayloadType:        "com.apple.security.root",
 		PayloadVersion:     1,
-		PayloadIdentifier:  "dev.nearhost.ca.root",
+		PayloadIdentifier:  id + ".root",
 		PayloadUUID:        newUUID(),
 		PayloadDisplayName: caName,
 		PayloadContent:     rootDER,
@@ -37,9 +47,9 @@ func mobileconfig(rootDER []byte, caName string) []byte {
 	profile := profilePayload{
 		PayloadType:        "Configuration",
 		PayloadVersion:     1,
-		PayloadIdentifier:  "dev.nearhost.ca",
+		PayloadIdentifier:  id,
 		PayloadUUID:        newUUID(),
-		PayloadDisplayName: "Nearhost: " + caName,
+		PayloadDisplayName: name,
 		PayloadDescription: "Trusts the certificate authority Nearhost signs its sites with, so this device can open them.",
 		PayloadContent:     []profilePayload{root},
 	}

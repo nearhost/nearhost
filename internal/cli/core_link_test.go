@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -468,6 +469,45 @@ func TestCoreLinks(t *testing.T) {
 		t.Errorf("LinkInfo = %+v, want mini, which joined", got)
 	}
 	toldOf("joined", "mini true", "false", "mini false")
+
+	// The user is told once mini calls, and that is the only link they are told of.
+	hello := func() {
+		t.Helper()
+		r, err := http.NewRequest("POST", "https://nearhost.lab.example.dev:"+strconv.Itoa(u.webPort)+link.Prefix+"/hello", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+out.Token)
+		resp, err := leto.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("POST /hello = %d", resp.StatusCode)
+		}
+	}
+	hello()
+	hello()
+	links := func() (out []notify.Seen) {
+		t.Helper()
+		list, err := c.Notifications(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range list.Notifications {
+			if n.Event == notify.EventDevices {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	testutil.WaitUntil(t, 10*time.Second, func() bool { return len(links()) > 0 }, "the link to be told of")
+	own := notify.Source{Kind: notify.FromNearhost, Name: cmp.Or(eng.MachineName(), "this machine")}
+	if got := links(); len(got) != 1 || got[0].Title != "mini was linked" || got[0].Link != "/machine" || got[0].Priority != notify.Normal || got[0].Source != own {
+		t.Errorf("told of %+v, want that mini was linked, from %+v", got, own)
+	}
 	if err := u.stop(); err != nil {
 		t.Fatalf("up returned %v", err)
 	}
@@ -480,6 +520,13 @@ func TestCoreLinks(t *testing.T) {
 		t.Error(err)
 	} else if _, err := os.Stat(path); err != nil {
 		t.Errorf("the link is not kept: %v", err)
+	}
+}
+
+// A core that doesn't know its machine's name isn't called by its address.
+func TestJoinedNotificationWithoutAName(t *testing.T) {
+	if got := joinedNotification("leto", "", "id").Title; got != "Another Nearhost was linked" {
+		t.Errorf("the title is %q", got)
 	}
 }
 
@@ -498,7 +545,7 @@ func TestLinkMachines(t *testing.T) {
 		t.Error("nothing says that a server's keys are missing")
 	}
 	if len(got) != 4 || got[0].Name != "leto" || got[1].Name != "studio" || got[2].Name != "away" || got[3].Name != "hera" ||
-		!slices.Equal(got[1].Keys, []string{"ssh-ed25519 ecs@mini"}) || got[2].Keys != nil || !slices.Equal(got[3].Keys, []string{"ssh-ed25519 hera"}) {
+		!slices.Equal(got[1].Keys, []string{"ssh-ed25519 ecs@mini"}) || got[2].Keys != nil || !got[2].KeysUnknown || got[1].KeysUnknown || got[3].KeysUnknown || !slices.Equal(got[3].Keys, []string{"ssh-ed25519 hera"}) {
 		t.Errorf("the machines are %+v", got)
 	}
 	if got, err := linkMachines(t.Context(), "", nil, keys); err != nil || len(got) != 1 || got[0].Name != "this machine" {

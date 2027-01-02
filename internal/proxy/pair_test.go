@@ -272,11 +272,11 @@ func TestMobileconfigHasRootPayload(t *testing.T) {
 			PayloadContent []byte
 		}
 	}
-	out := mobileconfig(der, "Nearhost Local CA")
+	out := mobileconfig(der, "Nearhost Local CA", "leto")
 	if _, err := plist.Unmarshal(out, &p); err != nil {
 		t.Fatalf("parse: %v\n%s", err, out)
 	}
-	if p.PayloadType != "Configuration" || p.PayloadIdentifier != "dev.nearhost.ca" || p.PayloadVersion != 1 {
+	if p.PayloadType != "Configuration" || !strings.HasPrefix(p.PayloadIdentifier, "dev.nearhost.ca.") || p.PayloadVersion != 1 {
 		t.Errorf("profile = %+v", p)
 	}
 	if len(p.PayloadContent) != 1 || p.PayloadContent[0].PayloadType != "com.apple.security.root" || string(p.PayloadContent[0].PayloadContent) != string(der) {
@@ -286,9 +286,43 @@ func TestMobileconfigHasRootPayload(t *testing.T) {
 		t.Errorf("UUIDs %q %q", p.PayloadUUID, p.PayloadContent[0].PayloadUUID)
 	}
 	var again struct{ PayloadUUID string }
-	plist.Unmarshal(mobileconfig(der, "x"), &again)
+	plist.Unmarshal(mobileconfig(der, "x", ""), &again)
 	if again.PayloadUUID == p.PayloadUUID {
 		t.Error("UUIDs are not fresh")
+	}
+}
+
+// iOS replaces a profile by one with the same identifier. So each machine's CA
+// has its own, for a phone to trust more than one, and keeps it. The name tells
+// them apart in Settings.
+func TestMobileconfigIsOnePerCA(t *testing.T) {
+	type payload struct {
+		PayloadIdentifier  string
+		PayloadDisplayName string
+		PayloadContent     []struct{ PayloadIdentifier string }
+	}
+	of := func(der []byte, machine string) (p payload) {
+		t.Helper()
+		if _, err := plist.Unmarshal(mobileconfig(der, "Nearhost Local CA", machine), &p); err != nil || len(p.PayloadContent) != 1 {
+			t.Fatalf("parse: %v, %+v", err, p)
+		}
+		return p
+	}
+	leto, again, mini := of([]byte("one root"), "leto"), of([]byte("one root"), "leto"), of([]byte("another"), "mini")
+	if !reflect.DeepEqual(leto, again) {
+		t.Errorf("one root gives %+v, then %+v", leto, again)
+	}
+	if leto.PayloadIdentifier == mini.PayloadIdentifier || leto.PayloadContent[0] == mini.PayloadContent[0] {
+		t.Errorf("two roots give %+v and %+v, want other identifiers", leto, mini)
+	}
+	if want := "dev.nearhost.ca.e13b93c6358cce40"; leto.PayloadIdentifier != want || leto.PayloadContent[0].PayloadIdentifier != want+".root" {
+		t.Errorf("identifiers = %+v, want %s and that with .root", leto, want)
+	}
+	if got := leto.PayloadDisplayName; got != "Nearhost on leto" {
+		t.Errorf("name = %q", got)
+	}
+	if got := of([]byte("one root"), "").PayloadDisplayName; got != "Nearhost: Nearhost Local CA" {
+		t.Errorf("name without a machine's = %q", got)
 	}
 }
 
@@ -627,11 +661,14 @@ func lanAtPageHostBody(method, target string, body io.Reader) *http.Request {
 func TestProfileOnlyHomeServesOnlyTheProfile(t *testing.T) {
 	storage := t.TempDir()
 	writeRoot(t, storage)
-	want := serveNet(t, &Home{Certificates: "ca", StorageRoot: storage, NetworkHost: netPageHost}, netRequest("GET", "/profile.mobileconfig", nil))
+	want := serveNet(t, &Home{Certificates: "ca", StorageRoot: storage, NetworkHost: netPageHost, Machine: "leto"}, netRequest("GET", "/profile.mobileconfig", nil))
 	if want.Code != http.StatusOK {
 		t.Fatalf("reference profile: %d", want.Code)
 	}
-	h := &Home{ProfileOnly: true, StorageRoot: storage}
+	if !strings.Contains(want.Body.String(), "Nearhost on leto") {
+		t.Errorf("the profile doesn't name the machine: %s", want.Body)
+	}
+	h := &Home{ProfileOnly: true, StorageRoot: storage, Machine: "leto"}
 	for _, host := range []string{"192.168.77.5", "shop.lab.example.com"} {
 		r := httptest.NewRequest("GET", "/profile.mobileconfig", nil)
 		r.Host = host

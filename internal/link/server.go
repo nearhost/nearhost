@@ -1,6 +1,7 @@
 package link
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -67,6 +68,13 @@ type Options struct {
 	Self func() (Self, error)
 	// Log takes what is wrong on this core that the other one isn't told.
 	Log func(*report.Message)
+	// Joined, when set, is told of a core that joined this one with a code:
+	// the name of its machine, which is "" when it has none but its address, and
+	// the ID that the record in Store is to have. It is called once that core has
+	// saved its half, as far as this one can know, and again with the same ID when
+	// this core starts before Store has saved that record. It is called with a lock
+	// held, so it must not use the service, nor take long.
+	Joined func(machine, id string)
 	// Changed, when set, is told that this core is linked with another core than
 	// before, or with none any more, once that is saved and in force. So it is
 	// when an Unlink failed but has dropped the devices' subscriptions. It may
@@ -95,6 +103,8 @@ type Service struct {
 	lost    bool       // it didn't answer when it was last called, or refused this core, and hasn't been heard from since
 	missed  int        // how many checks in a row it has missed: see checked
 	usedFor *codeState // the code that the link was made with, if this core gave it
+	untold  string     // the Peer.Tell of a join in this run while Joined has yet to be told, as nothing but an unlink may follow
+	told    string     // the Peer.Tell that Joined was last told of in this run
 
 	// What the user is told of the other core goes by this (see watch.go).
 	runName  string    // this run of the core, as its calls say; never changes
@@ -243,6 +253,7 @@ func (s *Service) Subscribe(device string, sub notify.Subscription, anyway bool)
 // The key is renewed first, so that when something fails there is still a
 // link to end, and Unlink can be called again.
 func (s *Service) Unlink() (told bool, err error) {
+	s.keepJoined()
 	p, err := s.end()
 	s.tellOfLink() // first, as the other core may take long to answer
 	if err != nil || p.Core == "" {
@@ -300,7 +311,7 @@ func (s *Service) end() (Peer, error) {
 	}
 	damaged := err != nil
 	if err := s.o.Push.RenewKeys(); err != nil {
-		return Peer{}, err
+		return Peer{}, notRenewed(p, err)
 	}
 	if err := s.forget(); err != nil {
 		s.linkChange = true // the subscriptions went with the old key
@@ -317,6 +328,21 @@ func (s *Service) end() (Peer, error) {
 		return Peer{}, m.Step("Put that right, then try again:", "nearhost unlink").Wrap(err)
 	}
 	return p, nil
+}
+
+// notRenewed is the error when this core could not renew its push key, with err,
+// and so has not ended the link with p, which is empty when the file didn't say.
+func notRenewed(p Peer, err error) error {
+	code, why := report.LinkFile, err.Error()
+	var fix []report.Step
+	if m, ok := report.As(err); ok { // what is wrong with the file, and what to do about it
+		code, why, fix = m.Code, m.Title, m.Fix
+	}
+	m := report.Errorf(code, "Nearhost could not renew its push key, so the two cores are still linked.").
+		Because("%s", why).
+		Because("Until this succeeds, %s keeps its access to this Nearhost.", cmp.Or(p.Machine, "the other machine"))
+	m.Fix = append(m.Fix, fix...)
+	return m.Step("Put that right, then try again:", "nearhost unlink").Wrap(err)
 }
 
 // tell tells p that this core has unlinked, and reports whether p is known to
@@ -485,6 +511,9 @@ func (s *Service) called(r *http.Request, itself, leaves bool) (Peer, error) {
 	case !ok:
 		return Peer{}, notLinked()
 	}
+	// Whoever calls has the token of a link that was saved there, also when it is
+	// a machine that only sends.
+	p = s.tellJoined(p)
 	if itself {
 		s.heard()
 		s.how.calls(s.clock())
@@ -552,7 +581,17 @@ func (s *Service) serveRoot(w http.ResponseWriter) {
 // A token that isn't the link's gets 401, which tells the caller that there is
 // no such link here. While this core can't know that, as a link is being made
 // or its file can't be read, it says so instead, and nothing else.
+//
+// Nobody hears of a core that joined and then only unlinked, whoever had it do
+// so: it looks like an honest one that couldn't save its half. It has had
+// nothing but the push key, which is no use without the devices' addresses.
 func (s *Service) serveUnlink(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	_, known, _ := s.accepts(r)
+	s.mu.Unlock()
+	if known {
+		s.keepJoined()
+	}
 	defer s.tellOfLink() // once s.mu is free
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -662,7 +701,7 @@ func (s *Service) serveJoin(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, err)
 		return
 	}
-	p.Accepts, p.Linked = hashToken(out.Token), s.clock()
+	p.Accepts, p.Linked, p.Tell = hashToken(out.Token), s.clock(), rand.Text()
 	if err := s.keep(ctx, code, p); err != nil {
 		s.refuse(w, err)
 		return
@@ -719,10 +758,71 @@ func (s *Service) keep(ctx context.Context, code *codeState, p Peer) error {
 			Because("%s", err).Wrap(err)
 	}
 	code.linked, code.machine, s.usedFor, s.seen = true, p.Machine, code, p.Linked
+	s.untold = p.Tell
 	s.how.answers(p.Linked) // it has just been called back
 	// That core has yet to save its half. It calls once it has.
 	s.run(syncEvery)
 	return nil
+}
+
+// tellJoined tells Joined of p, which was read since s.mu was taken, if the
+// history has yet to keep that, and returns p as it then is. The core that
+// joined ends the link at once if it can't save its half, and that is no link to
+// tell of. So this waits for its first call, but no longer than until the first
+// check: one that stays quiet may have used a code that it shouldn't have.
+//
+// Joined only has it sent, and p.Tell stays until a later call finds it saved. A
+// core that stops before then tells again when it next runs. The caller holds
+// s.mu.
+func (s *Service) tellJoined(p Peer) Peer {
+	if p.Tell == "" {
+		return p
+	}
+	if s.o.Joined != nil && !s.o.Store.Saved(p.Tell) {
+		if s.told != p.Tell {
+			s.told, s.untold = p.Tell, ""
+			s.o.Joined(alertName(p.Machine, p.URL, ""), p.Tell)
+		}
+		return p
+	}
+	told := p
+	told.Tell = ""
+	if err := s.o.File.Save(told); err != nil {
+		s.log(report.Warnf(report.LinkFile, "Nearhost could not save that it told you of the link with %s.", p.Machine).Because("%s", err).Wrap(err))
+		return p
+	}
+	return told
+}
+
+// keptWithin is how long the end of a link waits for the history to keep that it
+// was made: some moments, unless the disk is in trouble. Tests shorten it.
+var keptWithin = time.Second
+
+// keepJoined waits until the history has what tells of the other core's join, as
+// the link that is about to end is all that could have it told again. It waits
+// for nothing when nobody is to be told: see untold. The caller holds no lock.
+func (s *Service) keepJoined() {
+	late := time.After(keptWithin)
+	for {
+		s.mu.Lock()
+		p, _, err := s.o.File.Peer()
+		wait := err == nil && p.Tell != "" && p.Tell != s.untold && s.o.Joined != nil && s.running.Err() == nil
+		if wait && s.told != p.Tell {
+			s.tellJoined(p) // an earlier run may not have got to it
+		}
+		wait = wait && !s.o.Store.Saved(p.Tell)
+		s.mu.Unlock()
+		if !wait {
+			return
+		}
+		select {
+		case <-late:
+			return
+		case <-s.running.Done():
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // callBackLimit bounds the call back to a joining core. It is shorter than

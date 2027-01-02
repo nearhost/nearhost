@@ -55,9 +55,12 @@ type testCore struct {
 	// it has answered it.
 	before func(w http.ResponseWriter, r *http.Request) bool
 	shared sharedFakes
-	toldOf []string     // the link there was each time that it was told of a change; see whatIsLinked
-	missed atomic.Int64 // the checks that a cut kept from it
-	skew   atomic.Int64 // of its clock against the others', in nanoseconds
+	joins  []string      // the machines that it was told have joined, each with the ID it was given
+	tells  bool          // it puts those in its history, as a core does
+	slow   chan struct{} // it does so once this is closed, unless nil
+	toldOf []string      // the link there was each time that it was told of a change; see whatIsLinked
+	missed atomic.Int64  // the checks that a cut kept from it
+	skew   atomic.Int64  // of its clock against the others', in nanoseconds
 }
 
 // testCores are the cores of one test, which share a clock. The page hosts of
@@ -83,6 +86,7 @@ const coreFolder = "files-of-a-core"
 func newCores(t *testing.T) *testCores {
 	t.Helper()
 	t.Setenv("XDG_DATA_HOME", testutil.TempDir(t, "nh"))
+	keepWithin(t, time.Millisecond) // most of these cores put no join in their history
 	c := &testCores{t: t, trusted: x509.NewCertPool(), byAt: map[string]*testCore{}}
 	trustSystem(t, c.trusted)
 	proxy.SetAPI(http.NotFoundHandler())
@@ -175,6 +179,22 @@ func (k *testCore) open(c *testCores, machine string) {
 			k.mu.Lock()
 			defer k.mu.Unlock()
 			k.toldOf = append(k.toldOf, now)
+		},
+		Joined: func(machine, id string) {
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			k.joins = append(k.joins, machine+" "+id)
+			if k.tells {
+				n, slow := notify.Notification{ID: id, Title: machine + " was linked", Source: notify.Source{Name: k.self.Machine}}, k.slow
+				if slow == nil {
+					k.notes.SendOwn(n)
+					return
+				}
+				go func() {
+					<-slow
+					k.notes.SendOwn(n)
+				}()
+			}
 		},
 	})
 	c.mu.Lock() // a request may come in
@@ -1030,8 +1050,56 @@ func TestUnlinkNeedsThePushKeys(t *testing.T) {
 	mini.s.o.Push = notify.OpenPushStore(mini.pushPath, c.now)
 	_, err := mini.s.Unlink()
 	wantCode(t, err, report.NotifyPushFile)
+	wantStillLinked(t, err, "leto")
 	mini.peer()
 	leto.peer()
+}
+
+// wantStillLinked wants err to say that the link stays, what that leaves machine
+// with, and how to end it, and nothing of a key that hasn't changed.
+func wantStillLinked(t *testing.T, err error, machine string) {
+	t.Helper()
+	wantStep(t, err, "nearhost unlink")
+	m, _ := report.As(err)
+	if !strings.Contains(m.Title, "still linked") || !strings.Contains(m.Why, machine+" keeps its access") || strings.Contains(m.Why, "has a new push key") {
+		t.Errorf("the error is %q because %q", m.Title, m.Why)
+	}
+}
+
+// Nor does a disk that takes no new key end the link, and the error says so.
+func TestUnlinkWhenThePushKeyCannotBeSaved(t *testing.T) {
+	c := newCores(t)
+	leto, mini := c.add("leto", "acme"), c.add("mini", "acme")
+	if err := mini.join(leto.code()); err != nil {
+		t.Fatal(err)
+	}
+	own, _ := mini.keys()
+	if err := os.Remove(mini.pushPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(mini.pushPath, 0o700); err != nil { // no file can replace it
+		t.Fatal(err)
+	}
+	_, err := mini.s.Unlink()
+	wantCode(t, err, report.LinkFile)
+	wantStillLinked(t, err, "leto")
+	if now, _ := mini.keys(); now != own {
+		t.Error("the push key changed")
+	}
+	p := mini.peer()
+	leto.peer()
+	m, _ := report.As(err)
+	for _, secret := range []string{p.Token, p.Accepts, p.URL} {
+		if text := m.Title + m.Why + err.Error(); secret != "" && strings.Contains(text, secret) {
+			t.Error("the error holds a secret or an address")
+		}
+	}
+	if err := os.Remove(mini.pushPath); err != nil {
+		t.Fatal(err)
+	}
+	if told, err := mini.s.Unlink(); err != nil || !told {
+		t.Errorf("once it can: %v, %v", told, err)
+	}
 }
 
 // A device of a core that joined takes its pushes there only when its user

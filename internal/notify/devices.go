@@ -48,7 +48,7 @@ const (
 	EventOpened   = "opened"   // an agent opened a port or showed a document
 	EventProjects = "projects" // a project was added
 	EventProblems = "problems" // a project, server or linked core failed, or recovered
-	EventDevices  = "devices"  // a device was paired
+	EventDevices  = "devices"  // a device was paired, or a core linked
 )
 
 // EventRows returns every row, in the order to show them.

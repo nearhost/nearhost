@@ -47,7 +47,8 @@ type eventsEngine interface {
 
 // coreEvents sends Nearhost's own notifications: when something waits for the
 // user's answer, an agent opened or showed something, a project appears, a
-// project or server fails or recovers, and a device pairs.
+// project or server fails or recovers, and a device pairs. The link's own are
+// sent from openLink and the link itself.
 //
 // The hooks (asked, opened, shown, added and paired) are called with locks of
 // the agent API's or the core's held, so they only hand over to one goroutine,

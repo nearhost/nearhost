@@ -509,7 +509,9 @@ func profileRoutes(t *testing.T, cfg map[string]any) []map[string]any {
 // http server, after the drop for clients outside the allowed ranges and
 // before the host redirects.
 func TestHTTPServerServesTheProfileOnANetworkedCACore(t *testing.T) {
-	cfg := netJSON(t, netSites, netOptions(t))
+	opts := netOptions(t)
+	opts.Network.Machine = "leto"
+	cfg := netJSON(t, netSites, opts)
 	routes := httpRoutes(t, cfg)
 	rs := profileRoutes(t, cfg)
 	if len(rs) != 1 {
@@ -540,6 +542,9 @@ func TestHTTPServerServesTheProfileOnANetworkedCACore(t *testing.T) {
 	}
 	if got := dig(t, r, "handle", 0, "storage_root"); got == "" || got == nil {
 		t.Error("storage_root is not set")
+	}
+	if got := dig(t, r, "handle", 0).(map[string]any)["machine"]; got != "leto" {
+		t.Errorf("machine = %v, want leto", got)
 	}
 }
 

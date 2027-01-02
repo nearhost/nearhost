@@ -177,6 +177,24 @@ func TestUnlinkCommand(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Unlinked from leto.") || !strings.Contains(out, "nearhost unlink") {
 		t.Errorf("with leto down: output %q, %v, want it to say to run it there too", out, err)
 	}
+	// On the core that joined, the devices use the other one's app, and opening
+	// this one's is what brings its notifications to them. So it is whether or not
+	// the other could be told.
+	const own = "Unlinked from leto. This machine's devices get notifications again once its app is next opened on them.\n"
+	const joined = "Unlinked from leto. Devices that use leto's app get only leto's notifications now. For mini's too, open mini's own app on the device, and turn on notifications there if they are off.\n"
+	for _, told := range []bool{true, false} {
+		for _, isJoined := range []bool{false, true} {
+			want := own
+			if isJoined {
+				want = joined
+			}
+			f.told, f.info.Joined = told, isJoined
+			out, err := runLink(t, f, "unlink")
+			if err != nil || !strings.Contains(out, want) || strings.Contains(out, "Warning") == told || isJoined && strings.Contains(out, "once its app") {
+				t.Errorf("joined %v, told %v: output %q, %v, want %q", isJoined, told, out, err, want)
+			}
+		}
+	}
 	f.err = report.Errorf(report.LinkNone, "Not linked.")
 	if _, err := runLink(t, f, "unlink"); err == nil {
 		t.Error("an error is not returned")

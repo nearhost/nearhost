@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/nearhost/nearhost/internal/fsretry"
 )
 
 // pair is two cores, each with its real service and files, and a link between
@@ -748,6 +751,54 @@ func TestReplacedIsNotPublishedLate(t *testing.T) {
 	}
 }
 
+// quickSave saves as config.WritePrivate does, without waiting for the disk. While
+// another program has the file open, as a virus scanner may on Windows, it tries
+// again. It is called in a bubble, whose clock must not move for that, and where
+// no time would pass outside. So a goroutine beside the bubble waits.
+func quickSave(t *testing.T, rename func(old, new string) error, busy func(error) bool) func(path string, data []byte) error {
+	asked, waited := make(chan time.Duration), make(chan struct{})
+	t.Cleanup(func() { close(asked) })
+	go func() {
+		for d := range asked {
+			time.Sleep(d)
+			waited <- struct{}{}
+		}
+	}()
+	rename = fsretry.Retry(rename, busy, func(d time.Duration) { asked <- d; <-waited }, quickSaveEvery, time.Second)
+	return func(path string, data []byte) error {
+		if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+			return err
+		}
+		return rename(path+".tmp", path)
+	}
+}
+
+func TestQuickSaveWaitsBesideTheBubble(t *testing.T) {
+	held, tries := errors.New("held"), 0
+	save := quickSave(t, func(old, new string) error {
+		if tries++; tries < 4 {
+			return held
+		}
+		return os.Rename(old, new)
+	}, func(err error) bool { return errors.Is(err, held) })
+	path := filepath.Join(t.TempDir(), "a")
+	began := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		if err := save(path, []byte("x")); err != nil {
+			t.Error(err)
+		}
+		if took := time.Since(began); took != 0 {
+			t.Errorf("it took %v of the bubble's time", took)
+		}
+	})
+	if data, err := os.ReadFile(path); err != nil || string(data) != "x" || tries != 4 || time.Since(began) < 3*quickSaveEvery {
+		t.Errorf("after %d tries in %v the file holds %q, %v", tries, time.Since(began), data, err)
+	}
+}
+
+const quickSaveEvery = 5 * time.Millisecond
+
 // Whatever happens to two cores while an alert is under way, each device that
 // wants it gets it if any core that is left with the alert has a way to it, no
 // core pushes it to one more than twice, and no record says that more have it
@@ -758,12 +809,7 @@ func TestLinkedCoresAtRandom(t *testing.T) {
 	// Each game saves a hundred times, and a core that stops here does so in
 	// good order, so the disk need not be waited for.
 	was := writePrivate
-	writePrivate = func(path string, data []byte) error {
-		if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
-			return err
-		}
-		return os.Rename(path+".tmp", path)
-	}
+	writePrivate = quickSave(t, os.Rename, fsretry.Busy)
 	t.Cleanup(func() { writePrivate = was })
 	from, to := uint64(1), uint64(300)
 	if v := os.Getenv("NEARHOST_LINKED_SEEDS"); v != "" {

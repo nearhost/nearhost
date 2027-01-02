@@ -244,11 +244,127 @@ func TestPushRouteWaitsLittleForTheMachines(t *testing.T) {
 	})
 }
 
+// So is what a machine of the other core sends, which that one's command waits
+// for, and a new record of its. The record has the name that this core has for its
+// machine once that is known.
+func TestSendAndRecordRoutesWaitLittleForTheMachines(t *testing.T) {
+	leto, mini, release := restartedUnlisted(t)
+	within(t, "/send", listWithin+time.Second, release, func() {
+		if status, got := leto.call(mini, http.MethodPost, "/send", `{"machine":"mini","input":{"id":"s","title":"x"}}`); status != http.StatusOK || !strings.Contains(got, `"delivered":1`) {
+			t.Errorf("/send = %d %s", status, got)
+		}
+	})
+	record, err := json.Marshal(recordBody{Record: notify.Shared{Notification: notify.Notification{
+		ID: "r", Title: "x", Priority: notify.Normal, Core: "core-mini", Created: time.Now(), Source: notify.Source{Kind: notify.FromMachine, Name: "mini"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	within(t, "/record", time.Second, release, func() {
+		if status, got := leto.call(mini, http.MethodPost, "/record", string(record)); status != http.StatusNoContent {
+			t.Errorf("/record = %d %s", status, got)
+		}
+	})
+	if n, ok := leto.store.Get("r"); !ok || n.Source.Name != "mini" {
+		t.Errorf("leto lists %+v", n)
+	}
+	mini.send("mini", notify.Input{ID: "b"})
+	release()
+	eventually(t, "leto has listed its machines", func() bool { return leto.s.own.Load() != nil })
+	eventually(t, "leto calls mini's machine build-mac", func() bool {
+		n, ok := leto.store.Get("b")
+		return ok && n.Source.Name == "build-mac"
+	})
+	if status, got := leto.call(mini, http.MethodPost, "/send", `{"machine":"mini","input":{"id":"t","title":"x"}}`); status != http.StatusOK {
+		t.Errorf("/send = %d %s", status, got)
+	}
+	if n, _ := leto.store.Get("t"); n.Source.Name != "build-mac" {
+		t.Errorf("leto lists %+v", n)
+	}
+}
+
+// What was sent before this core had listed its machines is kept by the other
+// core's name for the sender. Sent again once this one has its own name for it,
+// it is still the same. Another sender's with its ID is another.
+func TestSendAgainOnceTheMachinesAreListed(t *testing.T) {
+	leto, mini, release := restartedUnlisted(t)
+	send := func(id string) notify.Result {
+		t.Helper()
+		status, body := leto.call(mini, http.MethodPost, "/send", `{"machine":"mini","input":{"id":"`+id+`","title":"x"}}`)
+		var r notify.Result
+		if err := json.Unmarshal([]byte(body), &r); status != http.StatusOK || err != nil {
+			t.Fatalf("/send = %d %s", status, body)
+		}
+		return r
+	}
+	first := send("s")
+	release()
+	eventually(t, "leto has listed its machines", func() bool { return leto.s.own.Load() != nil })
+	if again := send("s"); again.ID != first.ID {
+		t.Errorf("sent again it is %q, want %q as at first", again.ID, first.ID)
+	}
+	leto.send("hera", notify.Input{ID: "h"})
+	if r := send("h"); r.ID == "h" {
+		t.Error("mini's has the ID of hera's")
+	}
+	if got := leto.ids(); len(got) != 3 {
+		t.Errorf("leto lists %q, want s, h and another", got)
+	}
+}
+
+// This core may have a machine of its own with the name that the other one gives
+// the sender. What that one sent is no reason to keep back the other's alert.
+func TestSendWithTheIDOfANamesake(t *testing.T) {
+	_, leto, mini := linkedCores(t, 20*time.Millisecond)
+	leto.mu.Lock()
+	leto.shared.machines = []Machine{{Name: "leto", Keys: []string{"ssh-ed25519 L"}}, {Name: "mini", Keys: []string{"ssh-ed25519 N"}}}
+	leto.mu.Unlock()
+	leto.s.ConfigChanged()
+	eventually(t, "leto has listed its own mini", func() bool {
+		own := leto.s.own.Load()
+		return own != nil && slices.ContainsFunc(*own, func(m Machine) bool { return m.Name == "mini" })
+	})
+	leto.send("mini", notify.Input{ID: "backup"})
+	status, body := leto.call(mini, http.MethodPost, "/send", `{"machine":"mini","input":{"id":"backup","title":"x"}}`)
+	var r notify.Result
+	if err := json.Unmarshal([]byte(body), &r); status != http.StatusOK || err != nil {
+		t.Fatalf("/send = %d %s", status, body)
+	}
+	if n, _ := leto.store.Get(r.ID); r.Duplicate || r.ID == "backup" || n.Source.Name != "mini (mini)" {
+		t.Errorf("/send = %+v, listed from %q, want an alert of its own from mini (mini)", r, n.Source.Name)
+	}
+}
+
+// A call that outlives the link leaves nothing of it for the next one.
+func TestHelloThatOutlivesTheLink(t *testing.T) {
+	leto, mini, release := restartedUnlisted(t)
+	token := mini.peer().Token
+	answered := make(chan int, 1)
+	go func() {
+		answered <- leto.direct(http.MethodPost, "/hello", `{"digest":"another"}`, token)
+	}()
+	eventually(t, "the loop and the call wait for the machines", func() bool {
+		stacks := make([]byte, 1<<20)
+		return strings.Count(string(stacks[:runtime.Stack(stacks, true)]), ").ownMachines(") == 1 &&
+			strings.Count(string(stacks[:runtime.Stack(stacks, true)]), ").serveHello(") == 1
+	})
+	if _, err := leto.s.Unlink(); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	<-answered
+	leto.s.mu.Lock()
+	defer leto.s.mu.Unlock()
+	if leto.s.failedOn != (offer{}) {
+		t.Errorf("leto keeps that it lacks %+v", leto.s.failedOn)
+	}
+}
+
 // A record that claims to be leto's own is pushed as leto has it, and once leto
 // has it no more, with nothing to open.
 func TestPushRouteKnowsItsOwnRecords(t *testing.T) {
-	_, leto, mini := linkedCores(t, time.Hour)
-	leto.ask("l1", "leto") // no device has it yet
+	_, leto, mini := linkedCores(t, 20*time.Millisecond) // a record that comes after the State waits for a check
+	leto.ask("l1", "leto")                               // no device has it yet
 	leto.pair("phone")
 	inStep(t, leto, mini)
 	for id, want := range map[string]string{
