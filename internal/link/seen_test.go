@@ -312,6 +312,29 @@ func TestSendAgainOnceTheMachinesAreListed(t *testing.T) {
 	}
 }
 
+// This core may have a machine of its own with the name that the other one gives
+// the sender. What that one sent is no reason to keep back the other's alert.
+func TestSendWithTheIDOfANamesake(t *testing.T) {
+	_, leto, mini := linkedCores(t, 20*time.Millisecond)
+	leto.mu.Lock()
+	leto.shared.machines = []Machine{{Name: "leto", Keys: []string{"ssh-ed25519 L"}}, {Name: "mini", Keys: []string{"ssh-ed25519 N"}}}
+	leto.mu.Unlock()
+	leto.s.ConfigChanged()
+	eventually(t, "leto has listed its own mini", func() bool {
+		own := leto.s.own.Load()
+		return own != nil && slices.ContainsFunc(*own, func(m Machine) bool { return m.Name == "mini" })
+	})
+	leto.send("mini", notify.Input{ID: "backup"})
+	status, body := leto.call(mini, http.MethodPost, "/send", `{"machine":"mini","input":{"id":"backup","title":"x"}}`)
+	var r notify.Result
+	if err := json.Unmarshal([]byte(body), &r); status != http.StatusOK || err != nil {
+		t.Fatalf("/send = %d %s", status, body)
+	}
+	if n, _ := leto.store.Get(r.ID); r.Duplicate || r.ID == "backup" || n.Source.Name != "mini (mini)" {
+		t.Errorf("/send = %+v, listed from %q, want an alert of its own from mini (mini)", r, n.Source.Name)
+	}
+}
+
 // A call that outlives the link leaves nothing of it for the next one.
 func TestHelloThatOutlivesTheLink(t *testing.T) {
 	leto, mini, release := restartedUnlisted(t)

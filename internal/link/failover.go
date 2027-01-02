@@ -292,7 +292,9 @@ func (s *Service) senderOf(ctx context.Context, p Peer, machine, id string) noti
 		return src
 	}
 	own := names.ToOwn(src)
-	if own != src && !s.o.Notes.Knows(own, id) && s.o.Notes.Knows(src, id) {
+	// What a machine of this core's own with that name sent is another's: a second
+	// alert is better than none.
+	if _, namesake := named(names.own, src.Name); own != src && !namesake && !s.o.Notes.Knows(own, id) && s.o.Notes.Knows(src, id) {
 		return src
 	}
 	return own
