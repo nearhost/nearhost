@@ -387,3 +387,31 @@ func TestDoctorRemovesItsSocketAndItsLink(t *testing.T) {
 		t.Errorf("another install's socket went: %v", err)
 	}
 }
+
+// A command that ssh runs for a Match exec outlives an ssh that is killed, and
+// holds its stderr. That holds up nobody who waits for the config.
+func TestSSHConfigDoesNotWaitForWhatSSHLeaves(t *testing.T) {
+	hold := filepath.Join(t.TempDir(), "hold")
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(hold) })
+	c := sshClient{path: testutil.FakeSSH(t), env: []string{"FAKE_SSH_G_HANG=" + hold}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.config(ctx, "box")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("the config was had from an ssh that hangs")
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("ssh -G still holds up its caller 20 s later")
+		os.Remove(hold)
+		<-done
+	}
+}

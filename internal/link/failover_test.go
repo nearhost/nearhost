@@ -432,6 +432,25 @@ func TestRelayNotToADeadCore(t *testing.T) {
 	}
 }
 
+// What stands before a dead core may take anything with a 200. That is not the
+// answer of the routes that give none, so nobody is there.
+func TestRelayIsNotFooledByAProxy(t *testing.T) {
+	_, leto, mini := linkedCores(t, time.Hour)
+	eventually(t, "leto asks mini", func() bool { return leto.s.Relay() != nil })
+	mini.setBefore(func(w http.ResponseWriter, r *http.Request) bool {
+		_, _ = w.Write([]byte("{}"))
+		return true
+	})
+	leto.send("leto", notify.Input{ID: "a"})
+	eventually(t, "leto asks mini no more", func() bool { return leto.s.Relay() == nil })
+	if h := leto.how(); h.State != NotAnswering || h.Reason != Refused {
+		t.Errorf("leto has the link as %+v", h)
+	}
+	if told, err := leto.s.Unlink(); err != nil || told {
+		t.Errorf("Unlink = %v, %v, want mini not told", told, err)
+	}
+}
+
 // A core that can't make its own State still checks on the other one.
 func TestRelayChecksWithoutAState(t *testing.T) {
 	c, leto, _ := linkedCores(t, 20*time.Millisecond)

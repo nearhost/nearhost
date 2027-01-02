@@ -76,7 +76,8 @@ type Options struct {
 	// held, so it must not use the service, nor take long.
 	Joined func(machine, id string)
 	// Changed, when set, is told that this core is linked with another core than
-	// before, or with none any more, once that is saved and in force. So it is
+	// before, or with none any more, once that is saved and in force, and that the
+	// other one says that it isn't linked with this one, or is after all. So it is
 	// when an Unlink failed but has dropped the devices' subscriptions. It may
 	// use the service, which holds no lock then.
 	Changed func()
@@ -120,7 +121,7 @@ type Service struct {
 	// What Changed is told of goes by this: see lookAtLink.
 	linkSeen   bool   // whether linkWas is known
 	linkWas    string // the token of the link when it was last looked at, or "" for none
-	linkChange bool   // it, or the push key with it, has changed since Changed was last told
+	linkChange bool   // it, the push key with it, or disowned has changed since Changed was last told
 
 	// What the loop goes by (see sync.go).
 	machines func(context.Context) ([]Machine, error) // from Start; nil before it
@@ -210,10 +211,18 @@ func (s *Service) Other() (p Peer, seen time.Time, linked bool, err error) {
 
 // Through returns the machine whose app the notifications for the device come
 // through, or "" when it may take pushes from this core: this core joined
-// none, or the device's user asked for them here anyway.
+// none, the other one says that it isn't linked with this one, or the device's
+// user asked for them here anyway.
 func (s *Service) Through(device string) (machine string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.through(device)
+}
+
+// through is Through for a caller that holds s.mu.
+func (s *Service) through(device string) (machine string, err error) {
 	p, linked, err := s.o.File.Peer()
-	if err != nil || !linked || !p.Joined {
+	if err != nil || !linked || !p.Joined || s.disowned {
 		return "", err
 	}
 	d, err := s.o.Push.Device(device)
@@ -226,15 +235,23 @@ func (s *Service) Through(device string) (machine string, err error) {
 // Subscribe keeps sub as where the device takes this core's pushes. On a core
 // that joined another it refuses until anyway is set, once: the app renews a
 // lost subscription by itself, and a device that takes pushes from both cores
-// would get each notification twice.
+// would get each notification twice. While the other core says that there is no
+// link, it is taken as with anyway: a restart forgets that, and must not turn the
+// device away again.
 func (s *Service) Subscribe(device string, sub notify.Subscription, anyway bool) error {
 	// A join that ends meanwhile would have sub kept as one for its key.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	through, err := s.Through(device)
+	through, err := s.through(device)
 	switch {
 	case err != nil:
 		return err
+	case s.disowned:
+		if err := s.o.Push.SubscribeAnyway(device, sub); err != nil {
+			return err
+		}
+		s.tellAgain()
+		return nil
 	case through == "":
 		return s.o.Push.Subscribe(device, sub)
 	case anyway:
@@ -502,6 +519,7 @@ func notLinked() error {
 // the error for any token, as the other core may have the right one: it is not to
 // take this one for unlinked, nor for one that it can rely on.
 func (s *Service) called(r *http.Request, itself, leaves bool) (Peer, error) {
+	defer s.tellOfLink() // once s.mu is free
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok, err := s.accepts(r)

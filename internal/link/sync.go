@@ -166,7 +166,9 @@ func listedName(name string) string {
 
 // decodeState reads a State of the core p. One that isn't valid is refused
 // whole, with an error that quotes nothing of it. A field that isn't known is
-// ignored, and so is a record that isn't p's own.
+// ignored, and so is a record that isn't p's own. A record, a device, a mute or a
+// token with a value that isn't known is left out alone, as p may have a later
+// release.
 func decodeState(p Peer, body []byte) (st State, err error) {
 	if json.Unmarshal(body, &st) != nil {
 		return State{}, errors.New("it is not JSON of the form this release knows")
@@ -187,25 +189,37 @@ func decodeState(p Peer, body []byte) (st State, err error) {
 		}
 	}
 	st.Records = slices.DeleteFunc(st.Records, func(n notify.Shared) bool { return n.Core != p.Core })
-	for i, n := range st.Records {
-		if st.Records[i], err = notify.CleanShared(n); err != nil {
+	var records []notify.Shared
+	for _, n := range st.Records {
+		switch n, err := notify.CleanShared(n); {
+		case err == nil:
+			records = append(records, n)
+		case !errors.Is(err, notify.ErrUnknown):
 			return State{}, err
 		}
 	}
+	st.Records = records
 	for id, d := range st.Devices {
 		if id == "" || tooLong(id) {
 			return State{}, errors.New("a device has no ID, or one that is too long")
 		}
-		if err := notify.CheckPeerDevice(d); err != nil {
+		d, err := notify.CleanPeerDevice(d)
+		if errors.Is(err, notify.ErrUnknown) {
+			delete(st.Devices, id)
+			continue
+		}
+		if err != nil {
 			return State{}, err
 		}
 		// What is signed with another key never reaches it, whatever it says.
 		d.Key = st.PushKey
 		st.Devices[id] = d
 	}
-	if slices.ContainsFunc(st.Tokens, func(h notify.TokenHash) bool { return !h.Usable() }) {
-		return State{}, errors.New("a sender's token can't be used")
+	if slices.ContainsFunc(st.Tokens, func(h notify.TokenHash) bool { return h.Name == "" || h.Hash == "" }) {
+		return State{}, errors.New("a sender's token has no name or no hash")
 	}
+	// A hash may be of another kind.
+	st.Tokens = slices.DeleteFunc(st.Tokens, func(h notify.TokenHash) bool { return !h.Usable() })
 	return st, nil
 }
 

@@ -147,8 +147,11 @@ export interface paths {
          *     and when an agent shows one again within seconds: its files may have
          *     been written again, and its `Opened` is newer. And it sends it once it
          *     has been linked with another core or no longer is, whichever of the two
-         *     did that, and when an unlink failed but has dropped the devices'
-         *     subscriptions.
+         *     did that, when an unlink failed but has dropped the devices'
+         *     subscriptions, and when the other core says that there is no link, or
+         *     that there is one after all. After `config` the other core's
+         *     notifications may have come or gone without an envelope of their own,
+         *     so a client that lists notifications fetches them again.
          *
          *     A client that shows `link` of `GET /v1/status`, or uses
          *     `GET /v1/push`, fetches those each time its stream has attached, the

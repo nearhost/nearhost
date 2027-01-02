@@ -38,6 +38,9 @@ const (
 	FromToken    SourceKind = "token"
 )
 
+// known reports whether k is one of those.
+func (k SourceKind) known() bool { return k == FromNearhost || k == FromMachine || k == FromToken }
+
 // Source is who sent a notification. The core sets it, never the sender.
 type Source struct {
 	Kind SourceKind `json:"kind"`

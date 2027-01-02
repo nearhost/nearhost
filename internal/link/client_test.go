@@ -149,9 +149,6 @@ func TestCall(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, out[k], v)
 		}
 	}
-	if err := c.Call(context.Background(), http.MethodPost, "/api/link/v1/unlink", nil, nil); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestCallWithoutToken(t *testing.T) {
@@ -160,6 +157,7 @@ func TestCallWithoutToken(t *testing.T) {
 		if v, ok := r.Header["Authorization"]; ok {
 			t.Errorf("Authorization = %q, want none", v)
 		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	c, err := NewClient(Peer{URL: s.URL, RootPEM: root.pem})
 	if err != nil {
@@ -174,7 +172,7 @@ func TestCallVerifiesTheCertificate(t *testing.T) {
 	own, system := newTestRoot(t), newTestRoot(t)
 	trustSystem(t, system.pool)
 	var reached atomic.Int32
-	h := func(http.ResponseWriter, *http.Request) { reached.Add(1) }
+	h := func(w http.ResponseWriter, _ *http.Request) { reached.Add(1); w.WriteHeader(http.StatusNoContent) }
 	ownServer, systemServer := serve(t, own, h), serve(t, system, h)
 	call := func(url, rootPEM string) error {
 		return newClient(t, url, rootPEM).Call(context.Background(), http.MethodGet, "/", nil, nil)
@@ -421,8 +419,10 @@ func TestCallAnswers(t *testing.T) {
 	answer = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "<h1>hello</h1>") }
 	var out map[string]string
 	wantFailure(t, call(&out), report.LinkRefused)
+	wantFailure(t, call(nil), report.LinkRefused) // as a proxy's, where none is given
+	answer = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	if err := call(nil); err != nil {
-		t.Errorf("an answer nobody reads: %v", err)
+		t.Errorf("no answer: %v", err)
 	}
 
 	// Decoding some types quotes what they were given, and answers carry

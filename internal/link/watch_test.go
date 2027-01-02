@@ -478,6 +478,27 @@ func TestWatchRefused(t *testing.T) {
 	})
 }
 
+// Both alerts about the link open the page that shows what is wrong with it.
+func TestWatchAlertsOpenTheMachine(t *testing.T) {
+	c, leto, mini := watched(t)
+	latest := func() notify.Notification {
+		n, _ := mini.store.Latest(notify.Source{Kind: notify.FromNearhost, Name: "mini"}, "", "link:core-leto")
+		return n
+	}
+	leto.die(c)
+	c.pass(3*time.Minute, leto)
+	mini.wantTold("after 3:00", miniLost)
+	if n := latest(); n.Link != "/machine" {
+		t.Errorf("the alert opens %q", n.Link)
+	}
+	leto.comeBack(c)
+	eventually(t, "mini tells that leto is back", func() bool { return mini.watch().Alert == "" })
+	mini.wantTold("once it is back", miniLost, miniBack)
+	if n := latest(); n.Link != "/machine" {
+		t.Errorf("the recovery opens %q", n.Link)
+	}
+}
+
 // What is not to be told any more is not pushed any more either.
 func TestWatchEndsThePushOfItsAlert(t *testing.T) {
 	for what, end := range map[string]func(t *testing.T, c *testCores, mini *testCore, token string){

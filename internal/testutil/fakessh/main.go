@@ -380,9 +380,20 @@ func windowsRForward(args []string) string {
 
 // printConfig answers `ssh -G host`: the host name, then the lines of
 // $FAKE_SSH_G_CONFIG, where a hostname line takes the place of the first.
+// While the file that $FAKE_SSH_G_HANG names exists, it hangs, and so does a
+// child that holds its stderr, as the command of a Match exec would.
 // It makes no connection. $FAKE_SSH_G_FAIL makes it fail instead, with
 // that as its message.
 func printConfig(host string) int {
+	if hold := os.Getenv("FAKE_SSH_G_HANG"); hold != "" {
+		if err := startStderrHolder(hold); err != nil {
+			fmt.Fprintf(os.Stderr, "fake ssh: stderr holder: %v\n", err)
+			return 255
+		}
+		for exists(hold) {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
 	if msg := os.Getenv("FAKE_SSH_G_FAIL"); msg != "" {
 		fmt.Fprintln(os.Stderr, msg)
 		return 255

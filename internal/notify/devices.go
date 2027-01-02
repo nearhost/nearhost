@@ -551,9 +551,7 @@ func checkMutes(muted []Mute) error {
 		return report.Errorf(report.NotifyInvalid, "A device can mute at most %d senders.", maxMutes)
 	}
 	for _, m := range muted {
-		switch m.Source.Kind {
-		case FromNearhost, FromMachine, FromToken:
-		default:
+		if !m.Source.Kind.known() {
 			return report.Errorf(report.NotifyInvalid, "A muted source's kind must be nearhost, machine or token.")
 		}
 		if utf8.RuneCountInString(m.Source.Name) > maxSource || utf8.RuneCountInString(m.App) > maxName {
@@ -632,6 +630,13 @@ func CheckEndpoint(raw string) error {
 		}
 	}
 	return report.Errorf(report.NotifyInvalid, "The push address must be an https address on Apple's, Google's, Mozilla's or Microsoft's push service.")
+}
+
+// anotherPushService reports whether raw could be the address of a push service
+// that CheckEndpoint doesn't know.
+func anotherPushService(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && len(raw) <= maxLink && u.Scheme == "https" && u.User == nil && hostName.MatchString(u.Host) && CheckEndpoint(raw) != nil
 }
 
 // checkSubscription refuses an endpoint CheckEndpoint does, and keys a push

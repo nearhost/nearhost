@@ -470,10 +470,16 @@ func (s *Store) applyOwn(read []string, pushed map[string]int, reached map[strin
 	return changed, s.commit(records)
 }
 
+// ErrUnknown is what is wrong with something of the other core's that has a value
+// that this release doesn't know, and is sound otherwise. A later release may have
+// it, so it alone is left out.
+var ErrUnknown = errors.New("it has a value that this release doesn't know")
+
 // CleanCopy is n, a record the other core gives, fit to keep: its text safe to
 // print and within a sender's limits, and without a link that isn't safe to
-// open. One that lacks what every record has is an error, which quotes nothing
-// of it.
+// open. A priority that this release doesn't know counts as normal. One that lacks
+// what every record has is an error, which quotes nothing of it, and so is
+// ErrUnknown for a sender of a kind that isn't known.
 func CleanCopy(n Notification) (Notification, error) {
 	switch {
 	case !idPattern.MatchString(n.ID):
@@ -482,12 +488,17 @@ func CleanCopy(n Notification) (Notification, error) {
 		return n, errors.New("a notification has no title")
 	case n.Created.IsZero():
 		return n, errors.New("a notification doesn't say when it was made")
-	case n.Priority != Low && n.Priority != Normal && n.Priority != High:
-		return n, errors.New("a notification has a priority that isn't known")
-	case n.Source.Kind != FromNearhost && n.Source.Kind != FromMachine && n.Source.Kind != FromToken:
-		return n, errors.New("a notification has a sender that isn't known")
+	case n.Priority == "":
+		return n, errors.New("a notification has no priority")
+	case n.Source.Kind == "":
+		return n, errors.New("a notification has no sender")
 	case n.Delivered < 0:
 		return n, errors.New("a notification was delivered to fewer than no devices")
+	case !n.Source.Kind.known(): // the last, as the rest is sound then
+		return n, ErrUnknown
+	}
+	if n.Priority != Low && n.Priority != High {
+		n.Priority = Normal
 	}
 	n.Title, n.Body = cut(safetext.Line(n.Title), maxTitle), cut(safetext.Lines(n.Body), maxBody)
 	n.App, n.Key = shorten(safetext.Line(n.App), maxName), shorten(safetext.Line(n.Key), maxName)
@@ -836,6 +847,22 @@ func (s *PushStore) peerDevices() []PushDevice {
 		out = append(out, d)
 	}
 	return out
+}
+
+// CleanPeerDevice is d, a device as the other core gives it, without the mutes of
+// senders of a kind that isn't known here, which match nothing. The error is
+// CheckPeerDevice's, or ErrUnknown for a push service that isn't known.
+func CleanPeerDevice(d PushDevice) (PushDevice, error) {
+	if len(d.Settings.Muted) <= maxMutes {
+		d.Settings.Muted = slices.DeleteFunc(slices.Clone(d.Settings.Muted), func(m Mute) bool {
+			return m.Source.Kind != "" && !m.Source.Kind.known()
+		})
+	}
+	err := CheckPeerDevice(d)
+	if err != nil && d.Sub != nil && anotherPushService(d.Sub.Endpoint) {
+		err = ErrUnknown
+	}
+	return d, err
 }
 
 // CheckPeerDevice says what keeps d, a device of the other core's, from being

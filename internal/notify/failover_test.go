@@ -94,6 +94,104 @@ func TestAdoptOnASendersRetry(t *testing.T) {
 	})
 }
 
+// left is the devices that id, this core's own, is told to be left for, and
+// false while that isn't known.
+func (w *world) left(id string) ([]string, bool) {
+	w.t.Helper()
+	for _, n := range w.store.Shared("core-1") {
+		if n.ID == id {
+			return n.Left, n.Left != nil
+		}
+	}
+	w.t.Fatalf("%s is not among this core's own", id)
+	return nil, false
+}
+
+// An alert sent while the devices can't be read stays pending, so that the other
+// core takes it over if this one dies, and goes out once they can be.
+func TestDevicesThatCannotBeReadForAWhile(t *testing.T) {
+	for name, send := range map[string]func(w *world){
+		"a sender's":      func(w *world) { w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Reason: ReasonPending}) },
+		"Nearhost's own":  func(w *world) { w.SendOwn(Notification{ID: "a", Title: "x"}) },
+		"posted, no wait": func(w *world) { _, err := w.Post(leto, Input{ID: "a", Title: "x"}); must(w.t, err) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t, "phone")
+				w.linkTo(&fakeLinked{})
+				w.setPaired(errors.New("can't be read"))
+				send(w)
+				synctest.Wait()
+				w.wantRecord("a", 0, ReasonPending)
+				if left, known := w.left("a"); known {
+					t.Errorf("it is left for %v, want that not known", left)
+				}
+				w.setPaired(nil, "phone")
+				time.Sleep(time.Hour)
+				w.wantPushes("phone a")
+				w.wantRecord("a", 1, ReasonDelivered)
+				w.wantPublished("a 0 pending", "a 1 ")
+			})
+		})
+	}
+}
+
+// When this core's own devices can't be read for longer, those of the other core
+// get the alert all the same, and once.
+func TestDevicesThatCannotBeReadAtAll(t *testing.T) {
+	start := func(t *testing.T, peers ...string) *world {
+		w := newWorld(t, "phone")
+		w.linkTo(&fakeLinked{})
+		key, err := w.push.PublicKey()
+		must(t, err)
+		must(t, w.push.SetPeer(subs(t, key, peers...), "digest"))
+		w.setPaired(errors.New("can't be read"))
+		return w
+	}
+	t.Run("the other core has one", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := start(t, "tablet")
+			tries := 0
+			w.pusher.answer = func(context.Context, string, int) (Outcome, error) {
+				if tries++; tries == 1 { // so that it is looked up again
+					return Retry, errors.New("busy")
+				}
+				return Took, nil
+			}
+			w.send(Input{ID: "a"})
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			w.wantPushes("tablet a", "tablet a")
+			w.wantRecord("a", 1, ReasonDelivered)
+			time.Sleep(time.Hour)
+			w.wantPushes("tablet a", "tablet a")
+		})
+	})
+	t.Run("nobody has", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := start(t)
+			w.send(Input{ID: "a"})
+			time.Sleep(9 * time.Minute)
+			w.wantRecord("a", 0, ReasonPending)
+			time.Sleep(time.Hour)
+			synctest.Wait()
+			w.wantPushes()
+			w.wantRecord("a", 0, ReasonPushFailed)
+			if n := w.underWay(); n != 0 {
+				t.Errorf("%d deliveries are under way", n)
+			}
+		})
+	})
+	t.Run("without a link", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, "phone")
+			w.setPaired(errors.New("can't be read"))
+			w.wantResult(w.send(Input{ID: "a"}), Result{ID: "a", Reason: ReasonPushFailed})
+			w.wantPublished("a 0 push-failed")
+		})
+	})
+}
+
 // The other core is slow, and answers when it is asked.
 func TestRetryLeavesACoreThatAnswers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -935,6 +935,59 @@ func TestCopyAYearAhead(t *testing.T) {
 	})
 }
 
+// A later release may have a priority or a kind of sender that this one doesn't.
+// The first is no reason to lose the alert. The second is, as a sender taken for
+// another could be muted for it, or listed as it.
+func TestCleanCopyWithUnknownValues(t *testing.T) {
+	n := theirs("a", newClock().t)
+	n.Priority = "urgent"
+	if got, err := CleanCopy(n); err != nil || got.Priority != Normal {
+		t.Errorf("CleanCopy = %+v, %v, want a normal one", got, err)
+	}
+	n.Source.Kind = "satellite"
+	if _, err := CleanCopy(n); !errors.Is(err, ErrUnknown) {
+		t.Errorf("an unknown sender is %v, want ErrUnknown", err)
+	}
+	n.Title = ""
+	if _, err := CleanCopy(n); err == nil || errors.Is(err, ErrUnknown) {
+		t.Errorf("one that is broken too is %v", err)
+	}
+}
+
+func TestCleanPeerDevice(t *testing.T) {
+	good := func() PushDevice {
+		d := subs(t, "key", "a")["a"]
+		d.Settings.Muted = []Mute{{Source: Source{Kind: "satellite", Name: "x"}, All: true}, {Source: leto, All: true}}
+		return d
+	}
+	d := good()
+	if got, err := CleanPeerDevice(d); err != nil || !slices.Equal(got.Settings.Muted, []Mute{{Source: leto, All: true}}) {
+		t.Errorf("CleanPeerDevice = %+v, %v, want only the mute that isn't known gone", got, err)
+	}
+	if len(d.Settings.Muted) != 2 {
+		t.Error("what was given has changed")
+	}
+	d.Sub.Endpoint = "https://push.example.dev/s3cret"
+	if _, err := CleanPeerDevice(d); !errors.Is(err, ErrUnknown) || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("another push service is %v, want ErrUnknown", err)
+	}
+	for what, spoil := range map[string]func(*PushDevice){
+		"no subscription": func(d *PushDevice) { d.Sub = nil },
+		"no address":      func(d *PushDevice) { d.Sub.Endpoint = "" },
+		"http":            func(d *PushDevice) { d.Sub.Endpoint = "http://push.example.dev/x" },
+		"an IP address":   func(d *PushDevice) { d.Sub.Endpoint = "https://[::1]/x" },
+		"no keys":         func(d *PushDevice) { d.Sub.Auth = "" },
+		"no kind":         func(d *PushDevice) { d.Settings.Muted[0].Source.Kind = "" },
+		"too many mutes":  func(d *PushDevice) { d.Settings.Muted = slices.Repeat(d.Settings.Muted, maxMutes) },
+	} {
+		d := good()
+		spoil(&d)
+		if _, err := CleanPeerDevice(d); err == nil || errors.Is(err, ErrUnknown) {
+			t.Errorf("%s: %v, want it refused", what, err)
+		}
+	}
+}
+
 func TestCleanCopyOfAnotherRelease(t *testing.T) {
 	n := theirs("a", newClock().t)
 	n.Reason, n.Event = "on-holiday", "holidays"
