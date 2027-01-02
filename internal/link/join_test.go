@@ -1050,8 +1050,56 @@ func TestUnlinkNeedsThePushKeys(t *testing.T) {
 	mini.s.o.Push = notify.OpenPushStore(mini.pushPath, c.now)
 	_, err := mini.s.Unlink()
 	wantCode(t, err, report.NotifyPushFile)
+	wantStillLinked(t, err, "leto")
 	mini.peer()
 	leto.peer()
+}
+
+// wantStillLinked wants err to say that the link stays, what that leaves machine
+// with, and how to end it, and nothing of a key that hasn't changed.
+func wantStillLinked(t *testing.T, err error, machine string) {
+	t.Helper()
+	wantStep(t, err, "nearhost unlink")
+	m, _ := report.As(err)
+	if !strings.Contains(m.Title, "still linked") || !strings.Contains(m.Why, machine+" keeps its access") || strings.Contains(m.Why, "has a new push key") {
+		t.Errorf("the error is %q because %q", m.Title, m.Why)
+	}
+}
+
+// Nor does a disk that takes no new key end the link, and the error says so.
+func TestUnlinkWhenThePushKeyCannotBeSaved(t *testing.T) {
+	c := newCores(t)
+	leto, mini := c.add("leto", "acme"), c.add("mini", "acme")
+	if err := mini.join(leto.code()); err != nil {
+		t.Fatal(err)
+	}
+	own, _ := mini.keys()
+	if err := os.Remove(mini.pushPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(mini.pushPath, 0o700); err != nil { // no file can replace it
+		t.Fatal(err)
+	}
+	_, err := mini.s.Unlink()
+	wantCode(t, err, report.LinkFile)
+	wantStillLinked(t, err, "leto")
+	if now, _ := mini.keys(); now != own {
+		t.Error("the push key changed")
+	}
+	p := mini.peer()
+	leto.peer()
+	m, _ := report.As(err)
+	for _, secret := range []string{p.Token, p.Accepts, p.URL} {
+		if text := m.Title + m.Why + err.Error(); secret != "" && strings.Contains(text, secret) {
+			t.Error("the error holds a secret or an address")
+		}
+	}
+	if err := os.Remove(mini.pushPath); err != nil {
+		t.Fatal(err)
+	}
+	if told, err := mini.s.Unlink(); err != nil || !told {
+		t.Errorf("once it can: %v, %v", told, err)
+	}
 }
 
 // A device of a core that joined takes its pushes there only when its user

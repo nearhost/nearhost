@@ -1,6 +1,7 @@
 package link
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -310,7 +311,7 @@ func (s *Service) end() (Peer, error) {
 	}
 	damaged := err != nil
 	if err := s.o.Push.RenewKeys(); err != nil {
-		return Peer{}, err
+		return Peer{}, notRenewed(p, err)
 	}
 	if err := s.forget(); err != nil {
 		s.linkChange = true // the subscriptions went with the old key
@@ -327,6 +328,21 @@ func (s *Service) end() (Peer, error) {
 		return Peer{}, m.Step("Put that right, then try again:", "nearhost unlink").Wrap(err)
 	}
 	return p, nil
+}
+
+// notRenewed is the error when this core could not renew its push key, with err,
+// and so has not ended the link with p, which is empty when the file didn't say.
+func notRenewed(p Peer, err error) error {
+	code, why := report.LinkFile, err.Error()
+	var fix []report.Step
+	if m, ok := report.As(err); ok { // what is wrong with the file, and what to do about it
+		code, why, fix = m.Code, m.Title, m.Fix
+	}
+	m := report.Errorf(code, "Nearhost could not renew its push key, so the two cores are still linked.").
+		Because("%s", why).
+		Because("Until this succeeds, %s keeps its access to this Nearhost.", cmp.Or(p.Machine, "the other machine"))
+	m.Fix = append(m.Fix, fix...)
+	return m.Step("Put that right, then try again:", "nearhost unlink").Wrap(err)
 }
 
 // tell tells p that this core has unlinked, and reports whether p is known to
