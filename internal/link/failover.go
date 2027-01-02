@@ -32,6 +32,7 @@ func (s *Service) heard() { s.seen, s.lost, s.missed = s.clock(), false, 0 }
 // its caller gave up says nothing, unlike one for which p took all the time that
 // ctx gave it.
 func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
+	defer s.tellOfLink() // once s.mu is free
 	there := isThere(err)
 	if !there && ctx.Err() != nil && !errors.Is(context.Cause(ctx), notify.ErrNoAnswer) {
 		return
@@ -42,13 +43,13 @@ func (s *Service) noteCall(ctx context.Context, p Peer, err error) {
 	case !s.still(p):
 	case there:
 		s.heard()
-		s.disowned = false
+		s.disown(false)
 		s.how.answers(s.clock())
 	default:
 		s.lost = true
 		reason := reasonOf(err)
-		if reason == NotLinked || reason == NotKnown {
-			s.disowned = reason == NotLinked
+		if isRefusal(err) { // another's 401 says nothing of the link
+			s.disown(reason == NotLinked)
 		}
 		s.how.fails(s.clock(), reason)
 	}

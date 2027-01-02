@@ -175,8 +175,8 @@ func (s *Service) How(p Peer) How {
 	}
 	out := How{State: Answering, Answered: h.answered, Called: h.called}
 	reason := h.reason
-	if s.disowned {
-		reason = NotLinked // until it says otherwise
+	if s.disowned && reason != NotKnown {
+		reason = NotLinked // until it says otherwise, or something else answers
 	}
 	left := s.watchOf(p)
 	switch silent := reason == "" || reason == Unreachable || reason == Refused; {

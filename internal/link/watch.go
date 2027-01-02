@@ -111,7 +111,8 @@ func (s *Service) look() time.Time {
 // alive notes that the other core p called, in the run called run. The caller
 // holds s.mu.
 func (s *Service) alive(p Peer, run string) {
-	s.since, s.disowned = s.clock(), false
+	s.since = s.clock()
+	s.disown(false)
 	w := s.watchOf(p)
 	if back := w.back(run); back != w {
 		s.keepWatch(p, back)
@@ -121,6 +122,7 @@ func (s *Service) alive(p Peer, run string) {
 // answered notes that p answered a check as it should, in the run called run, with
 // its clock so far ahead, and tells the user if they were told that it can't be reached.
 func (s *Service) answered(p Peer, run string, ahead time.Duration) {
+	defer s.tellOfLink() // once s.mu is free
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running.Err() != nil || !s.still(p) {
@@ -130,7 +132,8 @@ func (s *Service) answered(p Peer, run string, ahead time.Duration) {
 	if err != nil {
 		return
 	}
-	s.since, s.disowned = s.clock(), false
+	s.since = s.clock()
+	s.disown(false)
 	s.how.ahead = ahead
 	w := s.watchOf(p)
 	now := w.back(run)
@@ -174,6 +177,29 @@ func (s *Service) tellIfGone() {
 		})
 		s.keepWatch(p, w)
 	} else if s.unsaved {
+		s.keepWatch(p, w)
+	}
+}
+
+// disown notes whether the other core says that it isn't linked with this one.
+// This one's devices then take their pushes here, so its apps are to hear of it:
+// the caller holds s.mu, and calls tellOfLink after.
+func (s *Service) disown(now bool) {
+	s.linkChange = s.linkChange || s.disowned != now
+	s.disowned = now
+}
+
+// tellAgain has the next check tell again that the other core can't be reached, if
+// that was told when no device could get it and one has just come back. The caller
+// holds s.mu.
+func (s *Service) tellAgain() {
+	p, linked, err := s.o.File.Peer()
+	if err != nil || !linked {
+		return
+	}
+	w := s.watchOf(p)
+	if n, ok := s.o.Store.Get(w.Alert); ok && (n.Reason == notify.ReasonNoDevices || n.Reason == notify.ReasonPushFailed) {
+		w.Alert = ""
 		s.keepWatch(p, w)
 	}
 }

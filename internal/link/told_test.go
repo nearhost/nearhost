@@ -14,6 +14,10 @@ import (
 	"github.com/nearhost/nearhost/internal/notify"
 )
 
+// disowns is the end of whatIsLinked while the other core says that there is no
+// link.
+const disowns = ", which says it isn't linked"
+
 // whatIsLinked is what an app would be told of k's link if it asked now: the
 // other machine, and the one that a device's notifications come through.
 func (k *testCore) whatIsLinked() string {
@@ -28,8 +32,12 @@ func (k *testCore) whatIsLinked() string {
 			got <- "no link, but through " + through
 		case !linked:
 			got <- "none"
+		case p.Joined && through == "":
+			got <- "joined " + p.Machine + disowns
 		case p.Joined:
 			got <- "joined " + p.Machine
+		case k.s.How(p).Reason == NotLinked:
+			got <- p.Machine + disowns
 		default:
 			got <- p.Machine
 		}
@@ -43,13 +51,25 @@ func (k *testCore) whatIsLinked() string {
 }
 
 // wantToldOf waits until k has told of its link so many times, each with the new
-// one in force, and checks that it does no more.
+// one in force, and checks that it does no more. A check made just as the other
+// core ends the link may find that out before it is told, which doesn't count.
 func (k *testCore) wantToldOf(when string, want ...string) {
+	k.t.Helper()
+	k.wantTellings(when, func(what string) bool { return !strings.HasSuffix(what, disowns) }, want)
+}
+
+// wantToldOfAll is wantToldOf where what the other core says of the link counts.
+func (k *testCore) wantToldOfAll(when string, want ...string) {
+	k.t.Helper()
+	k.wantTellings(when, func(string) bool { return true }, want)
+}
+
+func (k *testCore) wantTellings(when string, counts func(string) bool, want []string) {
 	k.t.Helper()
 	got := func() []string {
 		k.mu.Lock()
 		defer k.mu.Unlock()
-		return slices.Clone(k.toldOf)
+		return slices.DeleteFunc(slices.Clone(k.toldOf), func(what string) bool { return !counts(what) })
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for len(got()) < len(want) && time.Now().Before(deadline) {
